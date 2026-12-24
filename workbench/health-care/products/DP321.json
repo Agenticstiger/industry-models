@@ -1,0 +1,327 @@
+{
+  "ref": "DP321",
+  "name": "Payer Audit and Denial Exposure Mart",
+  "layer": "gold",
+  "schema_name": "revenue",
+  "table": "payer_audit_and_denial_exposure_mart",
+  "domain": "Clinical Coding, Costing and Revenue",
+  "domain_code": "revenue",
+  "subdomain": "Charging, Billing and Claims",
+  "capability": "monthly payer denial and audit exposure by payer and category",
+  "value_stream": "Episode to Payment",
+  "owner_team": "hc-revenue-cycle",
+  "grain": "One row per payer, exposure source and category per local calendar month: the claim volume of the payer, one denial category, or one payer audit type.",
+  "description": "Monthly exposure of the health system to each payer: original claims submitted and their value, first denials by category with the value denied, recovered and written off, and payer audits opened by audit type with the reductions and surcharges they impose. Each row is one fact, held once: claim volume, a denial category or an audit type, so sums are never doubled. Revenue and claims teams read it to see which payers and causes cost money, so prevention work goes to the largest losses.",
+  "business_value": "Without it denial losses and audit reductions are seen only one claim at a time, so the biggest payer or cause of lost income is found late and prevention work targets the wrong causes.",
+  "criticality": "medium",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P10Y",
+  "refresh": "daily",
+  "consumers": [
+    "revenue-cycle-teams",
+    "claims-operations",
+    "finance-teams",
+    "ai-agents"
+  ],
+  "standards": [
+    "HL7 FHIR R5 PaymentReconciliation",
+    "HL7 FHIR R5 ClaimResponse"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived from the payer claim submission register, the claim denial and rework register and the payer audit and dispute register)",
+  "taxonomy_lineage": "DP302, DP313, DP314, DP006 -> DP321 -> monthly payer exposure review and prevention targets (no downstream product yet)",
+  "sectors": [
+    "hospitals"
+  ],
+  "derived": true,
+  "build_schedule": "30 6 * * *",
+  "build_desc": "Daily dbt model on Databricks that counts original claims and their value by submission month, first denials and their value by denial month and category, and payer audits by notice month and audit type, and restates every month the payer audit register has not closed.",
+  "consumes": [
+    [
+      "DP314",
+      "Original claim submissions by submission_date (claims_submitted_count and claimed value), and the payer on every denial through claim_submission_id."
+    ],
+    [
+      "DP302",
+      "Denials by denial_date with repeat_denial_flag, denial_category, denied, recovered and written-off amounts."
+    ],
+    [
+      "DP313",
+      "Payer audits by audit_notified_date with audit_type, amount_reduced_eur and surcharge_amount_eur, and the payer organisation."
+    ]
+  ],
+  "unique": [
+    "exposure_fact_id",
+    "period_end_date",
+    "payer_organisation_id",
+    "exposure_source",
+    "exposure_category"
+  ],
+  "partition_by": [
+    "period_end_date"
+  ],
+  "columns": [
+    {
+      "name": "exposure_fact_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Surrogate key of one row: EXP-, the month as yyyymm, the payer organisation_id, exposure_source and exposure_category, joined by hyphens; derived from the natural key",
+      "bd": "The reference a revenue lead quotes when a payer's denials or audits are queried, tying it to the month, the payer and the cause.",
+      "example": "EXP-202610-ORG-000123-DENIAL-ELIGIBILITY",
+      "syn": "exposure row key; exposure fact key",
+      "pk": true,
+      "semanticType": "identifier",
+      "regex": "^EXP-[0-9]{6}-ORG-[0-9]{6}-(CLAIM_VOLUME|DENIAL|PAYER_AUDIT)-[A-Z_]+$"
+    },
+    {
+      "name": "period_end_date",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "desc": "Last day of the local calendar month the row covers, by submission, denial or audit notice month; the time dimension and the partition key",
+      "bd": "Fixes the month a claim, denial or audit belongs to, so exposure is compared month on month.",
+      "example": "2026-10-31",
+      "syn": "reporting month; period end",
+      "tdim": true,
+      "granularity": "month"
+    },
+    {
+      "name": "payer_organisation_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Organisation Register (DP006) key of the payer that received the claims or opened the audits",
+      "bd": "Shows which payers hold the money or the audit risk, the first cut of every exposure review.",
+      "example": "ORG-000123",
+      "syn": "payer; funder",
+      "dim": true,
+      "fk": "DP006.organisation_id",
+      "semanticType": "identifier",
+      "regex": "^ORG-[0-9]{6}$"
+    },
+    {
+      "name": "exposure_source",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Which register the row comes from: CLAIM_VOLUME (DP314), DENIAL (DP302) or PAYER_AUDIT (DP313)",
+      "bd": "Keeps claim volume, denials and audits apart so each fact is counted once and rates divide the right parts.",
+      "example": "DENIAL",
+      "syn": "fact source; exposure type",
+      "dim": true,
+      "enum": [
+        "CLAIM_VOLUME",
+        "DENIAL",
+        "PAYER_AUDIT"
+      ]
+    },
+    {
+      "name": "exposure_category",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "ALL_CLAIMS for CLAIM_VOLUME rows; the DP302 denial_category for DENIAL rows; the DP313 audit_type for PAYER_AUDIT rows",
+      "bd": "The cause of the exposure, the level at which prevention work is assigned.",
+      "example": "ELIGIBILITY",
+      "syn": "denial category; audit type; cause",
+      "dim": true
+    },
+    {
+      "name": "claims_submitted_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Original claim submissions sent to the payer in the month (DP314 submission_type ORIGINAL), on CLAIM_VOLUME rows only; zero elsewhere",
+      "bd": "The denominator of the first-denial rate: how many claims the payer had to decide.",
+      "example": "1240",
+      "syn": "claims submitted; claim volume",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    },
+    {
+      "name": "claimed_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Claimed value in euro of the original submissions in the month (DP314 claimed_amount_eur), on CLAIM_VOLUME rows only; zero elsewhere",
+      "bd": "The value at stake in the claims, the denominator of the value-based denial rate.",
+      "example": "2184310.55",
+      "syn": "claimed value; billed at risk",
+      "range": ">= 0",
+      "range_msg": "A value cannot be negative"
+    },
+    {
+      "name": "initial_denial_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "First denials (DP302 repeat_denial_flag false) raised in the month in this category, on DENIAL rows only; zero elsewhere",
+      "bd": "Denials that happen once per claim; a repeat denial after resubmission is not counted again.",
+      "example": "37",
+      "syn": "first denials; initial denials",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    },
+    {
+      "name": "initial_denied_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Denied value in euro of the first denials in the month and category (DP302 denied_amount_eur), on DENIAL rows only; zero elsewhere",
+      "bd": "The income at risk from the cause; read against claimed value it shows how much a payer or cause takes away.",
+      "example": "184200.40",
+      "syn": "denied value; income at risk",
+      "range": ">= 0",
+      "range_msg": "A value cannot be negative"
+    },
+    {
+      "name": "recovered_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Value recovered to date after rework or appeal on the first denials of the month and category (DP302 recovered_amount_eur), on DENIAL rows only",
+      "bd": "What the rework brought back, so the cause's net loss is known and the worth of rework is visible.",
+      "example": "121500.00",
+      "syn": "recovered value; reworked income",
+      "range": ">= 0",
+      "range_msg": "A value cannot be negative"
+    },
+    {
+      "name": "written_off_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Value written off to date on the first denials of the month and category (DP302 written_off_amount_eur), on DENIAL rows only",
+      "bd": "The income finally lost to the cause; the figure a revenue lead must justify.",
+      "example": "9800.00",
+      "syn": "written off; lost income",
+      "range": ">= 0",
+      "range_msg": "A value cannot be negative"
+    },
+    {
+      "name": "payer_audit_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Payer audits opened in the month (DP313 audit_notified_date) with this audit type, on PAYER_AUDIT rows only; zero elsewhere",
+      "bd": "How often a payer audits the health system's billing for this reason, the frequency of the audit risk.",
+      "example": "4",
+      "syn": "audits opened; payer audits",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    },
+    {
+      "name": "amount_reduced_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Reductions in euro imposed by the payer audits of the month and type (DP313 amount_reduced_eur), final only for closed audits, on PAYER_AUDIT rows only",
+      "bd": "The money the payer took back on audit, the audit defence's direct loss.",
+      "example": "38250.00",
+      "syn": "audit reductions; audit clawback",
+      "range": ">= 0",
+      "range_msg": "A value cannot be negative"
+    },
+    {
+      "name": "surcharge_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Statutory surcharges in euro on the payer audits of the month and type (DP313 surcharge_amount_eur), on PAYER_AUDIT rows only",
+      "bd": "Penalties added to reductions where a payer's rule applies, a cost of audit failure beyond the bill itself.",
+      "example": "6400.00",
+      "syn": "audit surcharges; penalties",
+      "range": ">= 0",
+      "range_msg": "A value cannot be negative"
+    }
+  ],
+  "measures": [
+    {
+      "name": "claims_submitted",
+      "agg": "sum",
+      "expr": "claims_submitted_count",
+      "desc": "Original claims submitted in the selection; adds across months and payers."
+    },
+    {
+      "name": "claimed_value_eur",
+      "agg": "sum",
+      "expr": "claimed_amount_eur",
+      "desc": "Claimed value in euro of the original claims in the selection."
+    },
+    {
+      "name": "initial_denials",
+      "agg": "sum",
+      "expr": "initial_denial_count",
+      "desc": "First denials in the selection, across categories."
+    },
+    {
+      "name": "initial_denied_value_eur",
+      "agg": "sum",
+      "expr": "initial_denied_amount_eur",
+      "desc": "Denied value of the first denials in the selection, in euro."
+    },
+    {
+      "name": "recovered_value_eur",
+      "agg": "sum",
+      "expr": "recovered_amount_eur",
+      "desc": "Value recovered to date on the first denials in the selection."
+    },
+    {
+      "name": "written_off_value_eur",
+      "agg": "sum",
+      "expr": "written_off_amount_eur",
+      "desc": "Value written off to date on the first denials in the selection."
+    },
+    {
+      "name": "audits_opened",
+      "agg": "sum",
+      "expr": "payer_audit_count",
+      "desc": "Payer audits opened in the selection."
+    },
+    {
+      "name": "audit_reduction_value_eur",
+      "agg": "sum",
+      "expr": "amount_reduced_eur",
+      "desc": "Reductions imposed by payer audits in the selection, in euro."
+    },
+    {
+      "name": "audit_surcharge_value_eur",
+      "agg": "sum",
+      "expr": "surcharge_amount_eur",
+      "desc": "Statutory surcharges on payer audits in the selection, in euro."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "initial_denial_rate_count",
+      "type": "ratio",
+      "numerator": "initial_denials",
+      "denominator": "claims_submitted",
+      "desc": "First denials per original claim submitted, by payer and month: the share of claims the payer first refused."
+    },
+    {
+      "name": "initial_denial_rate_value",
+      "type": "ratio",
+      "numerator": "initial_denied_value_eur",
+      "denominator": "claimed_value_eur",
+      "desc": "Denied value of first denials over claimed value: the share of billed money first refused."
+    },
+    {
+      "name": "denial_recovery_share",
+      "type": "ratio",
+      "numerator": "recovered_value_eur",
+      "denominator": "initial_denied_value_eur",
+      "desc": "Share of first-denied value recovered to date: how much rework and appeal bring back."
+    },
+    {
+      "name": "written_off_exposure",
+      "type": "simple",
+      "measure": "written_off_value_eur",
+      "desc": "Value written off to date on first denials: the income finally lost, read by payer and cause."
+    }
+  ],
+  "ai_instructions": "Read one payer and one month at a time, and sum facts only across different exposure_source rows: claim volume, denials and audits are separate facts. Rates are ratios of summed values, never averages of rows. Audit reductions and surcharges are final only for closed audits. Amounts are euro flows for the payer named; never quote payer claim references.",
+  "ai_questions": "Which payer had the highest initial denial rate by value in 2026? | What denial categories cost the most written-off value in the last six months? | How many payer audits did each payer open in the last quarter, and what did they reduce?",
+  "ai_synonyms": "Payer Exposure Mart; Denial and Audit Exposure; Claims Leakage Report"
+}

@@ -1,0 +1,338 @@
+{
+ "ref": "DP066",
+ "name": "Generator Run Sessions",
+ "layer": "silver",
+ "schema_name": "energy",
+ "table": "generator_run_sessions",
+ "domain": "Energy and Fuel Logistics",
+ "domain_code": "energy",
+ "subdomain": "Site Power",
+ "capability": "generator run-hour attribution by start cause, fuel burn and load",
+ "value_stream": "Energy Cost and Carbon Management",
+ "owner_team": "tm-energy-operations",
+ "grain": "One row per generator run session, from engine start to stop on one generator, with its start trigger (grid loss, quality drop, battery low, schedule, test, manual), duration, energy produced and fuel burned.",
+ "description": "Every generator run from start to stop, conformed from remote monitoring system start and stop events on Redpanda and joined to the set in Power Inventory, interval kWh and flow-metered diesel in Smart Meters, Site Alarms and Grid Outage Episodes: why it started, how it stopped, run time, energy, litres, load factor, failed cranks and the engine-hours counter. It turns run hours into causes the energy team can act on, and gives fuel-theft review the metered burn behind each run.",
+ "business_value": "Run hours are the first diesel lever, but an on-off interval flag cannot split them between grid loss, battery-low cycling, tests and bad controller settings, so oversized sets, early starts and runs after mains returns keep burning diesel unseen.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "energy-managers",
+  "noc-operators",
+  "field-service-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "ETSI ES 202 336-5 V1.1.1 (2010-04)",
+  "ISO 8528-1 generating set ratings"
+ ],
+ "topic": "towerco.rms.generator-events.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Remote monitoring system generator start and stop events (over Redpanda); DP003; DP009; DP012; DP067",
+ "taxonomy_lineage": "RMS + DP003, DP009, DP012, DP067 -> DP066 -> DP069, DP076",
+ "consumes": [
+  [
+   "DP003",
+   "Generator identity and rated kW that each session is pinned to and its load factor is computed from."
+  ],
+  [
+   "DP009",
+   "Interval generator kWh and flow-metered diesel summed over each session's run time."
+  ],
+  [
+   "DP012",
+   "MAINS_FAILURE, BATTERY_LOW and GENERATOR_FAIL alarms that confirm start reasons and explain fault stops."
+  ],
+  [
+   "DP067",
+   "Grid outage episodes that mains-related starts link to, and the restoration time post-restoration running is measured from."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "run_session_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of the generator run session, minted from the generator and the controller's start event",
+   "bd": "Reference that fuel reconciliation, daily energy balances and maintenance cite, so a litre burned or an engine hour logged traces to one start-to-stop run of one generator.",
+   "example": "GRS-PA-IE-00042-GEN1-20261101-0950",
+   "syn": "run id; genset session; run event",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "power_asset_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP003.power_asset_id",
+   "sens": "internal",
+   "desc": "Diesel generator in Power Inventory (DP003) that ran the session",
+   "bd": "Pins run hours, fuel and failed starts on one set below site level, so rightsizing, service intervals and reliability are judged per generator where a site has two.",
+   "example": "PA-IE-00042-GEN1",
+   "syn": "generator id; genset id; asset id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site the generator is installed on and supplies",
+   "bd": "Enterprise site key from the Site Master (DP001); rolls run hours and diesel up to the site for fuel budgets, theft review and the hybridisation business case.",
+   "example": "TWR-IE-00042",
+   "syn": "site code; tower id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "grid_outage_id",
+   "type": "STRING",
+   "fk": "DP067.grid_outage_id",
+   "sens": "internal",
+   "desc": "Grid Outage Episode (DP067) a mains-related start answered; null for battery-low, scheduled, test, manual and undetermined starts",
+   "bd": "Ties grid-driven run hours to the outage that caused them, so diesel can be charged to grid unreliability and running after restoration measured against the restoration time.",
+   "example": "GO-00042-20261101-0915",
+   "syn": "outage episode; mains failure id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "start_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "desc": "Timestamp (UTC) the engine started and the controller reported it running, from the RMS start event",
+   "bd": "Starts the run clock; its gap after mains loss is the battery ride-through actually used, and MANUAL starts at night or on idle sites are leads for fuel-theft review.",
+   "example": "2026-11-01T09:50:30Z",
+   "syn": "engine start; run start"
+  },
+  {
+   "name": "stop_ts",
+   "type": "TIMESTAMP",
+   "desc": "Timestamp (UTC) the engine stopped, from the RMS stop event; null while the generator is still running",
+   "bd": "Ends the run clock that run hours and service intervals count; a session left open for many hours at an off-grid site is the live burn the fuel desk watches against tank level.",
+   "example": "2026-11-01T11:22:10Z",
+   "syn": "engine stop; run end"
+  },
+  {
+   "name": "session_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Calendar date (UTC) the session started; the partition key",
+   "bd": "Day the run counts toward daily and monthly run-hour and diesel figures, including any part past midnight, and the first filter for queries on session history.",
+   "example": "2026-11-01",
+   "syn": "as of date; run date"
+  },
+  {
+   "name": "run_minutes",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "Run minutes must be zero or positive",
+   "desc": "Minutes from start to stop; for a set still running, minutes elapsed to the latest event",
+   "bd": "Run time per session; summed by site and start reason it gives the run hours that drive diesel, servicing and engine wear, the figure run-hour optimisation targets.",
+   "example": "91.67",
+   "syn": "run time; engine minutes; genset runtime"
+  },
+  {
+   "name": "start_reason",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "MAINS_OUTAGE",
+    "MAINS_QUALITY_DROP",
+    "BATTERY_LOW",
+    "SCHEDULED",
+    "TEST",
+    "MANUAL",
+    "UNDETERMINED"
+   ],
+   "desc": "Why the set started, as reported by the controller and checked against DP067 and DP012: ETSI ES 202 336-5 reasons plus BATTERY_LOW and SCHEDULED for hybrid cycling",
+   "bd": "Splits run hours by cause: grid loss and quality drops are the utility's, BATTERY_LOW is hybrid cycling, TEST and SCHEDULED follow policy, and MANUAL or UNDETERMINED starts are checked for misuse or bad settings.",
+   "example": "MAINS_OUTAGE",
+   "syn": "trigger; start cause"
+  },
+  {
+   "name": "stop_reason",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "MAINS_RESTORED",
+    "BATTERY_CHARGED",
+    "SCHEDULE_END",
+    "MANUAL_STOP",
+    "FAULT_SHUTDOWN",
+    "FUEL_EXHAUSTED"
+   ],
+   "desc": "Why the set stopped: mains back, batteries recharged, timer or test ended, stopped by hand, protective fault shutdown, or fuel ran out; null while running",
+   "bd": "FAULT_SHUTDOWN and FUEL_EXHAUSTED stops leave a site on batteries or dark mid-outage and point to engine maintenance or a missed refuel; the other stops show controller behaviour.",
+   "example": "MAINS_RESTORED",
+   "syn": "stop cause"
+  },
+  {
+   "name": "generator_kwh",
+   "type": "DECIMAL(12,3)",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Energy produced by the generator during the session in kWh, summed from its interval readings in Smart Meters (DP009)",
+   "bd": "Useful output of the run: against litres it gives fuel efficiency and against the set's rating the load factor, the two numbers that show whether a generator is the right size.",
+   "example": "12.380",
+   "syn": "genset output; energy generated"
+  },
+  {
+   "name": "diesel_litres",
+   "type": "DECIMAL(12,3)",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Diesel burned during the session in litres, summed from flow-meter intervals in Smart Meters (DP009)",
+   "bd": "Fuel cost and Scope 1 activity of the run; litres well above what the output explains point to theft disguised as burn or a failing engine, a lead for the fuel workflow in DP010.",
+   "example": "4.580",
+   "syn": "fuel burn; litres burned"
+  },
+  {
+   "name": "load_factor_pct",
+   "type": "DECIMAL(5,2)",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Load factor must be between 0 and 100 percent",
+   "desc": "Average load in the session as a percent of the set's rated kW in Power Inventory (DP003): generator_kwh over rated kW times run hours",
+   "bd": "Sustained low load wastes fuel and leads to wet stacking; it is the evidence for rightsizing the set or adding batteries so it runs fewer hours closer to rated load.",
+   "example": "46.04",
+   "syn": "average load; loading"
+  },
+  {
+   "name": "engine_hours_counter",
+   "type": "DECIMAL(10,1)",
+   "desc": "Controller running-time counter in hours at the stop event (ETSI ES 202 336-5 counter); the latest reading while running",
+   "bd": "Cumulative engine hours that oil changes, services and overhauls fall due on; a counter advancing less than the session's run time, or not at all, flags a faulty or tampered controller.",
+   "example": "812.4",
+   "syn": "engine hours; hour meter; running-time counter"
+  },
+  {
+   "name": "failed_start_count",
+   "type": "INTEGER",
+   "range": ">= 0",
+   "range_msg": "Failed starts must be zero or positive",
+   "desc": "Crank attempts that failed before the engine started in this session, from the controller's start sequence; a start that never succeeded is a GENERATOR_FAIL alarm in DP012, not a session",
+   "bd": "Early warning of a set that will not start when the grid fails: repeated failed cranks point to starter battery, fuel or starter faults and feed generator failure scoring in DP015.",
+   "example": "0",
+   "syn": "failed cranks; start failures"
+  },
+  {
+   "name": "post_restoration_run_minutes",
+   "type": "DECIMAL(10,2)",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Minutes the set kept running after the linked grid outage ended (DP067 restoration time); null for sessions not linked to an outage",
+   "bd": "Diesel burned with mains available: beyond the configured return delay and cool-down it points to a controller set-point or transfer-switch fault the energy team can correct.",
+   "example": "6.50",
+   "syn": "over-run minutes; run after mains return"
+  }
+ ],
+ "partition_by": [
+  "session_date"
+ ],
+ "extra_dq": [
+  {
+   "id": "generator_run_sessions_duration_consistent",
+   "type": "accuracy",
+   "selector": "run_minutes",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On closed sessions stop_ts must be after start_ts and run_minutes must equal their difference within one minute; a mismatch means a lost stop event or a start paired with the wrong stop."
+  },
+  {
+   "id": "generator_run_sessions_hour_counter_monotonic",
+   "type": "accuracy",
+   "selector": "engine_hours_counter",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "engine_hours_counter must not fall between consecutive sessions of one generator and should advance by run_minutes over 60 within 0.2 hours; a gap flags a controller reset or replacement, or tampering."
+  }
+ ],
+ "measures": [
+  {
+   "name": "session_count",
+   "agg": "count_distinct",
+   "expr": "run_session_id",
+   "desc": "Count of distinct generator run sessions."
+  },
+  {
+   "name": "run_minutes",
+   "agg": "sum",
+   "expr": "run_minutes",
+   "desc": "Total generator run minutes across the selected sessions."
+  },
+  {
+   "name": "generator_kwh",
+   "agg": "sum",
+   "expr": "generator_kwh",
+   "desc": "Total energy generated in kWh across the selected sessions."
+  },
+  {
+   "name": "diesel_litres",
+   "agg": "sum",
+   "expr": "diesel_litres",
+   "desc": "Total diesel burned in litres across the selected sessions."
+  },
+  {
+   "name": "failed_start_count",
+   "agg": "sum",
+   "expr": "failed_start_count",
+   "desc": "Total failed crank attempts before the selected sessions started."
+  },
+  {
+   "name": "post_restoration_run_minutes",
+   "agg": "sum",
+   "expr": "post_restoration_run_minutes",
+   "desc": "Total minutes generators kept running after mains had returned."
+  },
+  {
+   "name": "load_factor_pct",
+   "agg": "avg",
+   "expr": "load_factor_pct",
+   "desc": "Average session load factor in percent of rated kW, not weighted by run time."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "grid_driven_run_minutes",
+   "type": "simple",
+   "measure": "run_minutes",
+   "filter": "start_reason IN ('MAINS_OUTAGE', 'MAINS_QUALITY_DROP')",
+   "desc": "Generator minutes caused by grid loss or out-of-tolerance mains; the run time charged to grid unreliability."
+  },
+  {
+   "name": "battery_low_start_count",
+   "type": "simple",
+   "measure": "session_count",
+   "filter": "start_reason = 'BATTERY_LOW'",
+   "desc": "Starts triggered by battery depletion; a rising count at one site points to a degrading bank or a cycling set-point."
+  },
+  {
+   "name": "litres_per_kwh_generated",
+   "type": "ratio",
+   "numerator": "diesel_litres",
+   "denominator": "generator_kwh",
+   "desc": "Diesel litres per kWh generated over the selected sessions; the fuel-efficiency KPI that flags theft or a worn engine."
+  },
+  {
+   "name": "post_restoration_run_minutes_total",
+   "type": "simple",
+   "measure": "post_restoration_run_minutes",
+   "desc": "Generator minutes run with mains already back; diesel lost to controller set-points or transfer faults."
+  }
+ ],
+ "ai_instructions": "One row per session at its latest state: stop_ts is null while the set runs, and grid_outage_id fills in after the hourly DP067 build. Sum run_minutes, generator_kwh and diesel_litres; take fuel efficiency as the litres-per-kWh ratio, never a row average. Never sum engine_hours_counter, a cumulative counter. A MANUAL start is a lead for theft review, never proof.",
+ "ai_questions": "How many run hours did site TWR-IE-00042 log last month, split by start reason? | Which generators kept running more than 15 minutes after mains returned this week? | Which generators needed more than one crank to start in the last 30 days?",
+ "ai_synonyms": "Genset Run Log; Generator Runtime Sessions; Diesel Generator Runs; Run-Hour Register",
+ "sectors": [
+  "energy-services",
+  "macro-towers"
+ ]
+}

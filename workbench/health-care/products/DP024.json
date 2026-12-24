@@ -1,0 +1,278 @@
+{
+ "ref": "DP024",
+ "name": "Patient Data Access Notification View",
+ "layer": "gold",
+ "schema_name": "patient",
+ "table": "patient_data_access_notification_view",
+ "domain": "Patient Identity and Consent",
+ "domain_code": "patient",
+ "subdomain": "Digital Access and Access Transparency",
+ "capability": "patient-facing list of who accessed the patient's electronic health data, when and why",
+ "value_stream": "Know the Patient",
+ "owner_team": "hc-patient-administration",
+ "grain": "One row per access event shown to the patient in the electronic health data access service, kept at least three years from the access.",
+ "description": "The patient's own access log as the access service shows it: one governed row per logged access event (DP018) to the patient's electronic health data, with the time, the accessor, the organisation they acted for, the data category, the declared purpose, any emergency override and the date the entry stays visible (at least three years, EHDS Article 9). A patient's dispute links to its rights request (DP396). No member or payer data is held.",
+ "business_value": "Without it patients cannot see who viewed their record, so unlawful access goes unnoticed and the right to know who accessed their data, free and without delay, cannot be met from 26 March 2029.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "patient-administration",
+  "data-protection-officers",
+  "information-governance",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration",
+  "data-protection-officers"
+ ],
+ "standards": [
+  "Regulation (EU) 2025/327 (EHDS) Article 9",
+  "Regulation (EU) 2016/679 (GDPR) Article 15"
+ ],
+ "upstream_systems": "Regional health professional access service and EHR access logs (AuditEvent, IHE BALP) through DP018, with the practitioner and organisation registers and the rights request register",
+ "taxonomy_lineage": "DP010, DP018, DP361, DP358, DP006, DP396 -> DP024 -> patient portal access view (access transparency)",
+ "sectors": [
+  "hospitals",
+  "primary-care",
+  "outpatient"
+ ],
+ "derived": true,
+ "build_schedule": "20 * * * *",
+ "build_desc": "Hourly dbt model on Databricks over DP018: takes each access event whose accessed_at is in the last hour and writes one row per access_event_id, with the accessor's name and profession from DP361 (or the staff group from DP358 for a staff user with no practitioner record) and the organisation from DP006. The dispute link is the DP396 request for that event, read only where payer_flag is false (the health system's own requests). visible_until is accessed_at plus three years. Rows are never updated except to link a later dispute.",
+ "consumes": [
+  [
+   "DP018",
+   "The logged access events themselves: time, accessor, organisation, category, purpose and break-glass flag, one row per access_event_id."
+  ],
+  [
+   "DP361",
+   "The accessing practitioner's registered name and regulated profession, shown to the patient as the accessor."
+  ],
+  [
+   "DP396",
+   "Rights requests raised by the patient about an access, read where payer_flag is false, to set dispute_rights_request_id."
+  ],
+  [
+   "DP358",
+   "The staff group of an accessor with no practitioner record (DP018 accessor_employee_id), shown to the patient in place of a name in accessor_display_name."
+  ]
+ ],
+ "partition_by": [
+  "accessed_at"
+ ],
+ "columns": [
+  {
+   "name": "access_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "fk": "DP018.access_event_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AE-[0-9]{13}$",
+   "desc": "Access Event key of the logged access (DP018, minted by the regional access-log service); one row per access event, with no surrogate",
+   "bd": "The handle a patient quotes when they ask about one access; it is the same id the access log holds, so the answer can be checked against the log.",
+   "example": "AE-0000418772990",
+   "syn": "access event id; access log key; AuditEvent id"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient whose data was accessed; the owner of the notification view",
+   "bd": "Keeps each patient's notifications to that patient alone; the portal shows them only to the verified patient or the proxy they authorised.",
+   "example": "PT-0004823117",
+   "syn": "patient number; enterprise patient id"
+  },
+  {
+   "name": "accessed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date and time (UTC) the access occurred, as the logging component recorded it (DP018 accessed_at); the time dimension and the partition key",
+   "bd": "Answers the patient's question when it happened; the three-year visibility period starts from this time, not from when the entry was written.",
+   "example": "2026-11-24T06:12:41Z",
+   "syn": "access time; access date and time"
+  },
+  {
+   "name": "accessor_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the health professional who accessed the data; null for staff without a practitioner record",
+   "bd": "Links the access to a registered professional, so the patient's question goes to the right department and the data protection officer can check the access.",
+   "example": "PR-00031477",
+   "syn": "accessing practitioner; accessor id"
+  },
+  {
+   "name": "accessor_display_name",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Name shown to the patient for the accessor: the practitioner's registered name from DP361, or the staff group from DP358 for a staff user without a practitioner record",
+   "bd": "The name the patient recognises, so they can tell whether the access was their own clinician or someone they do not know, and raise a dispute.",
+   "example": "Dr Ana Moreau",
+   "syn": "accessor name; who accessed"
+  },
+  {
+   "name": "accessor_profession_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "DOCTOR",
+    "DENTIST",
+    "NURSE",
+    "MIDWIFE",
+    "PHARMACIST",
+    "PARAMEDIC",
+    "PSYCHOLOGIST",
+    "ALLIED_HEALTH",
+    "HEALTHCARE_SCIENTIST",
+    "OTHER_REGULATED"
+   ],
+   "desc": "Regulated profession of the accessor from DP361 profession_code (DOCTOR, NURSE, PHARMACIST and so on); null for staff without a practitioner record",
+   "bd": "Shows the patient the kind of professional who looked, such as a nurse or a pharmacist, without naming a registration number.",
+   "example": "NURSE",
+   "syn": "accessor role; profession"
+  },
+  {
+   "name": "accessor_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the healthcare provider the accessor acted for (DP018 accessor_organisation_id)",
+   "bd": "Tells the patient which hospital or centre the access came from, which is the controller they write to with a dispute.",
+   "example": "ORG-000147",
+   "syn": "accessing organisation; provider id"
+  },
+  {
+   "name": "data_category",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PATIENT_SUMMARY",
+    "EPRESCRIPTION",
+    "EDISPENSATION",
+    "MEDICAL_IMAGING",
+    "TEST_RESULTS",
+    "DISCHARGE_REPORT",
+    "OTHER_CLINICAL_RECORD",
+    "ADMINISTRATIVE_DATA"
+   ],
+   "desc": "Category of data accessed, as DP018 data_category spells it: the six EHDS priority categories, other clinical record content, or administrative data",
+   "bd": "Tells the patient what kind of information was seen, in plain categories; the content itself is never shown here, so no restricted record is revealed.",
+   "example": "TEST_RESULTS",
+   "syn": "data type; data accessed"
+  },
+  {
+   "name": "purpose_of_use",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "TREAT",
+    "ETREAT",
+    "CAREMGT",
+    "HOPERAT",
+    "HPAYMT",
+    "PATRQT",
+    "PUBHLTH",
+    "HRESCH"
+   ],
+   "desc": "Purpose the accessor declared (DP018 purpose_of_use, HL7 v3 PurposeOfUse codes such as TREAT for treatment); null when the logging component recorded none",
+   "bd": "Says why the access was made, so the patient can tell care from administration or research; a null is shown as not recorded, not as a reason.",
+   "example": "TREAT",
+   "syn": "purpose; reason for access"
+  },
+  {
+   "name": "break_glass_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the accessor used emergency access, overriding the normal care-relationship check with a stated reason (DP018 break_glass_flag)",
+   "bd": "Flags an emergency override, which the patient is entitled to see and the data protection officer reviews first.",
+   "example": "false",
+   "syn": "emergency access flag; override flag"
+  },
+  {
+   "name": "visible_until",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Last date the entry stays in the patient's view: at least three years after accessed_at (EHDS Article 9), set by the build",
+   "bd": "Sets how long the patient can look back at an access; after this date the entry leaves the view, while the access log keeps it under its own retention.",
+   "example": "2029-11-24",
+   "syn": "visible until; entry expiry date"
+  },
+  {
+   "name": "dispute_rights_request_id",
+   "type": "STRING",
+   "fk": "DP396.rights_request_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^DSR-[0-9]{4}-[0-9]{6}$",
+   "desc": "Data Subject Rights Request Register (DP396) key of the request the patient raised about this access, read where payer_flag is false; null when the access is not disputed",
+   "bd": "Links a patient's dispute to the request that answers it, so the entry shows as disputed and the answer is traceable within the one-month period.",
+   "example": "DSR-2026-000481",
+   "syn": "dispute request; access query id"
+  }
+ ],
+ "measures": [
+  {
+   "name": "access_event_count",
+   "agg": "count_distinct",
+   "expr": "access_event_id",
+   "desc": "Count of distinct access events shown to patients in the selection; the event is the unit, never the patient."
+  },
+  {
+   "name": "patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct patients with at least one access event in the selection; one patient may have many events."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "emergency_access_event_count",
+   "type": "simple",
+   "measure": "access_event_count",
+   "filter": "break_glass_flag = true",
+   "desc": "Access events made under emergency override; each is reviewed by the data protection officer and shown to the patient."
+  },
+  {
+   "name": "disputed_access_event_count",
+   "type": "simple",
+   "measure": "access_event_count",
+   "filter": "dispute_rights_request_id IS NOT NULL",
+   "desc": "Access events the patient has disputed through a rights request; each must be answered within the one-month period."
+  },
+  {
+   "name": "disputed_access_share",
+   "type": "ratio",
+   "numerator": "disputed_access_event_count",
+   "denominator": "access_event_count",
+   "desc": "Share of shown access events that the patient disputed; a signal of unexpected access that the controller reviews."
+  }
+ ],
+ "ai_instructions": "One row per access event: count distinct access_event_id, never patient_id. Agents see no patient, accessor name or identifier: count by data_category, purpose_of_use, profession and emergency use, with counts below 10 suppressed. Entries stay visible until visible_until, so filter it before counting current entries.",
+ "ai_questions": "How many access events were shown to patients in the last 30 days, by data category? | How many access events were made under emergency override in 2026? | What share of shown access events has been disputed by the patient?",
+ "ai_synonyms": "Patient Access Notification View; Access Transparency View; EHDS Access Log for Patients"
+}

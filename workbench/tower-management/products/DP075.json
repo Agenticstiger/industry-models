@@ -1,0 +1,347 @@
+{
+ "ref": "DP075",
+ "name": "Utility Bill Audit",
+ "layer": "gold",
+ "schema_name": "energy",
+ "table": "utility_bill_audit",
+ "domain": "Energy and Fuel Logistics",
+ "domain_code": "energy",
+ "subdomain": "Grid Energy",
+ "capability": "pre-payment audit and tariff re-rating of grid electricity bills",
+ "value_stream": "Energy Cost and Carbon Management",
+ "owner_team": "tm-energy-operations",
+ "grain": "One row per utility bill received, holding billed against metered energy for the bill period, the amount re-rated at the tariff in force, the primary exception, the recoverable overcharge and the audit outcome.",
+ "description": "Pre-payment audit of every grid electricity bill the TowerCo receives: billed kWh against metered grid import for the same period, the amount re-rated at the published tariff and time-of-use bands in force for the supply point, checks for estimated reads, tariff mismatches, inactive sites, wrong payers, missing export credits and overlapping periods, and the recoverable overcharge with a pass, query or dispute outcome. Built daily from bill lines, metering, tariffs and the supply-point register.",
+ "business_value": "Without it grid bills are paid on trust: estimated reads, kWh priced in the wrong time-of-use bands, and bills for decommissioned sites or accounts a seller should settle flow into site OPEX instead of being disputed before the due date.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "energy-managers",
+  "accounts-payable",
+  "finance-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "ESB Networks DAC Statement of Charges",
+  "IEC 62056 DLMS/COSEM metering",
+  "ISO 4217 currency codes"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP001, DP009, DP061, DP062, DP064, DP069, DP070 -> DP075 -> bill disputes, payment holds and grid cost recoveries",
+ "derived": true,
+ "build_schedule": "0 7 * * *",
+ "build_desc": "Daily dbt model on Databricks that assembles each new or corrected bill from its lines (DP062), sums metered grid import over the bill period and splits it into time-of-use windows (DP009, DP069), re-rates it at the rates in force (DP064) for the supply point's tariff series (DP061), tests site and point status (DP001, DP061), the supply point's payer (DP061) against the energy terms (DP070) and export credits, and sets the exception, overcharge amount and outcome.",
+ "consumes": [
+  [
+   "DP062",
+   "Bill lines by type and tariff band, with amounts, estimated-read flags and due dates, assembled into one audited bill."
+  ],
+  [
+   "DP061",
+   "Supply point of each bill: tariff series, bill payer, billing-grade status, net metering and point status."
+  ],
+  [
+   "DP064",
+   "Published tariff rates and time-of-use windows in force over each bill period, used for re-rating."
+  ],
+  [
+   "DP069",
+   "Daily metered grid import and export per site, the consumption each bill is tested against."
+  ],
+  [
+   "DP009",
+   "Interval grid readings of the billed meter, split into the tariff's time-of-use windows."
+  ],
+  [
+   "DP070",
+   "Grid bill payer set by each tenancy's energy terms, tested against the supply point's bill_payer_party in DP061 (a LANDLORD recharge counts as TOWERCO) to catch bills an operator should settle."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "bill_audit_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique key of the audit record of one utility bill",
+   "bd": "Reference energy and accounts payable cite when they query, short-pay or dispute a bill, so every recovery traces back to one audited bill and its evidence.",
+   "example": "UBA-UB-SUPA-2304518842-202610",
+   "syn": "bill audit id; audit case",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "utility_bill_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Utility bill audited, as carried on its lines in Utility Bill Lines (DP062)",
+   "bd": "The document the utility issues and expects paid in full; a dispute letter, a payment hold and a later credit note all quote it.",
+   "example": "UB-SUPA-2304518842-202610",
+   "syn": "bill number; utility invoice",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "meter_id",
+   "type": "STRING",
+   "fk": "DP061.meter_id",
+   "sens": "internal",
+   "desc": "Grid supply metering point the bill is for, from Energy Supply and Metering Points (DP061); empty when the account resolves to no registered point",
+   "bd": "Links the bill to its tariff series, bill payer, billing-grade status and metered import; an empty value is the UNKNOWN_ACCOUNT case, a bill nobody should pay unchecked.",
+   "example": "MTR-00042-MAIN",
+   "syn": "supply point; metering point",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "utility_account_number",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Utility customer or contract account number exactly as printed on the bill (DP062)",
+   "bd": "The utility's own key, quoted on every query and dispute; one number with repeat exceptions points to a wrong tariff category, a faulty meter or an account stranded after an acquisition.",
+   "example": "2304518842",
+   "syn": "account number; contract account"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site the billed supply serves, from the Site Master (DP001); empty while the account is unresolved",
+   "bd": "Puts the bill on a tower: a bill for a site decommissioned or suspended over the whole period is paid for nothing, and site totals feed grid cost in site profitability.",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "billing_period_end",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Last day of the consumption period the bill charges for; the time dimension and partition key",
+   "bd": "Period axis for recoveries and billed-to-metered trends; bills arrive weeks after it, so the latest periods fill in as capture catches up.",
+   "example": "2026-10-31",
+   "syn": "period end; as of date"
+  },
+  {
+   "name": "due_date",
+   "type": "DATE",
+   "sens": "none",
+   "desc": "Payment due date printed on the bill, from Utility Bill Lines (DP062)",
+   "bd": "Deadline the audit works to: an overcharge is cheapest to recover by holding or short-paying before it, so queries and disputes are worked in due-date order.",
+   "example": "2026-11-25",
+   "syn": "payment due date"
+  },
+  {
+   "name": "billed_kwh",
+   "type": "DECIMAL(14,3)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Grid energy the bill charges for in kWh: its energy lines across all time-of-use bands, before export credits",
+   "bd": "What the TowerCo is asked to pay for; set against metered_grid_kwh it exposes estimated reads, misread meters and bills for energy never drawn.",
+   "example": "1430.000",
+   "syn": "billed energy; invoiced kWh"
+  },
+  {
+   "name": "metered_grid_kwh",
+   "type": "DECIMAL(14,3)",
+   "sens": "internal",
+   "desc": "Grid import measured by TowerCo metering over the bill period in kWh, from interval readings (DP009) reconciled to the site daily balance (DP069); empty without a usable meter",
+   "bd": "Independent evidence of consumption: a volume dispute needs a billing-grade meter, otherwise a gap beyond meter tolerance is queried with the utility, not disputed.",
+   "example": "1330.000",
+   "syn": "measured grid kWh; meter kWh"
+  },
+  {
+   "name": "billed_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Total of the bill in the bill currency: energy, demand, fixed, tax and late-payment lines, less credits",
+   "bd": "Cash the utility asks for and the amount accounts payable releases or holds; the starting point of every overcharge.",
+   "example": "371.80",
+   "syn": "bill total; invoice amount"
+  },
+  {
+   "name": "rerated_amount",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Bill recomputed at the tariff rates in force (DP064) on metered_grid_kwh by time-of-use band, with fixed, demand and tax charges as the tariff sets them",
+   "bd": "What the bill should have been; its gap to the billed amount sizes the error, whether it comes from band rates, the wrong tariff category or energy never drawn.",
+   "example": "345.80",
+   "syn": "expected amount; re-rated bill"
+  },
+  {
+   "name": "overcharge_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Overcharge the TowerCo can claim: billed minus re-rated amount where positive and evidenced, or the whole bill for an inactive site or wrong payer; zero when the bill passes",
+   "bd": "The cash at stake on the bill: held back before the due date or claimed after it, and summed per utility and currency it is the recovery pipeline.",
+   "example": "26.00",
+   "syn": "recoverable overcharge; recovery value"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "regex": "^[A-Z]{3}$",
+   "sens": "none",
+   "desc": "ISO 4217 code of the currency the bill is issued and payable in",
+   "bd": "Irish bills are in euro, and each keeps its printed currency, so amounts are added only within one currency or after conversion at a governed rate.",
+   "example": "EUR",
+   "syn": "bill currency",
+   "semanticType": "currency_code"
+  },
+  {
+   "name": "price_series_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "none",
+   "desc": "Tariff series the bill was re-rated at: the supply point's series in DP061, as published in Energy Prices and Tariffs (DP064)",
+   "bd": "Records the rate card the audit applied; a bill priced on another category, such as a flat commercial rate instead of the site's time-of-use bands, is a tariff mismatch.",
+   "example": "IE-ESBN-DG5-TOU",
+   "syn": "tariff code; tariff category"
+  },
+  {
+   "name": "primary_exception",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "NONE",
+    "CONSUMPTION_VARIANCE",
+    "ESTIMATED_READ",
+    "TARIFF_MISMATCH",
+    "MISSING_EXPORT_CREDIT",
+    "INACTIVE_SITE",
+    "WRONG_PAYER",
+    "OVERLAPPING_PERIOD",
+    "UNKNOWN_ACCOUNT"
+   ],
+   "sens": "none",
+   "desc": "Audit rule with the most money at stake on the bill; NONE when every rule passes",
+   "bd": "Routes the exception: volume and estimated reads to metering, tariff and export credits to the utility, and inactive sites, wrong payers (DP061 against DP070) and unknown accounts to account closure or transfer.",
+   "example": "CONSUMPTION_VARIANCE",
+   "syn": "exception type; audit finding"
+  },
+  {
+   "name": "audit_outcome",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "PASS",
+    "QUERY",
+    "DISPUTE"
+   ],
+   "sens": "none",
+   "desc": "Audit decision on the bill: pass for payment, query for review before the due date, or dispute with the utility",
+   "bd": "Drives the payment run: PASS bills are released, QUERY bills are checked before they fall due, and DISPUTE bills are held or short-paid and claimed with the evidence on the row.",
+   "example": "DISPUTE",
+   "syn": "audit result; payment decision"
+  }
+ ],
+ "partition_by": [
+  "billing_period_end"
+ ],
+ "extra_dq": [
+  {
+   "id": "utility_bill_audit_total_reconciles",
+   "type": "accuracy",
+   "selector": "billed_amount",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "error",
+   "description": "billed_amount must equal the sum of line_amount over the bill's lines in Utility Bill Lines (DP062) for the same utility_bill_id."
+  },
+  {
+   "id": "utility_bill_audit_recoverable_bounds",
+   "type": "valid_values",
+   "selector": "overcharge_amount,billed_amount,audit_outcome",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "overcharge_amount must be zero or positive and no more than billed_amount, and zero on PASS bills."
+  }
+ ],
+ "measures": [
+  {
+   "name": "billed_amount",
+   "agg": "sum",
+   "expr": "billed_amount",
+   "desc": "Total billed amount of the selected bills, within one currency."
+  },
+  {
+   "name": "rerated_amount",
+   "agg": "sum",
+   "expr": "rerated_amount",
+   "desc": "Total re-rated amount of the selected bills, within one currency."
+  },
+  {
+   "name": "overcharge_amount",
+   "agg": "sum",
+   "expr": "overcharge_amount",
+   "desc": "Total recoverable overcharge of the selected bills, within one currency."
+  },
+  {
+   "name": "billed_kwh",
+   "agg": "sum",
+   "expr": "billed_kwh",
+   "desc": "Total grid energy billed on the selected bills in kWh."
+  },
+  {
+   "name": "metered_grid_kwh",
+   "agg": "sum",
+   "expr": "metered_grid_kwh",
+   "desc": "Total metered grid import over the selected bill periods in kWh."
+  },
+  {
+   "name": "bill_count",
+   "agg": "count_distinct",
+   "expr": "bill_audit_id",
+   "desc": "Count of distinct audited bills in the selection."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "disputed_overcharge_amount",
+   "type": "simple",
+   "measure": "overcharge_amount",
+   "filter": "audit_outcome = 'DISPUTE'",
+   "desc": "Evidenced overcharge on bills in dispute, per currency; the cash to hold back or claim from utilities."
+  },
+  {
+   "name": "exception_bill_count",
+   "type": "simple",
+   "measure": "bill_count",
+   "filter": "audit_outcome IN ('QUERY', 'DISPUTE')",
+   "desc": "Bills failing at least one audit rule; the energy team's pre-payment work queue."
+  },
+  {
+   "name": "billed_kwh_on_metered_bills",
+   "type": "simple",
+   "measure": "billed_kwh",
+   "filter": "metered_grid_kwh IS NOT NULL",
+   "desc": "Billed kWh on bills that have metered kWh to compare with; the numerator of the billed-to-metered ratio."
+  },
+  {
+   "name": "billed_to_metered_kwh_ratio",
+   "type": "ratio",
+   "numerator": "billed_kwh_on_metered_bills",
+   "denominator": "metered_grid_kwh",
+   "desc": "Billed over metered grid energy on metered bills; above 1 means utilities bill more energy than the meters record."
+  }
+ ],
+ "ai_instructions": "One row per bill at its latest audit. Add amounts only within one currency_code. overcharge_amount is a claim, not a saving booked: treat it as recovered only once the utility credits it. A volume dispute needs a billing-grade meter (DP061). Amounts are confidential: aggregate before sharing beyond the energy and finance teams.",
+ "ai_questions": "Which bills due in the next seven days are in DISPUTE, and for how much per currency? | What is the billed-to-metered kWh ratio by tariff series this quarter, and which sites stand out? | How many bills last month were for inactive sites or wrong payers, and how much is recoverable?",
+ "ai_synonyms": "Utility Bill Validation; Grid Bill Audit; Electricity Bill Assurance; Tariff Re-rating",
+ "sectors": [
+  "energy-services",
+  "macro-towers"
+ ]
+}

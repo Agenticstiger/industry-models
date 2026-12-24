@@ -1,0 +1,294 @@
+{
+ "ref": "DP345",
+ "name": "Member Cost-Sharing Accumulator",
+ "layer": "silver",
+ "schema_name": "payer",
+ "table": "member_cost_sharing_accumulator",
+ "domain": "Coverage, Claims and Reimbursement",
+ "domain_code": "payer",
+ "subdomain": "Members, Entitlements and Prior Authorisation",
+ "capability": "per-member cost-sharing limits applied at the cap, with excess refunded",
+ "value_stream": "Fund Care Fairly",
+ "owner_team": "hc-payer-operations",
+ "grain": "One row per member, benefit year and cost-sharing limit (deductible, co-payment cap, exemption), with the running total and the date the cap was reached; updated in place as decided claim lines arrive.",
+ "description": "The fund's running total of each insured member's cost share against each cost-sharing limit (a deductible, a co-payment cap or an exemption threshold) for one benefit year: the member's share to date from decided claim lines, the limit amount, whether and when it was reached, and any excess the fund must refund. The fund stops charging a member once a limit is reached, so it needs this book to apply the cap and refund what was overcharged. Claims operations and member services rely on it.",
+ "business_value": "Without per-member running totals the fund cannot stop charging at the cap or refund the excess, so members overpay, the fund breaks its own benefit rules and refunds are missed as findings in payment integrity review.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "claims-operations",
+  "member-services",
+  "payment-integrity-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "claims-operations",
+  "member-services"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Coverage",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Derived inside the payer claims book from decided claim lines (DP339) and the benefit system's cost-sharing limit definitions, which are not yet a feed (see the R1 change in the batch notes)",
+ "taxonomy_lineage": "DP324, DP326, DP329, DP339, DP341 -> DP345 -> DP352",
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that takes each decided claim line of DP339 (APPROVED, REDUCED or DENIED), finds the member's coverage in DP324 and the plan's limits, and adds the member's cost share (allowed less paid) to the running total for each limit and benefit year. It sets limit_reached_flag and its date on the line that reaches the limit, and computes the excess as the total above the limit. Lines in PENDED or VOIDED state are left out until they are decided.",
+ "consumes": [
+  [
+   "DP339",
+   "Decided claim lines per member with service date, allowed and paid amounts and benefit rule, summed into the running total per limit."
+  ],
+  [
+   "DP329",
+   "Benefit rules for cost_sharing_type and the plan version in force on each line's service date."
+  ],
+  [
+   "DP324",
+   "Coverage with benefit_plan_code, to select the cost-sharing limits that apply to the member's plan."
+  ],
+  [
+   "DP341",
+   "Claims register, read through claim_id of each line for member_id and the fund's own restricted_category of the claim."
+  ]
+ ],
+ "sectors": [
+  "payers"
+ ],
+ "partition_by": [
+  "benefit_year_start_date"
+ ],
+ "unique": [
+  "cost_sharing_accumulator_id",
+  "member_id",
+  "benefit_year_start_date",
+  "cost_sharing_limit_code"
+ ],
+ "columns": [
+  {
+   "name": "cost_sharing_accumulator_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Key of one member's running total against one cost-sharing limit in one benefit year, minted by the claims engine when the first decided line draws on the limit; owned by this product",
+   "bd": "The record a refund, a cap decision or a member query cites, so one limit's total is never confused with another's.",
+   "example": "CSA-0004187723",
+   "syn": "accumulator id; cost-sharing key; limit accumulator",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^CSA-[0-9]{10}$"
+  },
+  {
+   "name": "member_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Insured Member Register (DP326) key of the member whose cost share the limit counts",
+   "bd": "Keeps each running total with its own member, so an excess is refunded to the right person and a cap reached by one member never applies to another.",
+   "example": "MB-7700124598",
+   "syn": "member; insured person; member number",
+   "fk": "DP326.member_id",
+   "semanticType": "identifier",
+   "regex": "^MB-[0-9]{10}$"
+  },
+  {
+   "name": "benefit_year_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "First day of the fund's benefit year the limit applies to (usually 1 January); the time dimension and part of the natural key with member_id and cost_sharing_limit_code",
+   "bd": "Resets each limit at the start of a benefit year, so a cap reached in one year does not carry into the next and refunds are worked out per year.",
+   "example": "2026-01-01",
+   "syn": "benefit year; benefit year start; limit year",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "cost_sharing_limit_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Code of the cost-sharing limit from the benefit system's limit definitions for the member's plan: a deductible, a co-payment cap or an exemption threshold, as the fund names it",
+   "bd": "Separates a deductible from a cap on the same member, because each limit stops charging at its own amount; the wrong code means a member pays too much or too little.",
+   "example": "ANNUAL_CO_PAYMENT_CAP",
+   "syn": "cost-sharing limit; limit type; cap code",
+   "dim": true
+  },
+  {
+   "name": "limit_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Amount in euro at which the cost-sharing limit is reached in the benefit year, as the claims engine's limit definition for the member's plan states it; null where the engine supplies none (a payer limit reference is Backlog, no R2 product)",
+   "bd": "The point at which the fund stops charging the member on this limit and starts refunding any excess; every cap and deductible test reads it.",
+   "example": "1200.00",
+   "syn": "limit amount; cap amount; deductible amount",
+   "range": ">= 0",
+   "range_msg": "A limit amount cannot be negative"
+  },
+  {
+   "name": "member_cost_share_to_date_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Running total in euro of the member's cost share counted against this limit for the benefit year to the record date, from allowed less paid on each decided claim line of DP339",
+   "bd": "What the member has already paid toward this limit, the figure that decides whether the fund may charge the next line.",
+   "example": "1043.80",
+   "syn": "running total; cost share to date; member share",
+   "range": ">= 0",
+   "range_msg": "A running total cannot be negative"
+  },
+  {
+   "name": "excess_over_limit_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Member cost share in euro above the limit amount for the benefit year, the part the fund must refund to the member; zero until the limit is reached",
+   "bd": "The refund owed for charges past the cap, which the fund owes whether or not the member asks; an unrefunded excess is a finding for payment integrity.",
+   "example": "0.00",
+   "syn": "excess; refund due; overcharge",
+   "range": ">= 0",
+   "range_msg": "An excess cannot be negative"
+  },
+  {
+   "name": "limit_reached_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True once member_cost_share_to_date_eur has reached limit_amount_eur for the benefit year; from then on the fund pays further lines on this limit in full; false while limit_amount_eur is null",
+   "bd": "Tells claims that the cap applies to the next line, so the fund stops charging the member at the point the cap is reached.",
+   "example": "true",
+   "syn": "limit reached; cap reached; capped",
+   "dim": true
+  },
+  {
+   "name": "limit_reached_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Service date of the claim line on which the running total first reached the limit amount; null while limit_reached_flag is false",
+   "bd": "Dates the cap for the member and sets the start of any refund period, and shows appeals staff which line tipped the member over the limit.",
+   "example": "2026-08-14",
+   "syn": "cap reached date; limit date"
+  },
+  {
+   "name": "restricted_category",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "The fund's own restricted category on the claim lines that drew on this limit (from DP341), null when none; a restricted category can reveal a condition, so it stays with claims staff",
+   "bd": "Lets claims staff apply a chronic-illness or similar exemption without the fund reading the health system's record, and keeps the exemption out of member-facing and agent views.",
+   "example": "SUBSTANCE_USE",
+   "syn": "exemption category; restricted category",
+   "dim": true,
+   "enum": [
+    "MENTAL_HEALTH",
+    "MENTAL_HEALTH_LAW",
+    "SEXUAL_REPRODUCTIVE_HEALTH",
+    "HIV_STI",
+    "GENETIC",
+    "SUBSTANCE_USE",
+    "SAFEGUARDING"
+   ]
+  },
+  {
+   "name": "accrued_line_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Number of decided claim lines (APPROVED, REDUCED or DENIED) that drew on this limit in the benefit year, counted at each line's current outcome",
+   "bd": "Shows how often a limit is used, which sizes the claims work that applies the cap, the refund and the exemption.",
+   "example": "37",
+   "syn": "line count; claim lines",
+   "range": ">= 0",
+   "range_msg": "A line count cannot be negative"
+  },
+  {
+   "name": "last_line_service_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Service date of the most recent decided claim line that drew on this limit; null before the first line",
+   "bd": "Shows whether the running total is current against the claim lines, so a cap or refund is never decided on a stale total.",
+   "example": "2026-11-27",
+   "syn": "last service date; latest line date"
+  },
+  {
+   "name": "accumulated_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the running total and limit flags were last recomputed by the build from the decided claim lines",
+   "bd": "Tells the claims system whether its view of a member's cap is current before it applies a cost share to a new line.",
+   "example": "2026-12-14T06:15:00Z",
+   "syn": "recomputed at; total updated at"
+  }
+ ],
+ "measures": [
+  {
+   "name": "accumulator_count",
+   "agg": "count_distinct",
+   "expr": "cost_sharing_accumulator_id",
+   "desc": "Count of distinct member, year and limit accumulators."
+  },
+  {
+   "name": "member_cost_share_total_eur",
+   "agg": "sum",
+   "expr": "member_cost_share_to_date_eur",
+   "non_additive": true,
+   "desc": "Running cost share in euro across the selected accumulators; a stock per limit, so add it across members, never across limits of one member."
+  },
+  {
+   "name": "excess_over_limit_total_eur",
+   "agg": "sum",
+   "expr": "excess_over_limit_eur",
+   "desc": "Excess in euro the fund owes back on the selected accumulators; the refund base."
+  },
+  {
+   "name": "accrued_line_total",
+   "agg": "sum",
+   "expr": "accrued_line_count",
+   "desc": "Decided claim lines that drew on the selected limits; a flow that adds across accumulators."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "limit_reached_accumulator_count",
+   "type": "simple",
+   "measure": "accumulator_count",
+   "filter": "limit_reached_flag = true",
+   "desc": "Accumulators whose limit has been reached in the benefit year; the cap workload."
+  },
+  {
+   "name": "limit_reached_share",
+   "type": "ratio",
+   "numerator": "limit_reached_accumulator_count",
+   "denominator": "accumulator_count",
+   "desc": "Share of member limits reached in the benefit year; read within one benefit year and limit code, never averaged across years."
+  },
+  {
+   "name": "excess_refund_due_eur",
+   "type": "simple",
+   "measure": "excess_over_limit_total_eur",
+   "filter": "limit_reached_flag = true",
+   "desc": "Refund in euro owed on limits already reached; the amount payment integrity must see refunded."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "limit_reached_consistent",
+   "type": "accuracy",
+   "selector": "limit_reached_flag,limit_reached_date,excess_over_limit_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "limit_reached_date is set exactly where limit_reached_flag is true, and excess_over_limit_eur is zero wherever the flag is false, so no refund is owed before the cap is reached."
+  }
+ ],
+ "ai_instructions": "One row per member, benefit year and cost-sharing limit: read limit_reached_flag and member_cost_share_to_date_eur for where a limit stands, and never add running totals across limits for the same member. Amounts are euro. Member rows and restricted_category are personal health data: answer in counts and totals, never for a named or identifiable member.",
+ "ai_questions": "What share of member cost-sharing limits were reached in the 2026 benefit year, by limit code? | How much excess over limit did the fund owe back on limits reached in 2026? | How many decided claim lines drew on cost-sharing limits in the first half of 2026?",
+ "ai_synonyms": "Cost-Sharing Accumulator; Deductible and Cap Tracker; Member Limit Accumulator; Out-of-Pocket Accumulator"
+}

@@ -1,0 +1,309 @@
+{
+ "ref": "DP469",
+ "name": "Location Change History",
+ "layer": "silver",
+ "schema_name": "reference",
+ "table": "location_change_history",
+ "domain": "Reference Data and Anchors",
+ "domain_code": "reference",
+ "subdomain": "Locations and Geography",
+ "capability": "dated history of each location's names, codes, customs office and scope flags",
+ "value_stream": "Data",
+ "owner_team": "sl-reference",
+ "grain": "One row per change to one attribute of one location (name, type, UN/LOCODE, codes, customs office, TEN-T flag, address, status or a merge) per effective period: the period the new value applied, closed when the next change of that attribute starts",
+ "description": "The dated history of every change to a Location Register row, one row per attribute change per effective period: renames, type, country, UN/LOCODE, coordinates, time zone, GLN, IATA, rail and customs office codes, the TEN-T port flag, address, status and merges, with the values before and after and the period each value applied. Past shipments, port calls, emissions scope and customs filings resolve to the place as it was on their date, not as it is today.",
+ "business_value": "Without it a remapped UN/LOCODE, a moved customs office or a changed TEN-T port flag rewrites the past: old filings show today's office, shore-power scope is tested against today's port list, and merged duplicate sites lose their history.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "data-stewards",
+  "customs-brokers",
+  "emissions-compliance-officers",
+  "port-operations-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "UN/LOCODE",
+  "GS1 GLN",
+  "Regulation (EU) 2024/1679 (TEN-T)"
+ ],
+ "derived": true,
+ "build_schedule": "15 2 * * *",
+ "build_desc": "dbt model over the location change events the master data hub writes to the landing zone (each committed change with attribute, values before and after, the steward's effective date and source; no bronze product holds them yet), joined to DP399 for the location type. Per location and attribute it orders rows by effective_from_date and changed_at, closes each period the day before the next starts, marks rows a correction fully replaced as superseded and flags the open period current.",
+ "consumes": [
+  [
+   "DP399",
+   "location type at each change, and the current values every open period must equal"
+  ]
+ ],
+ "upstream_systems": "Master data management hub, location change events landed daily from the location domain, built by dbt against the Location Register",
+ "taxonomy_lineage": "Master data management hub, DP399 -> DP469 -> no reader in R1; meant for customs, emissions scope and port-call products that must read a place as it was",
+ "sectors": [
+  "cross-industry"
+ ],
+ "partition_by": [
+  "effective_from_date"
+ ],
+ "columns": [
+  {
+   "name": "location_change_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LCH-[0-9]{9}$",
+   "desc": "Group surrogate key of one location change, LCH- and nine digits, carried from the master data hub's change event; never reused",
+   "bd": "Cites one change in a customs, emissions or port-call dispute, so the same change is never counted twice when the history is rebuilt.",
+   "example": "LCH-000412771",
+   "syn": "location change key; change event id"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP399.location_id",
+   "semanticType": "identifier",
+   "desc": "Location Register (DP399) key of the place that changed",
+   "bd": "Links every former name and code of a place to its one key, so a renamed terminal or a remapped port code never splits its calls, filings and emissions history.",
+   "example": "LOC-000412",
+   "syn": "location key; facility id"
+  },
+  {
+   "name": "location_change_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "LOCATION_NAME",
+    "LOCATION_TYPE",
+    "COUNTRY",
+    "UNLOCODE",
+    "COORDINATES",
+    "TIME_ZONE",
+    "SITE_GLN",
+    "IATA_AIRPORT_CODE",
+    "RAIL_LOCATION_CODE",
+    "CUSTOMS_OFFICE",
+    "TEN_T_PORT_FLAG",
+    "ADDRESS",
+    "FACILITY_STATUS",
+    "MERGED_INTO"
+   ],
+   "desc": "What changed, a list this product owns: one value per Location Register attribute (name, type, country, codes, coordinates, time zone, TEN-T flag, address, status) plus MERGED_INTO",
+   "bd": "Routes each change: UN/LOCODE and customs office changes re-point filings, TEN_T_PORT_FLAG moves shore-power scope, TIME_ZONE shifts local deadlines; MERGED_INTO retires a duplicate site.",
+   "example": "CUSTOMS_OFFICE",
+   "syn": "change type; changed attribute"
+  },
+  {
+   "name": "location_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "PORT",
+    "TERMINAL",
+    "BERTH",
+    "ANCHORAGE",
+    "LOCK",
+    "DEPOT",
+    "WAREHOUSE",
+    "RAIL_TERMINAL",
+    "AIRPORT",
+    "BORDER_CROSSING",
+    "PARCEL_HUB",
+    "PICKUP_POINT",
+    "CUSTOMER_SITE"
+   ],
+   "desc": "Location type of the place when the change took effect, from the Location Register's list (DP399)",
+   "bd": "Lets readers take port or airport changes without the current register, whose type may since have changed; a port's customs office change is read on PORT rows.",
+   "example": "PORT",
+   "syn": "location type; facility type"
+  },
+  {
+   "name": "previous_value",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Value before the change, as text in the Location Register's format for the attribute (latitude and longitude as one pair; a key for ADDRESS); null when it was empty",
+   "bd": "Keeps a former name or code joinable, so a past booking, call or filing that used the old UN/LOCODE or customs office still finds the place.",
+   "example": "NL009410",
+   "syn": "old value; former value"
+  },
+  {
+   "name": "new_value",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Value the place carried during this period, in the same format as previous_value; null when a code was removed and on MERGED_INTO rows",
+   "bd": "The value that applied from effective_from_date to effective_to_date; customs, emissions and port-call products read it for records dated in the period.",
+   "example": "NL009412",
+   "syn": "new value; value in period"
+  },
+  {
+   "name": "merged_into_location_id",
+   "type": "STRING",
+   "sens": "internal",
+   "fk": "DP399.location_id",
+   "semanticType": "identifier",
+   "desc": "Location Register (DP399) key of the surviving location a duplicate was merged into; set on MERGED_INTO rows only",
+   "bd": "Sends the past bookings, calls and filings of a retired duplicate site to its survivor, so volumes and filings by place are read on one key.",
+   "example": "LOC-000398",
+   "syn": "surviving location; merge target"
+  },
+  {
+   "name": "effective_from_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "First day new_value applied to the place, as the steward entered it from the source (a UN/LOCODE edition, the customs office list, a notice), not the keying date",
+   "bd": "Opens the period a record dated on or after it reads new_value for, so a filing or port call made before a remapping keeps the code it was made under.",
+   "example": "2026-07-01",
+   "syn": "effective date; valid from; period start"
+  },
+  {
+   "name": "effective_to_date",
+   "type": "DATE",
+   "sens": "none",
+   "desc": "Last day new_value applied: the day before the next change of the same attribute takes effect; null while it still applies",
+   "bd": "Closes the period, so an as-of read finds one value per place, attribute and date without comparing events.",
+   "example": "2026-12-31",
+   "syn": "valid to; period end"
+  },
+  {
+   "name": "current_period_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the open period of an attribute, whose new_value is the place's value today, set by the build",
+   "bd": "Filter for today's values; the build checks each one against the Location Register, and a mismatch is a change that bypassed the history.",
+   "example": "true",
+   "syn": "current period; open period"
+  },
+  {
+   "name": "correction_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True when the change corrects a keying error rather than recording a real-world change, as the data steward marks it",
+   "bd": "Keeps typo fixes out of rename and remapping counts while still recording them, so change counts measure real changes to places.",
+   "example": "false",
+   "syn": "correction; data fix"
+  },
+  {
+   "name": "superseded_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on a row whose value a later correction replaced for its whole period, set by the build; such rows are kept but never read as of a date",
+   "bd": "Keeps a wrongly keyed value on file for audit while every as-of read skips it, so a correction fixes past records without deleting history.",
+   "example": "false",
+   "syn": "superseded; replaced by correction"
+  },
+  {
+   "name": "location_change_source_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "STEWARD_REVIEW",
+    "UNLOCODE_EDITION",
+    "CUSTOMS_OFFICE_LIST",
+    "TEN_T_PORT_LIST",
+    "SITE_OWNER_NOTICE",
+    "DUPLICATE_MERGE"
+   ],
+   "desc": "What prompted the change, a list this product owns, as recorded with the change event",
+   "bd": "STEWARD_REVIEW a steward's fix; UNLOCODE_EDITION a new UN/LOCODE release; CUSTOMS_OFFICE_LIST the EU customs office list; TEN_T_PORT_LIST the TEN-T port list; SITE_OWNER_NOTICE; DUPLICATE_MERGE.",
+   "example": "CUSTOMS_OFFICE_LIST",
+   "syn": "change source; trigger"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the change was committed in the master data hub",
+   "bd": "Orders changes with the same effective date, and shows how late a source change reached the register; a remapping keyed after its effective date is a stewarding finding.",
+   "example": "2026-06-24T10:12:51Z",
+   "syn": "commit time; change time"
+  }
+ ],
+ "measures": [
+  {
+   "name": "location_change_count",
+   "agg": "count_distinct",
+   "expr": "location_change_id",
+   "desc": "Count of distinct location changes selected; filter correction_flag = false and superseded_flag = false for real-world changes."
+  },
+  {
+   "name": "changed_location_count",
+   "agg": "count_distinct",
+   "expr": "location_id",
+   "desc": "Count of distinct locations with at least one selected change, a count of places and never of changes."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unlocode_remapping_count",
+   "type": "simple",
+   "measure": "location_change_count",
+   "filter": "location_change_type_code = 'UNLOCODE' AND correction_flag = false AND superseded_flag = false",
+   "desc": "UN/LOCODE changes on places in the period; read by location_change_source_code to see how many followed a UN/LOCODE edition."
+  },
+  {
+   "name": "customs_office_change_count",
+   "type": "simple",
+   "measure": "location_change_count",
+   "filter": "location_change_type_code = 'CUSTOMS_OFFICE' AND correction_flag = false AND superseded_flag = false",
+   "desc": "Changes of the competent customs office at places in the period; filings dated around each change are checked for the right office."
+  },
+  {
+   "name": "ports_with_ten_t_flag_change",
+   "type": "simple",
+   "measure": "changed_location_count",
+   "filter": "location_change_type_code = 'TEN_T_PORT_FLAG' AND location_type_code = 'PORT' AND correction_flag = false AND superseded_flag = false",
+   "desc": "Ports whose TEN-T maritime port flag changed in the period, which moves the AFIR and FuelEU shore-power scope of their calls."
+  },
+  {
+   "name": "merged_duplicate_location_count",
+   "type": "simple",
+   "measure": "changed_location_count",
+   "filter": "location_change_type_code = 'MERGED_INTO'",
+   "desc": "Duplicate places merged into a surviving location in the period; the stewards' progress on one key per place."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "location_change_history_periods_do_not_overlap",
+   "type": "accuracy",
+   "selector": "location_id,location_change_type_code,effective_from_date,effective_to_date,superseded_flag,current_period_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Per location and attribute, the periods of rows not superseded never overlap, effective_to_date is on or after effective_from_date, and at most one row is the current period."
+  },
+  {
+   "id": "location_change_history_current_matches_register",
+   "type": "accuracy",
+   "selector": "location_id,location_change_type_code,new_value,current_period_flag",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "The new_value of each current period equals the Location Register's (DP399) value of that attribute today; a mismatch is a change that reached the register without an event."
+  }
+ ],
+ "ai_instructions": "As-of read: for a location, attribute and date take the row whose effective_from_date and effective_to_date cover the date, with superseded_flag = false; with no row, the Location Register's value applies. Count real changes with correction_flag = false and superseded_flag = false. Join on location_id; a MERGED_INTO row sends old records to merged_into_location_id.",
+ "ai_questions": "Which customs office was competent for location LOC-000412 on 15 March 2026? | How many places had their UN/LOCODE remapped in 2026, and how many of those followed a UN/LOCODE edition? | Which ports changed their TEN-T maritime port flag in 2026?",
+ "ai_synonyms": "Location History; Facility Change Log; Place History; Location Master History"
+}

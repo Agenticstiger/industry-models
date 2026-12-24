@@ -1,0 +1,979 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP101 | Clinical Records and Care
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.ehr.problem-entry.v1 -> Databricks Unity Catalog hc_bronze.clinical.ehr_problem_and_diagnosis_entries (Delta)
+# Lineage   : Hospital, primary care and mental health EHRs -> DP101 -> DP118, DP130, DP131, DP275
+# Grain     : One row per problem-list or encounter-diagnosis entry version as recorded in a hospital, primary care or mental health EHR, as committed by CDC; current_version_flag marks each entry's current values.
+# Standards : HL7 FHIR R4 (4.0.1) Condition; SNOMED CT; ICD-10 and ICD-11 (WHO); Regulation (EU) 2025/327 (EHDS) Article 13
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_clinical.ehr_problem_and_diagnosis_entries_v1
+name: EHR Problem and Diagnosis Entries
+description: 'Every problem-list item and encounter diagnosis as each EHR records it, before mastering: the code
+  and code system as entered (SNOMED CT, ICD-10, ICD-11, ICPC-2, a local code or free text), its resolution to the
+  terminology register, FHIR clinical and verification status, onset date, who recorded it and in which encounter
+  and source system. The Condition and Problem List (DP118) masters it; coding-quality work traces every summary
+  problem back to who recorded what and when (FHIR Condition, EHDS Article 13).'
+domain: Clinical Records and Care
+tags:
+- health-care
+- bronze
+- source-aligned
+- clinical
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp101
+  taxonomy-domain: clinical
+  industry: health-care
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-clinical-records
+  business-value: Without the raw entries a wrong or stale problem on the patient summary cannot be traced to the
+    EHR and clinician that recorded it, and free-text and local-code entries that block EHDS coded problem lists
+    stay invisible.
+  grain: One row per problem-list or encounter-diagnosis entry version as recorded in a hospital, primary care or
+    mental health EHR, as committed by CDC; current_version_flag marks each entry's current values.
+  consumers: clinicians, clinical-coders, clinical-informaticians, quality-and-safety-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R4 (4.0.1) Condition; SNOMED CT; ICD-10 and ICD-11 (WHO); Regulation (EU) 2025/327 (EHDS)
+    Article 13
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-clinical-records
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-clinical-records'
+    oncall: hc-clinical-records-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Records and Care
+    subdomain: Problems, Procedures and Alerts
+    businessCapability: raw problem-list and diagnosis entries from each EHR, with provenance
+    valueStream: Deliver Safe Care
+exposes:
+- exposeId: ehr_problem_and_diagnosis_entries
+  title: EHR Problem and Diagnosis Entries
+  description: 'Without the raw entries a wrong or stale problem on the patient summary cannot be traced to the
+    EHR and clinician that recorded it, and free-text and local-code entries that block EHDS coded problem lists
+    stay invisible. Grain: One row per problem-list or encounter-diagnosis entry version as recorded in a hospital,
+    primary care or mental health EHR, as committed by CDC; current_version_flag marks each entry''s current values.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - clinical
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: clinical
+      table: ehr_problem_and_diagnosis_entries
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: problem_entry_id
+      type: STRING
+      required: true
+      description: Enterprise key minted at landing for one entry in one source EHR (its source system plus the
+        EHR's own entry id); kept through every update of that entry
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Problem Entry ID
+      businessDefinition: The raw entry the mastered condition, coding audits and segment labels point back to;
+        the same condition recorded in two EHRs is two entries here and one condition in DP118.
+      validationRules:
+      - type: regex
+        constraint: ^PE-[0-9]{11}$
+        message: Value must match pattern ^PE-[0-9]{11}$
+      tags:
+      - primary-key
+      labels:
+        example: PE-20261030418
+        synonyms: problem entry id; diagnosis entry id; source entry key
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient the entry is about (FHIR Condition.subject),
+        resolved from the source EHR's patient identifier at landing
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Brings each EHR's entries for one person together so DP118 can merge them into one problem
+        list; personal data, so analysts and agents see counts, never the patient.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient number; subject; enterprise patient id
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: encounter_id
+      type: STRING
+      required: false
+      description: Encounter Register (DP028) key of the encounter the diagnosis was recorded in (FHIR Condition.encounter);
+        null for problem-list items kept outside an encounter
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Encounter ID
+      businessDefinition: Places an encounter diagnosis in the stay or visit it was made in, so coders can check
+        it against the coded episode and the discharge summary can list the stay's diagnoses.
+      tags:
+      - foreign-key
+      labels:
+        example: EN-20261030417
+        synonyms: encounter; stay; visit
+        references: bronze.hc_access.encounter_register_v1.encounter_id
+    - name: information_system_id
+      type: STRING
+      required: true
+      description: Information System Register (DP386) key of the EHR the entry was recorded in, set by the feed
+        it arrived on
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Information System ID
+      businessDefinition: Says which EHR to fix when an entry is wrong and lets coding quality be compared across
+        the hospital, primary care and mental health systems; entries from sensitive services are labelled in DP022.
+      validationRules:
+      - type: regex
+        constraint: ^IS-[0-9]{4}$
+        message: Value must match pattern ^IS-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: IS-0021
+        synonyms: source EHR; source system; recording system
+        references: bronze.hc_governance.information_system_register_v1.information_system_id
+    - name: condition_category
+      type: STRING
+      required: true
+      description: 'Kind of entry (FHIR Condition.category, condition-category code system): an item on the patient''s
+        problem list or a diagnosis made in one encounter'
+      sensitivity: internal
+      businessName: Condition Category
+      businessDefinition: PROBLEM_LIST_ITEM is kept and reviewed over time and feeds the patient summary; ENCOUNTER_DIAGNOSIS
+        belongs to one stay or visit and feeds coding and the discharge summary.
+      validationRules:
+      - type: enum
+        constraint: PROBLEM_LIST_ITEM,ENCOUNTER_DIAGNOSIS
+        message: 'Value must be one of: PROBLEM_LIST_ITEM, ENCOUNTER_DIAGNOSIS'
+      tags:
+      - dimension
+      labels:
+        example: ENCOUNTER_DIAGNOSIS
+        synonyms: entry category; problem or diagnosis
+    - name: source_code_system
+      type: STRING
+      required: true
+      description: Product-owned class of the code system the entry was recorded in, derived at landing from the
+        system the EHR sent (national ICD-10 modifications count as ICD_10)
+      sensitivity: internal
+      businessName: Source Code System
+      businessDefinition: SNOMED_CT, ICD_10, ICD_11 and ICPC_2 are international; LOCAL is a code list of one EHR;
+        FREE_TEXT has no code. Shrinking LOCAL and FREE_TEXT is the coding-quality target behind EHDS coded problems.
+      validationRules:
+      - type: enum
+        constraint: SNOMED_CT,ICD_10,ICD_11,ICPC_2,LOCAL,FREE_TEXT
+        message: 'Value must be one of: SNOMED_CT, ICD_10, ICD_11, ICPC_2, LOCAL, FREE_TEXT'
+      tags:
+      - dimension
+      labels:
+        example: ICD_10
+        synonyms: code system; coding scheme
+    - name: source_code
+      type: STRING
+      required: false
+      description: Code exactly as the EHR recorded it (FHIR Condition.code.coding.code) in source_code_system;
+        null for FREE_TEXT entries
+      sensitivity: phi
+      businessName: Source Code
+      businessDefinition: Keeps what the clinician actually chose, so a wrong mapping can be told apart from a wrong
+        entry; health information about the patient, so agents see counts only.
+      labels:
+        example: U95
+        synonyms: recorded code; original code
+    - name: condition_terminology_code_id
+      type: STRING
+      required: false
+      description: Clinical Terminology and Code Map Register (DP002) key of the recorded code in its code-system
+        version, found at landing; null when the code is not in DP002 or the entry is free text
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Condition Terminology Code ID
+      businessDefinition: Turns each entry into a governed code with its SNOMED CT and ICD maps in DP002; a null
+        marks an entry DP118 cannot place until a coder resolves it.
+      validationRules:
+      - type: regex
+        constraint: ^TRM-[0-9]{10}$
+        message: Value must match pattern ^TRM-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: TRM-0001204417
+        synonyms: resolved code; terminology code; condition code
+        references: bronze.hc_reference.clinical_terminology_and_code_map_register_v1.terminology_code_id
+    - name: clinical_status
+      type: STRING
+      required: false
+      description: Clinical status in this version (FHIR R4 4.0.1 Condition.clinicalStatus, condition-clinical code
+        system); null when the EHR records none, as for many encounter diagnoses
+      sensitivity: internal
+      businessName: Clinical Status
+      businessDefinition: ACTIVE, RECURRENCE and RELAPSE are current problems; INACTIVE, REMISSION and RESOLVED
+        are past ones. Splits current problems from history on the patient summary and finds lists never reviewed.
+      validationRules:
+      - type: enum
+        constraint: ACTIVE,RECURRENCE,RELAPSE,INACTIVE,REMISSION,RESOLVED
+        message: 'Value must be one of: ACTIVE, RECURRENCE, RELAPSE, INACTIVE, REMISSION, RESOLVED'
+      tags:
+      - dimension
+      labels:
+        example: ACTIVE
+        synonyms: problem status; condition status
+    - name: verification_status
+      type: STRING
+      required: false
+      description: Verification status in this version (FHIR R4 4.0.1 Condition.verificationStatus, condition-ver-status
+        code system); null when the EHR records none
+      sensitivity: internal
+      businessName: Verification Status
+      businessDefinition: 'CONFIRMED is established; UNCONFIRMED, PROVISIONAL and DIFFERENTIAL are working diagnoses;
+        REFUTED was ruled out and ENTERED_IN_ERROR was recorded wrongly: both stay off the summary and out of counts.'
+      validationRules:
+      - type: enum
+        constraint: UNCONFIRMED,PROVISIONAL,DIFFERENTIAL,CONFIRMED,REFUTED,ENTERED_IN_ERROR
+        message: 'Value must be one of: UNCONFIRMED, PROVISIONAL, DIFFERENTIAL, CONFIRMED, REFUTED, ENTERED_IN_ERROR'
+      tags:
+      - dimension
+      labels:
+        example: CONFIRMED
+        synonyms: diagnostic certainty; verification
+    - name: onset_date
+      type: DATE
+      required: false
+      description: Date the condition began as the clinician recorded it (date part of FHIR Condition.onset[x]);
+        first day of the month or year when only a partial date was given; null when unknown
+      sensitivity: phi
+      businessName: Onset Date
+      businessDefinition: Dates a condition for registers, cohorts and the patient summary, such as diabetes since
+        2019; health information, so analysts receive it as a year or in counts.
+      labels:
+        example: '2019-03-01'
+        synonyms: onset; date of onset; diagnosed since
+    - name: recorded_by_practitioner_id
+      type: STRING
+      required: false
+      description: Practitioner Register (DP361) key of the professional who entered or last updated the entry in
+        this version (FHIR Condition.recorder); null when entered by an interface
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Recorded By Practitioner ID
+      businessDefinition: Answers who recorded what and when, as EHDS Article 13 asks, and targets coding feedback
+        to the teams that leave free text; a staff identifier, shown to clinicians and coders, never to agents.
+      validationRules:
+      - type: regex
+        constraint: ^PR-[0-9]{8}$
+        message: Value must match pattern ^PR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: PR-00031477
+        synonyms: recorder; entered by; author
+        references: bronze.hc_workforce.practitioner_register_v1.practitioner_id
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the source EHR emitted for this version of the entry
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: Rebuilds the entries on any date; EHRs that delete instead of marking ENTERED_IN_ERROR
+        send a DELETE, which removes the entry from current counts but keeps its history.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the change was committed in the source EHR
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders same-day versions so the last committed change wins, and dates every status or
+        code change, the provenance a disputed summary problem is checked against.
+      labels:
+        example: '2026-10-30T16:22:41Z'
+        synonyms: source commit time; change time; recorded at
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the source change; the as-of date of the entry version and the partition
+        key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: 'Answers what each EHR said on a given day: take each entry''s latest version on or before
+        it. Entries are never counted across dates.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-30'
+        synonyms: as of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each entry that is not a DELETE; the landing job sets it false
+        on every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for today''s entries: without it a diagnosis first recorded as provisional and
+        later confirmed is counted twice.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest record
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: ehr_problem_and_diagnosis_entries_key_unique
+        type: uniqueness
+        selector: problem_entry_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (problem_entry_id, changed_at) must be unique per record.
+      - id: ehr_problem_and_diagnosis_entries_required_complete
+        type: completeness
+        selector: patient_id,information_system_id,condition_category,source_code_system,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: ehr_problem_and_diagnosis_entries_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: ehr_problem_and_diagnosis_entries_problem_entry_id_valid
+        type: valid_values
+        selector: problem_entry_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PE-[0-9]{11}$.
+      - id: ehr_problem_and_diagnosis_entries_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: ehr_problem_and_diagnosis_entries_information_system_id_valid
+        type: valid_values
+        selector: information_system_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^IS-[0-9]{4}$.
+      - id: ehr_problem_and_diagnosis_entries_condition_category_valid
+        type: valid_values
+        selector: condition_category
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PROBLEM_LIST_ITEM, ENCOUNTER_DIAGNOSIS.'
+      - id: ehr_problem_and_diagnosis_entries_source_code_system_valid
+        type: valid_values
+        selector: source_code_system
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SNOMED_CT, ICD_10, ICD_11, ICPC_2, LOCAL, FREE_TEXT.'
+      - id: ehr_problem_and_diagnosis_entries_condition_terminology_code_id_valid
+        type: valid_values
+        selector: condition_terminology_code_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TRM-[0-9]{10}$.
+      - id: ehr_problem_and_diagnosis_entries_clinical_status_valid
+        type: valid_values
+        selector: clinical_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ACTIVE, RECURRENCE, RELAPSE, INACTIVE, REMISSION, RESOLVED.'
+      - id: ehr_problem_and_diagnosis_entries_verification_status_valid
+        type: valid_values
+        selector: verification_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: UNCONFIRMED, PROVISIONAL, DIFFERENTIAL, CONFIRMED, REFUTED, ENTERED_IN_ERROR.'
+      - id: ehr_problem_and_diagnosis_entries_recorded_by_practitioner_id_valid
+        type: valid_values
+        selector: recorded_by_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PR-[0-9]{8}$.
+      - id: ehr_problem_and_diagnosis_entries_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: ehr_problem_and_diagnosis_entries_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: ehr_problem_and_diagnosis_entries_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: ehr_problem_and_diagnosis_entries_encounter_id_ref
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null encounter_id must exist in Encounter Register (DP028).
+      - id: ehr_problem_and_diagnosis_entries_information_system_id_ref
+        type: valid_values
+        selector: information_system_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null information_system_id must exist in Information System Register (DP386).
+      - id: ehr_problem_and_diagnosis_entries_condition_terminology_code_id_ref
+        type: valid_values
+        selector: condition_terminology_code_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null condition_terminology_code_id must exist in Clinical Terminology and Code Map
+          Register (DP002).
+      - id: ehr_problem_and_diagnosis_entries_recorded_by_practitioner_id_ref
+        type: valid_values
+        selector: recorded_by_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null recorded_by_practitioner_id must exist in Practitioner Register (DP361).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-clinical-records
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-clinicians
+      - group:hc-clinical-coders
+      - group:hc-clinical-informaticians
+      - group:hc-quality-and-safety-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-clinical-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - source_code
+        - condition_terminology_code_id
+        - onset_date
+        - recorded_by_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-clinical-informaticians
+        columns:
+        - patient_id
+        - source_code
+        - condition_terminology_code_id
+        - onset_date
+        - recorded_by_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-quality-and-safety-teams
+        columns:
+        - patient_id
+        - source_code
+        - condition_terminology_code_id
+        - onset_date
+        - recorded_by_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - source_code
+        - condition_terminology_code_id
+        - onset_date
+        - recorded_by_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Raw problem-list and diagnosis entries from each EHR, with provenance within the Clinical
+        Records and Care domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: ehr_problem_and_diagnosis_entries_semantic_model
+    description: 'Business semantics of EHR Problem and Diagnosis Entries (DP101) for analysts, BI tools and AI
+      agents. Grain: One row per problem-list or encounter-diagnosis entry version as recorded in a hospital, primary
+      care or mental health EHR, as committed by CDC; current_version_flag marks each entry''s current values. Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: problem_entry_id
+      type: primary
+      expr: problem_entry_id
+      description: Primary key. One row per problem-list or encounter-diagnosis entry version as recorded in a hospital,
+        primary care or mental health EHR, as committed by CDC; current_version_flag marks each entry's current
+        values.
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient the entry is about (FHIR Condition.subject), resolved from the
+        source EHR's patient identifier at landing
+    - name: encounter_id
+      type: foreign
+      expr: encounter_id
+      description: References Encounter Register (DP028); joins to its primary entity of the same name. Encounter
+        Register (DP028) key of the encounter the diagnosis was recorded in (FHIR Condition.encounter); null for
+        problem-list items kept outside an encounter
+    - name: information_system_id
+      type: foreign
+      expr: information_system_id
+      description: References Information System Register (DP386); joins to its primary entity of the same name.
+        Information System Register (DP386) key of the EHR the entry was recorded in, set by the feed it arrived
+        on
+    - name: condition_terminology_code_id
+      type: foreign
+      expr: condition_terminology_code_id
+      description: References Clinical Terminology and Code Map Register (DP002); joins to its primary entity of
+        the same name. Clinical Terminology and Code Map Register (DP002) key of the recorded code in its code-system
+        version, found at landing; null when the code is not in DP002 or the entry is free text
+    - name: recorded_by_practitioner_id
+      type: foreign
+      expr: recorded_by_practitioner_id
+      description: References Practitioner Register (DP361); joins to its primary entity of the same name. Practitioner
+        Register (DP361) key of the professional who entered or last updated the entry in this version (FHIR Condition.recorder);
+        null when entered by an interface
+    dimensions:
+    - name: condition_category
+      type: categorical
+      expr: condition_category
+      description: 'Kind of entry (FHIR Condition.category, condition-category code system): an item on the patient''s
+        problem list or a diagnosis made in one encounter'
+    - name: source_code_system
+      type: categorical
+      expr: source_code_system
+      description: Product-owned class of the code system the entry was recorded in, derived at landing from the
+        system the EHR sent (national ICD-10 modifications count as ICD_10)
+    - name: clinical_status
+      type: categorical
+      expr: clinical_status
+      description: Clinical status in this version (FHIR R4 4.0.1 Condition.clinicalStatus, condition-clinical code
+        system); null when the EHR records none, as for many encounter diagnoses
+    - name: verification_status
+      type: categorical
+      expr: verification_status
+      description: Verification status in this version (FHIR R4 4.0.1 Condition.verificationStatus, condition-ver-status
+        code system); null when the EHR records none
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the source EHR emitted for this version of the entry
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the source change; the as-of date of the entry version and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each entry that is not a DELETE; the landing job sets it false
+        on every earlier version
+    measures:
+    - name: entry_count
+      description: Count of distinct problem and diagnosis entries; filter current_version_flag = true and exclude
+        refuted and erroneous entries.
+      agg: count_distinct
+      expr: problem_entry_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: valid_entry_count
+      description: Entries in force today, each counted once, without refuted or erroneous ones; the denominator
+        of coding-quality rates per EHR.
+      type: simple
+      measure: entry_count
+      filter: current_version_flag = true AND (verification_status IS NULL OR verification_status NOT IN ('REFUTED',
+        'ENTERED_IN_ERROR'))
+      owner: hc-clinical-records
+    - name: internationally_coded_entry_count
+      description: Valid entries recorded in an international terminology or classification (SNOMED CT, ICD-10,
+        ICD-11 or ICPC-2).
+      type: simple
+      measure: entry_count
+      filter: current_version_flag = true AND (verification_status IS NULL OR verification_status NOT IN ('REFUTED',
+        'ENTERED_IN_ERROR')) AND source_code_system IN ('SNOMED_CT', 'ICD_10', 'ICD_11', 'ICPC_2')
+      owner: hc-clinical-records
+    - name: internationally_coded_entry_share
+      description: Share of valid entries coded in an international system, by EHR and category; the headline of
+        the coded problem list quality work.
+      type: ratio
+      numerator: internationally_coded_entry_count
+      denominator: valid_entry_count
+      owner: hc-clinical-records
+    - name: free_text_entry_count
+      description: Valid entries recorded as free text only; each one is missing from coded lists, indicators and
+        cohorts until a clinician or coder codes it.
+      type: simple
+      measure: entry_count
+      filter: current_version_flag = true AND (verification_status IS NULL OR verification_status NOT IN ('REFUTED',
+        'ENTERED_IN_ERROR')) AND source_code_system = 'FREE_TEXT'
+      owner: hc-clinical-records
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per problem-list or encounter-diagnosis entry version as recorded in a hospital, primary care
+        or mental health EHR, as committed by CDC; current_version_flag marks each entry's current values.
+      ai-instructions: 'CDC versions: filter current_version_flag = true; for a past date take each entry''s latest
+        version on or before it and drop DELETE rows. Exclude REFUTED and ENTERED_IN_ERROR. These are raw entries,
+        one per EHR: never count conditions or patients with a condition here (use DP118). Patient, codes, onset
+        and recorder are restricted: give counts by EHR, category and status and suppress small cells.'
+      ai-example-questions: What share of valid problem-list entries is coded in SNOMED CT, ICD-10, ICD-11 or ICPC-2,
+        by source EHR? | How many encounter diagnoses were recorded as free text in October 2026, by source EHR?
+        | How many problem and diagnosis entries were marked entered in error in the last 30 days, by source EHR?
+      ai-synonyms: Raw Problem List Entries; EHR Diagnosis Entries; Source Problem Entries; Diagnosis Capture Log
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp101_ehr_problem_and_diagnosis_entries.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-ehr-problem-and-diagnosis-entries
+  description: Continuously lands health.ehr.problem-entry.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table hc_bronze.clinical.ehr_problem_and_diagnosis_entries on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - ehr_problem_and_diagnosis_entries
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.ehr.problem-entry.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/clinical/dlq/ehr_problem_and_diagnosis_entries
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.ehr.problem-entry.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-ehr-problem-and-diagnosis-entries-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.hc_clinical.condition_and_problem_list_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_clinical.self_harm_presentation_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_clinical.sepsis_care_episode_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_research.omop_condition_occurrence_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Hospital, primary care and mental health EHR problem lists and encounter diagnosis capture
+      (CDC over Redpanda, one feed per EHR)
+    taxonomy-lineage: Hospital, primary care and mental health EHRs -> DP101 -> DP118, DP130, DP131, DP275
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-clinical-records
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp101_ehr_problem_and_diagnosis_entries.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp101_ehr_problem_and_diagnosis_entries.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-clinicians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinical-coders
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinical-informaticians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-quality-and-safety-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-clinical-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: ehr_problem_and_diagnosis_entries
+    rules:
+    - id: ehr_problem_entries_single_current_version
+      type: accuracy
+      selector: problem_entry_id,changed_at,change_type,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each problem_entry_id has at most one version with current_version_flag = true, it is the latest
+        by changed_at and it is not a DELETE; otherwise entries are counted twice or vanish from DP118.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: problem_entry_id (STRING), changed_at
+        (TIMESTAMP), change_type (STRING), current_version_flag (BOOLEAN)'
+    - id: ehr_problem_entries_coding_consistent
+      type: accuracy
+      selector: source_code_system,source_code,condition_terminology_code_id,condition_category,encounter_id
+      threshold: 0.99
+      operator: '>='
+      severity: warn
+      description: On current versions FREE_TEXT entries have no source_code and no condition_terminology_code_id,
+        coded entries have a source_code, and ENCOUNTER_DIAGNOSIS entries name an encounter_id; a breach points
+        at a feed mapping error.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: source_code_system (STRING), source_code
+        (STRING), condition_terminology_code_id (STRING), condition_category (STRING), encounter_id (STRING)'

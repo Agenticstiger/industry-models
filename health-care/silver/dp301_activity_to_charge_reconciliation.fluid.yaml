@@ -1,0 +1,1060 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP301 | Clinical Coding, Costing and Revenue
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_silver.revenue.activity_to_charge_reconciliation (Delta)
+# Lineage   : DP294, DP298, DP028, DP010, DP170, DP144, DP094, DP182, DP185 -> DP301 -> (no written reader yet)
+# Grain     : One row per billable clinical activity item, matched or not to a charge.
+# Standards : HL7 FHIR R5 ChargeItem; HL7 FHIR R5 Encounter
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_revenue.activity_to_charge_reconciliation_v1
+name: Activity-to-Charge Reconciliation
+description: Each billable clinical activity the health system delivers (an order, prescription, procedure, imaging
+  examination or diagnostic report) matched to the charge item captured for it in the charge capture stream, with
+  the value the price list in force on the activity date gives it and the value actually captured. Rows show missing
+  charges, charges with no activity and quantity mismatches, and whether each was resolved. Revenue-cycle teams
+  and clinical coders work the open rows; the charge leakage use case counts them.
+domain: Clinical Coding, Costing and Revenue
+tags:
+- health-care
+- silver
+- domain-aggregated
+- revenue
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp301
+  taxonomy-domain: revenue
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-revenue-cycle
+  business-value: Without a match of activity to charge, implants, high-cost drugs and procedures done but never
+    billed go unrecovered, and charges raised with no activity behind them are repaid when a payer audits the bill.
+  grain: One row per billable clinical activity item, matched or not to a charge.
+  consumers: revenue-cycle-teams, clinical-coders, costing-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 ChargeItem; HL7 FHIR R5 Encounter
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-revenue-cycle
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-revenue-cycle'
+    oncall: hc-revenue-cycle-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Coding, Costing and Revenue
+    subdomain: Charging, Billing and Claims
+    businessCapability: match each billable clinical activity to the charge raised for it
+    valueStream: Episode to Payment
+exposes:
+- exposeId: activity_to_charge_reconciliation
+  title: Activity-to-Charge Reconciliation
+  description: 'Without a match of activity to charge, implants, high-cost drugs and procedures done but never billed
+    go unrecovered, and charges raised with no activity behind them are repaid when a payer audits the bill. Grain:
+    One row per billable clinical activity item, matched or not to a charge.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - revenue
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: revenue
+      table: activity_to_charge_reconciliation
+      region: eu-central-1
+      partitionBy:
+      - activity_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: activity_charge_match_id
+      type: STRING
+      required: true
+      description: Key of one match row between a billable activity item and the charge item for it, a sequence
+        minted when the activity is first reconciled and never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Activity Charge Match ID
+      businessDefinition: Work queues, audit trails and the leakage figures point at one row per activity, so a
+        charge reversed later still shows the activity it was matched to.
+      validationRules:
+      - type: regex
+        constraint: ^ACM-[0-9]{10}$
+        message: Value must match pattern ^ACM-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: ACM-0004418721
+        synonyms: activity charge match; charge match; reconciliation line
+    - name: activity_type
+      type: STRING
+      required: false
+      description: 'Kind of billable clinical activity the row matches: the order, prescription, procedure, imaging
+        examination or diagnostic report that names the typed key set on the row; null on a CHARGE_WITHOUT_ACTIVITY
+        row'
+      sensitivity: internal
+      businessName: Activity Type
+      businessDefinition: Tells the work queue which clinical record to open to confirm the activity happened; an
+        implant or a high-cost drug is found under PROCEDURE or PRESCRIPTION.
+      validationRules:
+      - type: enum
+        constraint: ORDER,PRESCRIPTION,PROCEDURE,IMAGING_EXAMINATION,DIAGNOSTIC_REPORT
+        message: 'Value must be one of: ORDER, PRESCRIPTION, PROCEDURE, IMAGING_EXAMINATION, DIAGNOSTIC_REPORT'
+      tags:
+      - dimension
+      labels:
+        example: PROCEDURE
+        synonyms: activity kind; activity source
+    - name: encounter_id
+      type: STRING
+      required: false
+      description: Encounter Register (DP028) key of the encounter the activity or charge belongs to; null only
+        on a CHARGE_WITHOUT_ACTIVITY row whose charge item carries no encounter (DP294 encounter_id is optional)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Encounter ID
+      businessDefinition: Groups every activity and charge of one stay, so a missed charge is found within the case
+        it belongs to.
+      validationRules:
+      - type: regex
+        constraint: ^EN-[0-9]{11}$
+        message: Value must match pattern ^EN-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: EN-20261030417
+        synonyms: encounter; stay
+        references: bronze.hc_access.encounter_register_v1.encounter_id
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient the activity was delivered to
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Lets a leakage review follow one patient's unbilled activity; it identifies a person,
+        so agents never see it.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient; patient number
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: order_id
+      type: STRING
+      required: false
+      description: Clinical Order Register (DP170) key of the order, set when activity_type is ORDER or the activity
+        is a diagnostic report or imaging examination raised from it
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Order ID
+      businessDefinition: Links an order to the charge for the test or service it requested, so an ordered test
+        that was never billed shows up.
+      validationRules:
+      - type: regex
+        constraint: ^OR-[0-9]{11}$
+        message: Value must match pattern ^OR-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: OR-20261030115
+        synonyms: clinical order; order number
+        references: bronze.hc_diagnostics.clinical_order_register_v1.order_id
+    - name: prescription_id
+      type: STRING
+      required: false
+      description: Prescription Register (DP144) key of the prescription, set when activity_type is PRESCRIPTION
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Prescription ID
+      businessDefinition: Finds a high-cost drug that was dispensed or given on a prescription and never charged.
+      validationRules:
+      - type: regex
+        constraint: ^RX-[0-9]{11}$
+        message: Value must match pattern ^RX-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: RX-20261030551
+        synonyms: prescription; medicines order
+        references: bronze.hc_medicines.prescription_register_v1.prescription_id
+    - name: procedure_id
+      type: STRING
+      required: false
+      description: Clinical Procedure Record (DP094) key of the procedure, set when activity_type is PROCEDURE;
+        implants are recorded as procedures
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Procedure ID
+      businessDefinition: Finds procedures and implants done but not charged, the most common source of billing
+        leakage.
+      validationRules:
+      - type: regex
+        constraint: ^PX-[0-9]{11}$
+        message: Value must match pattern ^PX-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: PX-20261030994
+        synonyms: procedure; clinical procedure
+        references: bronze.hc_clinical.clinical_procedure_record_v1.procedure_id
+    - name: imaging_examination_id
+      type: STRING
+      required: false
+      description: Radiology Examination Register (DP182) key of the imaging examination, set when activity_type
+        is IMAGING_EXAMINATION
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Imaging Examination ID
+      businessDefinition: Matches each completed examination to its charge, so a scan done and not billed is found.
+      validationRules:
+      - type: regex
+        constraint: ^IE-[0-9]{11}$
+        message: Value must match pattern ^IE-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: IE-20261030118
+        synonyms: imaging examination; scan
+        references: bronze.hc_diagnostics.radiology_examination_register_v1.imaging_examination_id
+    - name: diagnostic_report_id
+      type: STRING
+      required: false
+      description: Diagnostic Report Register (DP185) key of the laboratory or pathology report, set when activity_type
+        is DIAGNOSTIC_REPORT
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Diagnostic Report ID
+      businessDefinition: Matches each reported test to its charge, so a laboratory test reported and not billed
+        is found.
+      validationRules:
+      - type: regex
+        constraint: ^DGR-[0-9]{11}$
+        message: Value must match pattern ^DGR-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: DGR-00418722316
+        synonyms: diagnostic report; lab report
+        references: silver.hc_diagnostics.diagnostic_report_register_v1.diagnostic_report_id
+    - name: charge_item_id
+      type: STRING
+      required: false
+      description: Charge Capture Event Stream (DP294) key of the matched charge item, net of reversals; null when
+        no charge was captured (MISSING_CHARGE)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Charge Item ID
+      businessDefinition: Proves a charge exists for the activity; a charge reversed later stays visible through
+        its key, so the reversal is traceable.
+      validationRules:
+      - type: regex
+        constraint: ^CHG-[0-9]{12}$
+        message: Value must match pattern ^CHG-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: CHG-000418772301
+        synonyms: charge item; billing item
+        references: bronze.hc_revenue.charge_capture_event_stream_v1.charge_item_id
+    - name: price_list_item_id
+      type: STRING
+      required: false
+      description: Non-Tariff Service Price List (DP298) key of the price line that values the activity on its activity
+        date; null when no price line applies
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Price List Item ID
+      businessDefinition: Shows which price the expected value came from, so a dispute over the expected value can
+        be settled from the price list.
+      validationRules:
+      - type: regex
+        constraint: ^PLI-[0-9]{10}$
+        message: Value must match pattern ^PLI-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PLI-0000412087
+        synonyms: price line; price list item
+        references: bronze.hc_revenue.non_tariff_service_price_list_v1.price_list_item_id
+    - name: expected_value_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Value in euro the activity should bill: the price list unit price times the activity quantity,
+        at list price before any reversal'
+      sensitivity: confidential
+      businessName: Expected Value Eur
+      businessDefinition: The amount the health system is owed for the activity. Summed over open rows it is the
+        value at risk of being lost.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: An expected charge value cannot be negative
+      labels:
+        example: '1840.00'
+        synonyms: expected value; expected charge; list value
+    - name: captured_value_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Value in euro of the matched charge items net of reversals, at list price; zero when no charge
+        was captured
+      sensitivity: confidential
+      businessName: Captured Value Eur
+      businessDefinition: The amount actually raised for the activity. Set against the expected value it shows whether
+        the charge is complete, short or over-captured.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A captured charge value cannot be negative
+      labels:
+        example: '1840.00'
+        synonyms: captured value; billed value; charged value
+    - name: match_status
+      type: STRING
+      required: true
+      description: MATCHED when a charge item covers the activity at the expected quantity; MISSING_CHARGE when
+        the activity has no charge; CHARGE_WITHOUT_ACTIVITY when a charge has no activity; QUANTITY_MISMATCH when
+        the quantities differ
+      sensitivity: internal
+      businessName: Match Status
+      businessDefinition: Separates work that was never billed (MISSING_CHARGE) from billing that has no clinical
+        basis (CHARGE_WITHOUT_ACTIVITY), which need different fixes.
+      validationRules:
+      - type: enum
+        constraint: MATCHED,MISSING_CHARGE,CHARGE_WITHOUT_ACTIVITY,QUANTITY_MISMATCH
+        message: 'Value must be one of: MATCHED, MISSING_CHARGE, CHARGE_WITHOUT_ACTIVITY, QUANTITY_MISMATCH'
+      tags:
+      - dimension
+      labels:
+        example: MISSING_CHARGE
+        synonyms: match result; reconciliation status
+    - name: resolution_status
+      type: STRING
+      required: true
+      description: 'Where the mismatch stands: OPEN until a coder or revenue team acts; CHARGE_ADDED or CHARGE_REVERSED
+        when the charge is corrected; NOT_BILLABLE when the activity is confirmed not billable. MATCHED rows carry
+        OPEN too, so work is filtered on match_status first'
+      sensitivity: internal
+      businessName: Resolution Status
+      businessDefinition: The open count is the working list for revenue teams; closed mismatches measure how fast
+        leakage is fixed.
+      validationRules:
+      - type: enum
+        constraint: OPEN,CHARGE_ADDED,CHARGE_REVERSED,NOT_BILLABLE
+        message: 'Value must be one of: OPEN, CHARGE_ADDED, CHARGE_REVERSED, NOT_BILLABLE'
+      tags:
+      - dimension
+      labels:
+        example: OPEN
+        synonyms: resolution; work status
+    - name: activity_date
+      type: DATE
+      required: true
+      description: Local calendar day the billable activity happened (its activity time in UTC converted to the
+        health system's local day); the partition key
+      sensitivity: internal
+      businessName: Activity Date
+      businessDefinition: Leakage is reported by the month the work was done, so a late charge still counts against
+        the period of care.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-04'
+        synonyms: activity date; service date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: activity_to_charge_reconciliation_key_unique
+        type: uniqueness
+        selector: activity_charge_match_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (activity_charge_match_id) must be unique per record.
+      - id: activity_to_charge_reconciliation_required_complete
+        type: completeness
+        selector: patient_id,expected_value_eur,captured_value_eur,match_status,resolution_status,activity_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: activity_to_charge_reconciliation_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: activity_to_charge_reconciliation_activity_charge_match_id_valid
+        type: valid_values
+        selector: activity_charge_match_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ACM-[0-9]{10}$.
+      - id: activity_to_charge_reconciliation_activity_type_valid
+        type: valid_values
+        selector: activity_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ORDER, PRESCRIPTION, PROCEDURE, IMAGING_EXAMINATION, DIAGNOSTIC_REPORT.'
+      - id: activity_to_charge_reconciliation_encounter_id_valid
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EN-[0-9]{11}$.
+      - id: activity_to_charge_reconciliation_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: activity_to_charge_reconciliation_order_id_valid
+        type: valid_values
+        selector: order_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^OR-[0-9]{11}$.
+      - id: activity_to_charge_reconciliation_prescription_id_valid
+        type: valid_values
+        selector: prescription_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RX-[0-9]{11}$.
+      - id: activity_to_charge_reconciliation_procedure_id_valid
+        type: valid_values
+        selector: procedure_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PX-[0-9]{11}$.
+      - id: activity_to_charge_reconciliation_imaging_examination_id_valid
+        type: valid_values
+        selector: imaging_examination_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^IE-[0-9]{11}$.
+      - id: activity_to_charge_reconciliation_diagnostic_report_id_valid
+        type: valid_values
+        selector: diagnostic_report_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^DGR-[0-9]{11}$.
+      - id: activity_to_charge_reconciliation_charge_item_id_valid
+        type: valid_values
+        selector: charge_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CHG-[0-9]{12}$.
+      - id: activity_to_charge_reconciliation_price_list_item_id_valid
+        type: valid_values
+        selector: price_list_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PLI-[0-9]{10}$.
+      - id: activity_to_charge_reconciliation_match_status_valid
+        type: valid_values
+        selector: match_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MATCHED, MISSING_CHARGE, CHARGE_WITHOUT_ACTIVITY, QUANTITY_MISMATCH.'
+      - id: activity_to_charge_reconciliation_resolution_status_valid
+        type: valid_values
+        selector: resolution_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: OPEN, CHARGE_ADDED, CHARGE_REVERSED, NOT_BILLABLE.'
+      - id: activity_to_charge_reconciliation_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: activity_to_charge_reconciliation_encounter_id_ref
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null encounter_id must exist in Encounter Register (DP028).
+      - id: activity_to_charge_reconciliation_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: activity_to_charge_reconciliation_order_id_ref
+        type: valid_values
+        selector: order_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null order_id must exist in Clinical Order Register (DP170).
+      - id: activity_to_charge_reconciliation_prescription_id_ref
+        type: valid_values
+        selector: prescription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null prescription_id must exist in Prescription Register (DP144).
+      - id: activity_to_charge_reconciliation_procedure_id_ref
+        type: valid_values
+        selector: procedure_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null procedure_id must exist in Clinical Procedure Record (DP094).
+      - id: activity_to_charge_reconciliation_imaging_examination_id_ref
+        type: valid_values
+        selector: imaging_examination_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null imaging_examination_id must exist in Radiology Examination Register (DP182).
+      - id: activity_to_charge_reconciliation_diagnostic_report_id_ref
+        type: valid_values
+        selector: diagnostic_report_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null diagnostic_report_id must exist in Diagnostic Report Register (DP185).
+      - id: activity_to_charge_reconciliation_charge_item_id_ref
+        type: valid_values
+        selector: charge_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null charge_item_id must exist in Charge Capture Event Stream (DP294).
+      - id: activity_to_charge_reconciliation_price_list_item_id_ref
+        type: valid_values
+        selector: price_list_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null price_list_item_id must exist in Non-Tariff Service Price List (DP298).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-revenue-cycle
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-revenue-cycle-teams
+      - group:hc-clinical-coders
+      - group:hc-costing-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-revenue-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Match each billable clinical activity to the charge raised for it within the Clinical Coding,
+        Costing and Revenue domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: activity_to_charge_reconciliation_semantic_model
+    description: 'Business semantics of Activity-to-Charge Reconciliation (DP301) for analysts, BI tools and AI
+      agents. Grain: One row per billable clinical activity item, matched or not to a charge. Exports to an Open
+      Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: activity_date
+    entities:
+    - name: activity_charge_match_id
+      type: primary
+      expr: activity_charge_match_id
+      description: Primary key. One row per billable clinical activity item, matched or not to a charge.
+    - name: encounter_id
+      type: foreign
+      expr: encounter_id
+      description: References Encounter Register (DP028); joins to its primary entity of the same name. Encounter
+        Register (DP028) key of the encounter the activity or charge belongs to; null only on a CHARGE_WITHOUT_ACTIVITY
+        row whose charge item carries no encounter (DP294 encounter_id is optional)
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient the activity was delivered to
+    - name: order_id
+      type: foreign
+      expr: order_id
+      description: References Clinical Order Register (DP170); joins to its primary entity of the same name. Clinical
+        Order Register (DP170) key of the order, set when activity_type is ORDER or the activity is a diagnostic
+        report or imaging examination raised from it
+    - name: prescription_id
+      type: foreign
+      expr: prescription_id
+      description: References Prescription Register (DP144); joins to its primary entity of the same name. Prescription
+        Register (DP144) key of the prescription, set when activity_type is PRESCRIPTION
+    - name: procedure_id
+      type: foreign
+      expr: procedure_id
+      description: References Clinical Procedure Record (DP094); joins to its primary entity of the same name. Clinical
+        Procedure Record (DP094) key of the procedure, set when activity_type is PROCEDURE; implants are recorded
+        as procedures
+    - name: imaging_examination_id
+      type: foreign
+      expr: imaging_examination_id
+      description: References Radiology Examination Register (DP182); joins to its primary entity of the same name.
+        Radiology Examination Register (DP182) key of the imaging examination, set when activity_type is IMAGING_EXAMINATION
+    - name: diagnostic_report_id
+      type: foreign
+      expr: diagnostic_report_id
+      description: References Diagnostic Report Register (DP185); joins to its primary entity of the same name.
+        Diagnostic Report Register (DP185) key of the laboratory or pathology report, set when activity_type is
+        DIAGNOSTIC_REPORT
+    - name: charge_item_id
+      type: foreign
+      expr: charge_item_id
+      description: References Charge Capture Event Stream (DP294); joins to its primary entity of the same name.
+        Charge Capture Event Stream (DP294) key of the matched charge item, net of reversals; null when no charge
+        was captured (MISSING_CHARGE)
+    - name: price_list_item_id
+      type: foreign
+      expr: price_list_item_id
+      description: References Non-Tariff Service Price List (DP298); joins to its primary entity of the same name.
+        Non-Tariff Service Price List (DP298) key of the price line that values the activity on its activity date;
+        null when no price line applies
+    dimensions:
+    - name: activity_type
+      type: categorical
+      expr: activity_type
+      description: 'Kind of billable clinical activity the row matches: the order, prescription, procedure, imaging
+        examination or diagnostic report that names the typed key set on the row; null on a CHARGE_WITHOUT_ACTIVITY
+        row'
+    - name: match_status
+      type: categorical
+      expr: match_status
+      description: MATCHED when a charge item covers the activity at the expected quantity; MISSING_CHARGE when
+        the activity has no charge; CHARGE_WITHOUT_ACTIVITY when a charge has no activity; QUANTITY_MISMATCH when
+        the quantities differ
+    - name: resolution_status
+      type: categorical
+      expr: resolution_status
+      description: 'Where the mismatch stands: OPEN until a coder or revenue team acts; CHARGE_ADDED or CHARGE_REVERSED
+        when the charge is corrected; NOT_BILLABLE when the activity is confirmed not billable. MATCHED rows carry
+        OPEN too, so work is filtered on match_status first'
+    - name: activity_date
+      type: time
+      expr: activity_date
+      description: Local calendar day the billable activity happened (its activity time in UTC converted to the
+        health system's local day); the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: activity_charge_match_count
+      description: Count of distinct activity items reconciled to a charge or found without one; filter match_status
+        for a subset.
+      agg: count_distinct
+      expr: activity_charge_match_id
+      createMetric: false
+      aggTimeDimension: activity_date
+    - name: expected_value_total_eur
+      description: Expected value of the activity items, in euro at list price; summed across rows, each row being
+        one activity item.
+      agg: sum
+      expr: expected_value_eur
+      createMetric: false
+      aggTimeDimension: activity_date
+    - name: captured_value_total_eur
+      description: Captured charge value of the activity items, in euro at list price, net of reversals.
+      agg: sum
+      expr: captured_value_eur
+      createMetric: false
+      aggTimeDimension: activity_date
+    metrics:
+    - name: matched_activity_count
+      description: Activity items with a charge at the expected quantity, by activity month and activity type.
+      type: simple
+      measure: activity_charge_match_count
+      filter: match_status = 'MATCHED'
+      owner: hc-revenue-cycle
+    - name: open_mismatch_count
+      description: Mismatches still open for a coder or revenue team to resolve, by activity month and match status.
+      type: simple
+      measure: activity_charge_match_count
+      filter: resolution_status = 'OPEN' AND match_status <> 'MATCHED'
+      owner: hc-revenue-cycle
+    - name: missing_charge_expected_value_eur
+      description: 'Expected value of open activity items with no charge: the value of leakage not yet recovered.'
+      type: simple
+      measure: expected_value_total_eur
+      filter: match_status = 'MISSING_CHARGE' AND resolution_status = 'OPEN'
+      owner: hc-revenue-cycle
+    - name: charge_capture_rate
+      description: Share of reconciled activity items that carry a matching charge; read per period and activity
+        type as a ratio of counts, never averaged across periods.
+      type: ratio
+      numerator: matched_activity_count
+      denominator: activity_charge_match_count
+      owner: hc-revenue-cycle
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per billable clinical activity item, matched or not to a charge.
+      ai-instructions: 'Count activity items with count distinct activity_charge_match_id, and read match_status
+        and resolution_status first. Expected and captured values are euro at list price, not cash, so never add
+        them to payments. A later reversal is netted in captured_value_eur. Patient, encounter and clinical record
+        keys are denied: answer by activity month and status.'
+      ai-example-questions: How many billable procedures in October 2026 had no charge captured, and what was their
+        expected value? | Which activity types carried the most open mismatches this quarter? | What share of reconciled
+        activity was matched to a charge in the last three months, by activity month?
+      ai-synonyms: Charge Capture Reconciliation; Missed Charge Register; Charge Leakage Register
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp301_activity_to_charge_reconciliation.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+consumes:
+- productId: bronze.hc_revenue.charge_capture_event_stream_v1
+  exposeId: charge_capture_event_stream
+  versionConstraint: ^1.0.0
+  purpose: Billable charge items (charge_status BILLABLE, reversals netted through reverses_charge_item_id) in the
+    period, matched to each activity on patient, encounter, charge code and occurrence date, and read to find charges
+    with no activity behind them (CHARGE_WITHOUT_ACTIVITY).
+  tags:
+  - derivation-input
+- productId: bronze.hc_revenue.non_tariff_service_price_list_v1
+  exposeId: non_tariff_service_price_list
+  versionConstraint: ^1.0.0
+  purpose: Price list version in force on the activity date (valid_from on or before it), giving the expected value
+    of each activity.
+  tags:
+  - derivation-input
+- productId: bronze.hc_access.encounter_register_v1
+  exposeId: encounter_register
+  versionConstraint: ^1.0.0
+  purpose: Column encounter_id is a foreign key into DP028, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_patient.master_patient_index_v1
+  exposeId: master_patient_index
+  versionConstraint: ^1.0.0
+  purpose: Column patient_id is a foreign key into DP010, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_diagnostics.clinical_order_register_v1
+  exposeId: clinical_order_register
+  versionConstraint: ^1.0.0
+  purpose: Column order_id is a foreign key into DP170, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_medicines.prescription_register_v1
+  exposeId: prescription_register
+  versionConstraint: ^1.0.0
+  purpose: Column prescription_id is a foreign key into DP144, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_clinical.clinical_procedure_record_v1
+  exposeId: clinical_procedure_record
+  versionConstraint: ^1.0.0
+  purpose: Column procedure_id is a foreign key into DP094, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_diagnostics.radiology_examination_register_v1
+  exposeId: radiology_examination_register
+  versionConstraint: ^1.0.0
+  purpose: Column imaging_examination_id is a foreign key into DP182, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: silver.hc_diagnostics.diagnostic_report_register_v1
+  exposeId: diagnostic_report_register
+  versionConstraint: ^1.0.0
+  purpose: Column diagnostic_report_id is a foreign key into DP185, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: bronze.hc_revenue.charge_capture_event_stream_v1
+    exposeId: charge_capture_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_revenue.non_tariff_service_price_list_v1
+    exposeId: non_tariff_service_price_list
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_access.encounter_register_v1
+    exposeId: encounter_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_patient.master_patient_index_v1
+    exposeId: master_patient_index
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_diagnostics.clinical_order_register_v1
+    exposeId: clinical_order_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_medicines.prescription_register_v1
+    exposeId: prescription_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_clinical.clinical_procedure_record_v1
+    exposeId: clinical_procedure_record
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_diagnostics.radiology_examination_register_v1
+    exposeId: radiology_examination_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.hc_diagnostics.diagnostic_report_register_v1
+    exposeId: diagnostic_report_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Charge capture event stream (DP294) matched to order, prescription, procedure, imaging examination
+      and diagnostic report records, and valued against the non-tariff price list (DP298)
+    taxonomy-lineage: DP294, DP298, DP028, DP010, DP170, DP144, DP094, DP182, DP185 -> DP301 -> (no written reader
+      yet)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-revenue-cycle
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp301_activity_to_charge_reconciliation.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp301_activity_to_charge_reconciliation.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinical-coders
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-costing-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: activity_to_charge_reconciliation
+    rules:
+    - id: activity_charge_match_key_consistent
+      type: accuracy
+      selector: activity_type,order_id,prescription_id,procedure_id,imaging_examination_id,diagnostic_report_id,charge_item_id,match_status
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: When activity_type is set, exactly one of the typed activity keys is set and it is the one the
+        type names; charge_item_id is null only on MISSING_CHARGE rows, so every match traces to its source record
+        and charge.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: activity_type (STRING), order_id (STRING),
+        prescription_id (STRING), procedure_id (STRING), imaging_examination_id (STRING), diagnostic_report_id (STRING),
+        charge_item_id (STRING), match_status (STRING)'

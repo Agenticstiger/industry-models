@@ -1,0 +1,314 @@
+{
+ "ref": "DP090",
+ "name": "Field Visits",
+ "layer": "silver",
+ "schema_name": "ops",
+ "table": "field_visits",
+ "domain": "Operations and AI Uptime",
+ "domain_code": "ops",
+ "subdomain": "Field Maintenance",
+ "capability": "truck roll tracking, visit verification and first-time fix measurement",
+ "value_stream": "Uptime and Service Assurance",
+ "owner_team": "tm-network-operations",
+ "grain": "One row per technician visit to a site (one truck roll), linked to the work order it was dispatched for, with travel, time on site, access outcome, result and first-time fix.",
+ "description": "Visit-level record of every truck roll: the work order served, the contractor, check-in and check-out, travel and time on site, how the crew got in (matched to smart-lock events), the visit result and why it fell short, first-time fix and the rate-card charge. Conformed from field service management visit events over Redpanda and joined to work orders, access events and site service profiles, it is how truck rolls are counted, visits proven and revisits cut.",
+ "business_value": "Truck rolls drive much of maintenance, the third-largest operating cost, yet tickets alone cannot count them: without visit grain the TowerCo pays for visits it cannot prove, misses revisits caused by missing parts or skills and cannot evidence access-denied SLA exclusions.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "field-service-managers",
+  "partner-managers",
+  "noc-operators",
+  "security-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum TMF697 Work Order Management API",
+  "TM Forum TMF646 Appointment Management API"
+ ],
+ "topic": "towerco.fsm.visits.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Field service management mobile app visit events (over Redpanda); DP013, DP082, DP086",
+ "taxonomy_lineage": "FSM visits + DP013, DP082, DP086, DP022 -> DP090 -> DP089, DP091, DP155",
+ "consumes": [
+  [
+   "DP013",
+   "Work orders the visits serve: type, priority and closure, used to order visits per job and settle first-time fix."
+  ],
+  [
+   "DP082",
+   "Lock and door events at the site, matched inside each visit's presence window to set the access outcome."
+  ],
+  [
+   "DP086",
+   "Site access rules and hub travel time, used to judge delayed or denied entry and travel against the site's norm."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "visit_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Identifier of one technician visit to a site (one truck roll), minted by the field service management system at dispatch",
+   "bd": "The unit truck rolls are counted in, cited when a contractor bills a visit, a revisit is disputed or a site entry has to be matched to authorised work.",
+   "example": "VIS-IE-2026-015604",
+   "syn": "truck roll; site visit; trip id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "ticket_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP013.ticket_id",
+   "sens": "internal",
+   "desc": "Work order (DP013) the visit was dispatched for; a PM task done on the same trip points here from DP089.visit_id",
+   "bd": "Groups visits per job so revisits show: two or more visits on one corrective work order are truck rolls a first-time fix would have saved.",
+   "example": "WO-IE-2026-003861",
+   "syn": "work order; job number",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site visited, from the Site Master (DP001)",
+   "bd": "Rolls truck rolls and visit cost up by site, cluster and region, and exposes remote or hard-to-reach sites where every avoidable revisit costs most.",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "vendor_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP022.vendor_id",
+   "sens": "internal",
+   "desc": "O&M or field contractor whose technician made the visit (DP022); the same identifier DP013 holds as contractor_id",
+   "bd": "Who first-time fix, unverified visits and visit charges are scored against in the field partner scorecard, and who a disputed visit charge is raised with.",
+   "example": "VND-IE-00731",
+   "syn": "contractor id; field partner",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "ticket_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "CORRECTIVE",
+    "PREVENTIVE",
+    "REFUEL",
+    "SECURITY_CALLOUT",
+    "UPGRADE",
+    "INSPECTION"
+   ],
+   "desc": "Kind of work order the visit served, carried from Maintenance Tickets (DP013) with the same code list",
+   "bd": "Splits truck rolls into reactive, planned, refuel and upgrade work; corrective and refuel rolls are where remote diagnosis and fuel planning save the most trips.",
+   "example": "CORRECTIVE",
+   "syn": "work type; visit purpose"
+  },
+  {
+   "name": "visit_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Calendar date of dispatch in the site's local time; the as-of date and partition key",
+   "bd": "Day the truck roll counts in for dispatch boards and for monthly truck-roll, first-time-fix and visit-cost reporting by contractor and region.",
+   "example": "2026-10-27",
+   "syn": "dispatch date; as of date"
+  },
+  {
+   "name": "arrived_ts",
+   "type": "TIMESTAMP",
+   "desc": "Timestamp (UTC) of on-site check-in from the technician's mobile app; null when the visit was stood down before arrival",
+   "bd": "Stops the response clock and opens the presence window that site access events must fall inside; a check-in with no matching unlock is a visit to question.",
+   "example": "2026-10-27T11:42:00Z",
+   "syn": "check-in time; arrival time"
+  },
+  {
+   "name": "departed_ts",
+   "type": "TIMESTAMP",
+   "desc": "Timestamp (UTC) of check-out from the site; null while the technician is still on site",
+   "bd": "Closes the presence window: the NOC sees who is still on site after hours, and a check-out minutes after a PM check-in suggests the checklist was not really done.",
+   "example": "2026-10-27T13:10:00Z",
+   "syn": "check-out time; departure time"
+  },
+  {
+   "name": "travel_minutes",
+   "type": "DECIMAL(8,2)",
+   "desc": "Minutes from dispatch acceptance to on-site check-in; null when the visit never arrived",
+   "bd": "Response time the contractor controls; set against the hub travel time in the Site Service Profile, it shows where crews are based too far from the sites they cover.",
+   "example": "68.00",
+   "syn": "travel time; response minutes"
+  },
+  {
+   "name": "on_site_minutes",
+   "type": "DECIMAL(8,2)",
+   "desc": "Minutes from on-site check-in to check-out",
+   "bd": "Time actually spent at the site; against the task's standard time it flags rushed PM visits, and in total it is the field labour the O&M contract pays for.",
+   "example": "88.00",
+   "syn": "time on site; dwell time"
+  },
+  {
+   "name": "access_outcome",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "GRANTED",
+    "DELAYED",
+    "DENIED",
+    "NO_MATCHING_EVENT",
+    "NO_ELECTRONIC_LOCK"
+   ],
+   "desc": "Entry result matched from Site Access Events (DP082) in the presence window: GRANTED, DELAYED (after a recorded wait for the landlord or building manager), DENIED, NO_MATCHING_EVENT or NO_ELECTRONIC_LOCK; null if never arrived",
+   "bd": "Verifies the visit: NO_MATCHING_EVENT on an e-lock site is a visit nobody can prove, DENIED evidences an access-denied SLA exclusion, NO_ELECTRONIC_LOCK cannot be checked.",
+   "example": "GRANTED",
+   "syn": "access result; entry verification"
+  },
+  {
+   "name": "visit_outcome",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "COMPLETED",
+    "FOLLOW_UP_REQUIRED",
+    "NO_FAULT_FOUND",
+    "ABORTED"
+   ],
+   "desc": "Result recorded at check-out: COMPLETED, FOLLOW_UP_REQUIRED (another visit needed), NO_FAULT_FOUND, or ABORTED (work could not start or the visit was stood down)",
+   "bd": "Separates visits that finished the job from those that create another truck roll; NO_FAULT_FOUND and ABORTED rolls are the waste remote diagnosis and better dispatch remove.",
+   "example": "FOLLOW_UP_REQUIRED",
+   "syn": "visit result; completion code"
+  },
+  {
+   "name": "incomplete_reason",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "PARTS",
+    "SKILL",
+    "ACCESS",
+    "WRONG_DIAGNOSIS",
+    "WEATHER",
+    "SAFETY",
+    "STOOD_DOWN"
+   ],
+   "desc": "Why the visit ended without completing the work: missing part, skill, access, wrong diagnosis, weather, safety hold, or stood down en route; null when completed",
+   "bd": "The revisit Pareto behind first-time fix: PARTS and SKILL point to van stock and dispatch matching, WRONG_DIAGNOSIS to NOC triage, ACCESS to landlord and permit planning.",
+   "example": "PARTS",
+   "syn": "revisit reason; incompletion reason"
+  },
+  {
+   "name": "first_time_fix_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "desc": "Set on the first visit of a corrective work order: true when it fixed the fault with no repeat visit for that fault in the O&M contract's repeat window; null on other visits",
+   "bd": "Numerator of first-time fix, the headline truck-roll KPI; it settles only when the repeat window has passed, so recent values can still turn false.",
+   "example": "false",
+   "syn": "FTF; fixed first time"
+  },
+  {
+   "name": "visit_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Charge for the visit under the O&M contract rate card (labour, travel and call-out; parts excluded), in euro",
+   "bd": "Prices each truck roll so the saving from avoided revisits and stood-down trips can be valued; parts stay on the work order, and charges leave operations only in aggregate.",
+   "example": "260.00",
+   "syn": "truck roll cost; call-out charge"
+  }
+ ],
+ "partition_by": [
+  "visit_date"
+ ],
+ "measures": [
+  {
+   "name": "visit_count",
+   "agg": "count_distinct",
+   "expr": "visit_id",
+   "desc": "Count of distinct visits, that is truck rolls, in the selection."
+  },
+  {
+   "name": "travel_minutes",
+   "agg": "avg",
+   "expr": "travel_minutes",
+   "desc": "Average minutes from dispatch acceptance to check-in across visits that arrived."
+  },
+  {
+   "name": "on_site_minutes",
+   "agg": "avg",
+   "expr": "on_site_minutes",
+   "desc": "Average minutes spent on site per visit."
+  },
+  {
+   "name": "visit_cost_eur",
+   "agg": "sum",
+   "expr": "visit_cost_eur",
+   "desc": "Total rate-card visit charges in euro across the selected visits."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "first_time_fix_count",
+   "type": "simple",
+   "measure": "visit_count",
+   "filter": "first_time_fix_flag = true",
+   "desc": "First visits of corrective work orders that fixed the fault with no repeat visit inside the repeat window."
+  },
+  {
+   "name": "corrective_first_visit_count",
+   "type": "simple",
+   "measure": "visit_count",
+   "filter": "ticket_type = 'CORRECTIVE' AND first_time_fix_flag IS NOT NULL",
+   "desc": "First visits of corrective work orders with a settled first-time-fix result; the first-time-fix denominator."
+  },
+  {
+   "name": "first_time_fix_rate",
+   "type": "ratio",
+   "numerator": "first_time_fix_count",
+   "denominator": "corrective_first_visit_count",
+   "desc": "Share of corrective work orders fixed on the first visit with no repeat; the truck-roll reduction KPI, read by contractor and cluster."
+  },
+  {
+   "name": "unverified_visit_count",
+   "type": "simple",
+   "measure": "visit_count",
+   "filter": "access_outcome = 'NO_MATCHING_EVENT'",
+   "desc": "Visits on e-lock sites with no access event in the presence window; visits billed that nobody can prove."
+  },
+  {
+   "name": "unverified_visit_cost_eur",
+   "desc": "Rate-card charges in euro for visits on e-lock sites with no access event in the presence window; contractor billing nobody can prove, the leakage visit verification recovers. Requested by site-access-control-and-visit-verification.",
+   "type": "simple",
+   "measure": "visit_cost_eur",
+   "filter": "access_outcome = 'NO_MATCHING_EVENT'"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "field_visits_presence_window_ordered",
+   "type": "valid_values",
+   "selector": "arrived_ts,departed_ts,on_site_minutes",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "When both are present, departed_ts must be later than arrived_ts and on_site_minutes must equal the gap between them; a reversed window breaks access matching."
+  }
+ ],
+ "ai_instructions": "One row per visit (truck roll): count truck rolls with count_distinct(visit_id), never tickets. first_time_fix_flag is set only on a corrective work order's first visit and can turn false until the repeat window passes. vendor_id equals DP013.contractor_id. No person is held here: who entered a site is in DP082 (restricted); report visits by contractor, cluster or site.",
+ "ai_questions": "How many truck rolls did each contractor make last month, by ticket type? | What is the first-time fix rate for corrective work by contractor, and which incomplete reasons drive the revisits? | Which visits on e-lock sites had no matching access event this week?",
+ "ai_synonyms": "Truck Rolls; Site Visits; Technician Visits; Field Visit Log",
+ "sectors": [
+  "macro-towers",
+  "small-cells-das",
+  "energy-services"
+ ]
+}

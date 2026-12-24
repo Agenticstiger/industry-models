@@ -1,0 +1,329 @@
+{
+ "ref": "DP337",
+ "name": "Claim Audit and Review Register",
+ "layer": "silver",
+ "schema_name": "payer",
+ "table": "claim_audit_review_register",
+ "domain": "Coverage, Claims and Reimbursement",
+ "domain_code": "payer",
+ "subdomain": "Payment Integrity and Audit",
+ "capability": "claim audits: how each claim was chosen, what the audit found, how it settled",
+ "value_stream": "Fund Care Fairly",
+ "owner_team": "hc-payer-operations",
+ "grain": "One row per audit of one claim (a hospital invoice sent for medical review, or any other claim chosen for audit), from selection to settled result, with how it was selected; updated in place as the audit is answered, disputed and settled.",
+ "description": "The payer's register of claim audits: every hospital invoice sent for medical review and every other claim audited, with the audited provider, how it was chosen (random sample with stratum and weight, rule or alert, model score, quota or referral), the audit question, the DRG and amount before and after audit, and any dispute to settlement. Random-sample rows give an unbiased payment error rate; all rows label audit-targeting models with their outcome.",
+ "business_value": "Without it audits are chosen by quota with no record of why, about half confirm a correct bill, the error rate across all claims stays unknown, and targeting models learn only from claims a rule already picked.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "payment-integrity-teams",
+  "claims-operations",
+  "finance-teams",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "payment-integrity-teams",
+  "claims-operations"
+ ],
+ "standards": [
+  "HL7 FHIR R5 ClaimResponse",
+  "WHO ICD-10",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.payer-audit.claim-audit.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Claim audit case management of the payer (audit requests, medical review service answers and dispute steps over Redpanda), conformed to the claims, claim lines and payment integrity alerts",
+ "taxonomy_lineage": "Claim audit case management, DP339, DP341, DP346, DP006 -> DP337 -> DP349, DP354; also read by DP351",
+ "consumes": [
+  [
+   "DP339",
+   "Claim lines of each audited claim, read for the billed DRG line and the billed amount as submitted."
+  ]
+ ],
+ "sectors": [
+  "payers"
+ ],
+ "columns": [
+  {
+   "name": "invoice_audit_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AUD-[0-9]{10}$",
+   "desc": "Audit key minted by the payer's claim audit case management, one per audit of one claim, kept through answer, dispute and settlement; a second audit of a claim gets its own key",
+   "bd": "Keeps one audit's selection, result and settlement on one record, so hit rates, recoveries and any per-provider quota are counted per audit, not per claim or letter.",
+   "example": "AUD-0000418772",
+   "syn": "audit id; audit case; review number"
+  },
+  {
+   "name": "claim_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP341.claim_id",
+   "regex": "^CLM-[0-9]{10}$",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Health Insurance Claims Register (DP341) key of the audited claim: a hospital invoice, or any other provider or member claim",
+   "bd": "Joins the audit to the claim's codes, lines and payment, so the result labels the claim's features and any reduction is offset against what was paid.",
+   "example": "CLM-0004187723",
+   "syn": "audited claim; invoice; claim number"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the provider organisation that billed the audited claim: the hospital for an invoice audit",
+   "bd": "Per-provider audit counts, hit rates and recoveries come from it; where national rules cap audits per hospital by its share of correct invoices, the quota is counted here.",
+   "example": "ORG-000214",
+   "syn": "audited provider; billing organisation; hospital"
+  },
+  {
+   "name": "payment_integrity_alert_id",
+   "type": "STRING",
+   "fk": "DP346.payment_integrity_alert_id",
+   "regex": "^PIA-[0-9]{10}$",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Payment Integrity Alert Register (DP346) key of the alert that sent the claim to audit; null when no alert was raised",
+   "bd": "Shows how many alerts an audit confirms, the precision of each edit or analytic, without counting audits chosen for other reasons as alert outcomes.",
+   "example": "PIA-0000418772",
+   "syn": "alert; payment integrity alert"
+  },
+  {
+   "name": "selection_method",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "RANDOM_SAMPLE",
+    "RULE",
+    "MODEL_SCORE",
+    "QUOTA",
+    "MANUAL_REFERRAL"
+   ],
+   "desc": "How the claim was chosen for audit, as the audit plan or the case handler records it at selection",
+   "bd": "RANDOM_SAMPLE: drawn at random in a stratum; RULE: an edit or alert fired; MODEL_SCORE: ranked by a model; QUOTA: fills a per-provider quota; MANUAL_REFERRAL: a handler or tip-off. Only random rows are unbiased.",
+   "example": "MODEL_SCORE",
+   "syn": "selection route; audit trigger"
+  },
+  {
+   "name": "sampling_stratum",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "Code of the sampling stratum the claim was drawn from under the audit plan (for example claim type by provider class by amount band); null unless RANDOM_SAMPLE",
+   "bd": "Error rates are estimated per stratum and combined by weight; the strata also show which part of spending the sample covers and where it is too thin.",
+   "example": "2026-INPATIENT-B3",
+   "syn": "stratum; sample stratum"
+  },
+  {
+   "name": "sampling_weight",
+   "type": "DECIMAL(12,4)",
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "A sampling weight is the inverse of a selection probability, so at least 1",
+   "desc": "Inverse of the claim's selection probability in its stratum: the number of claims in the population the sampled claim stands for; null unless RANDOM_SAMPLE",
+   "bd": "Weights sampled errors up to the whole stratum, giving the payment error rate and the estimated wrong payments across all claims, not only those audited.",
+   "example": "412.5000",
+   "syn": "sample weight; expansion factor"
+  },
+  {
+   "name": "audit_question",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ADMISSION_NECESSITY",
+    "LENGTH_OF_STAY",
+    "CODING_AND_GROUPING",
+    "SERVICE_DOCUMENTATION",
+    "BILLING_AND_PRICING"
+   ],
+   "desc": "Main question the audit asks of the claim, as the audit request states it",
+   "bd": "Was admission needed (ADMISSION_NECESSITY), were the days (LENGTH_OF_STAY); are codes and DRG right (CODING_AND_GROUPING); was care given and recorded (SERVICE_DOCUMENTATION); were tariff rules met (BILLING_AND_PRICING).",
+   "example": "CODING_AND_GROUPING",
+   "syn": "audit type; review question"
+  },
+  {
+   "name": "audit_requested_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the audit was requested of the medical review service or opened by the payer's own auditors; the as-of date and the partition key",
+   "bd": "Dates selection for the audit plan and any national quota period, and starts the time limits for the provider to supply records and for the reviewer to answer.",
+   "example": "2026-09-08",
+   "syn": "audit date; request date; as of date"
+  },
+  {
+   "name": "audit_result",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CORRECT",
+    "NOT_CORRECT",
+    "NO_FINDING"
+   ],
+   "desc": "Finding once the audit is answered: claim correct, not correct (codes, DRG, days or amount changed either way), or no finding (records not supplied, withdrawn or time-barred); null while open",
+   "bd": "NOT_CORRECT over CORRECT plus NOT_CORRECT is the audit hit rate; NO_FINDING leaves the base, so an audit closed without a finding is never counted as a correct bill.",
+   "example": "NOT_CORRECT",
+   "syn": "audit finding; audit outcome"
+  },
+  {
+   "name": "billed_drg_code",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "DRG code on the claim as billed, in the catalogue version of the discharge date, from the claim's DRG line in DP339; null for claims not paid by DRG",
+   "bd": "With audited_drg_code it is the label a DRG audit model learns from: a change shows upcoding or a missed complication, and the weight difference is the money at stake.",
+   "example": "SYN62A",
+   "syn": "billed DRG; DRG on invoice"
+  },
+  {
+   "name": "audited_drg_code",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "DRG code after audit, regrouped on the corrected codes; equals billed_drg_code when the DRG stood; null while open or for claims not paid by DRG",
+   "bd": "The DRG the payer pays after audit: a different code reprices the case on the contract's tariff (DP334) and is the coding feedback the hospital receives.",
+   "example": "E62B",
+   "syn": "audited DRG; DRG after audit"
+  },
+  {
+   "name": "billed_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A billed amount cannot be negative",
+   "desc": "Amount claimed in euro for the audited claim before audit, summed from its lines as submitted (DP339)",
+   "bd": "The money under audit; by provider and audit question it shows where audit effort sits and, against the amount after audit, what audits recover.",
+   "example": "6184.20",
+   "syn": "billed amount; invoice amount; amount before audit"
+  },
+  {
+   "name": "amount_after_audit_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An amount after audit cannot be negative",
+   "desc": "Amount in euro the payer accepts for the claim after the audit result and any dispute; final once settled_date is set; null while open",
+   "bd": "Billed less this is what the audit recovers, or owes the provider when negative; reserving and payment accuracy read the settled figure, not the first result.",
+   "example": "4972.85",
+   "syn": "amount after audit; accepted amount; audited amount"
+  },
+  {
+   "name": "dispute_status",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NOT_DISPUTED",
+    "OBJECTED",
+    "CONCILIATION",
+    "COURT"
+   ],
+   "desc": "Furthest step the provider has taken against the audit result: none, an objection to the payer, a conciliation or arbitration body, or court; null until there is a result",
+   "bd": "NOT_DISPUTED: accepted; OBJECTED: contested with the payer; CONCILIATION: before a conciliation or arbitration body; COURT: litigated. Until settled the claim's value is uncertain, a liability reserving holds.",
+   "example": "OBJECTED",
+   "syn": "dispute stage; contest status"
+  },
+  {
+   "name": "settled_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the audit outcome became final: result accepted, objection period lapsed, or dispute concluded; null while open",
+   "bd": "Until it is set the claim's value is not final: reserving holds unsettled audits as open liabilities, and recoveries are booked on this date.",
+   "example": "2026-11-17",
+   "syn": "settlement date; closed date"
+  }
+ ],
+ "partition_by": [
+  "audit_requested_date"
+ ],
+ "measures": [
+  {
+   "name": "audit_count",
+   "agg": "count_distinct",
+   "expr": "invoice_audit_id",
+   "desc": "Count of distinct audits requested in the selected period."
+  },
+  {
+   "name": "audited_billed_amount_eur",
+   "agg": "sum",
+   "expr": "billed_amount_eur",
+   "desc": "Amount billed in euro on the audited claims before audit; a flow, summed across audits."
+  },
+  {
+   "name": "accepted_after_audit_amount_eur",
+   "agg": "sum",
+   "expr": "amount_after_audit_eur",
+   "desc": "Amount in euro the payer accepts after audit on audits with a result; compare with the billed amount of the same audits only."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "answered_audit_count",
+   "type": "simple",
+   "measure": "audit_count",
+   "filter": "audit_result IN ('CORRECT', 'NOT_CORRECT')",
+   "desc": "Audits answered with a finding on the claim, correct or not; the base of the audit hit rate."
+  },
+  {
+   "name": "not_correct_audit_count",
+   "type": "simple",
+   "measure": "audit_count",
+   "filter": "audit_result = 'NOT_CORRECT'",
+   "desc": "Audits that found the claim not correct: codes, DRG, days or amount changed."
+  },
+  {
+   "name": "not_correct_audit_share",
+   "type": "ratio",
+   "numerator": "not_correct_audit_count",
+   "denominator": "answered_audit_count",
+   "desc": "Audit hit rate: share of answered audits that found the claim not correct. Read on RANDOM_SAMPLE rows within one stratum for an unbiased error rate."
+  },
+  {
+   "name": "unsettled_audit_billed_amount_eur",
+   "type": "simple",
+   "measure": "audited_billed_amount_eur",
+   "filter": "settled_date IS NULL",
+   "desc": "Billed amount still under audit or dispute today, in euro; the claim value reserving must estimate because audits will still change it."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "claim_audit_review_register_sampling_complete",
+   "type": "accuracy",
+   "selector": "selection_method,sampling_stratum,sampling_weight",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "RANDOM_SAMPLE rows carry sampling_stratum and a sampling_weight of at least 1, and no other row carries either; otherwise biased audits enter the payment error estimate."
+  },
+  {
+   "id": "claim_audit_review_register_result_consistent",
+   "type": "accuracy",
+   "selector": "audit_result,billed_amount_eur,amount_after_audit_eur,billed_drg_code,audited_drg_code,dispute_status,settled_date,audit_requested_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "CORRECT and NOT_CORRECT rows carry amount_after_audit_eur; CORRECT rows keep the billed amount and DRG; dispute_status is null while audit_result is null; settled_date is not before audit_requested_date."
+  }
+ ],
+ "ai_instructions": "One row per audit, updated in place: count distinct invoice_audit_id. Hit rate is NOT_CORRECT over CORRECT plus NOT_CORRECT; NO_FINDING leaves the base. Only RANDOM_SAMPLE rows estimate the error rate of all claims, per sampling_stratum and weighted by sampling_weight. Amounts are final once settled_date is set. DRG codes are health data: answer by provider, question, method and month.",
+ "ai_questions": "What share of answered audits requested in 2026 found the claim not correct, by audit question and selection method? | How much billed amount is still under audit or dispute today, by provider organisation? | How many random-sample audits were answered in each sampling stratum in 2026, and how many found the claim not correct?",
+ "ai_synonyms": "Invoice Audit Register; Claim Review Log; Medical Audit Cases; Hospital Bill Audits; Payment Accuracy Sample"
+}

@@ -1,0 +1,362 @@
+{
+ "ref": "DP099",
+ "name": "Supplier Invoice Lines",
+ "layer": "bronze",
+ "schema_name": "payables",
+ "table": "supplier_invoice_lines",
+ "domain": "Accounts Payable and Expenses",
+ "domain_code": "payables",
+ "subdomain": "Supplier Invoices",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "capability": "capture and code each supplier invoice line against order, contract and item",
+ "value_stream": "Pay Right, On Time",
+ "owner_team": "fin-accounts-payable",
+ "grain": "One row per version of a supplier invoice or credit note line as payables captures, codes and changes it; current_version_flag marks the version in force.",
+ "description": "Each line of a supplier invoice or credit note as payables captures and codes it, one row per version: the EN 16931 line terms (invoiced quantity and unit, net amount in the invoice currency and in euro, invoice line period), the order line, contract and item billed, and the account and cost centre charged, with how the coding was set and any AI suggestion behind it. Matching, GRNI, input VAT, price checks and spend read it; supplier, entity, dates and status sit on DP098.",
+ "business_value": "Without coded, versioned invoice lines, the three-way match and GRNI run on headers, price creep against contracts and non-PO spend stay invisible, and auditors cannot see who or what set the account a cost was booked to.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "accounts-payable-teams",
+  "procurement-managers",
+  "accounting-teams",
+  "internal-auditors",
+  "ai-agents"
+ ],
+ "standards": [
+  "EN 16931-1 European e-invoice semantic model (field names only)",
+  "Council Directive 2006/112/EC (VAT Directive) Art 226 (invoice content)",
+  "Council Directive (EU) 2025/516 (ViDA)"
+ ],
+ "topic": "fp.erp-ap.supplier-invoice-line.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "ERP accounts payable subledger and AP automation invoice capture: supplier invoice and credit note lines with their coding (CDC over Redpanda)",
+ "taxonomy_lineage": "ERP accounts payable invoice lines -> DP099 -> DP011, DP082, DP083, DP103, DP104, DP105, DP107, DP133, DP134, DP135, DP144, DP146",
+ "sectors": [
+  "cross-industry"
+ ],
+ "wide_reason": "21 columns: 17 line columns that matching, coding, price checks, GRNI and duplicate detection read on the line itself (EN 16931 quantity, unit, net amount and currency, invoice line period; order line, contract, item, account, cost centre; credit-note flag, coding source, AI suggestion) plus the four CDC columns. Supplier, entity, dates and status stay on DP098 and VAT on DP082.",
+ "unique": [
+  "supplier_invoice_line_id",
+  "changed_at"
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "columns": [
+  {
+   "name": "supplier_invoice_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SINV-[A-Z0-9]{2,8}-[0-9]{4}-[0-9]{9}-[0-9]{4}$",
+   "desc": "Line key: the supplier_invoice_id of DP098 and the line number in four digits, minted when payables captures the line and kept through every version",
+   "bd": "One key per invoice line lets a line be matched, held, coded and paid once; matching, GRNI and input VAT all join on it, so the same charge is never booked twice.",
+   "example": "SINV-DE01-2026-000412735-0002",
+   "syn": "invoice line id; AP line id; invoice item"
+  },
+  {
+   "name": "supplier_invoice_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP098.supplier_invoice_id",
+   "desc": "Supplier invoice or credit note the line belongs to, from Supplier Invoices (DP098), which holds its supplier, buying entity, dates, currency and status",
+   "bd": "Rolls lines up to the document the supplier sent; supplier, entity, posting date and payment status are read through it rather than copied onto every line.",
+   "example": "SINV-DE01-2026-000412735",
+   "syn": "supplier invoice; AP document; invoice number"
+  },
+  {
+   "name": "credit_note_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the line's document is a credit note (DP098 supplier_invoice_type_code CREDIT_NOTE or SELF_BILLED_CREDIT_NOTE); its quantity and amounts are stated positive, as in EN 16931",
+   "bd": "Credits reduce spend and invoiced quantity: subtract these lines from invoice lines, never add them, or spend, GRNI and price-variance figures are overstated.",
+   "example": "false",
+   "syn": "credit memo line; credit line"
+  },
+  {
+   "name": "purchase_order_line_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP126.purchase_order_line_id",
+   "desc": "Purchase order line the invoice line bills (EN 16931 referenced purchase order line reference, BT-132), from Purchase Order Lines (DP126); null on non-PO lines",
+   "bd": "Links the charge to what was ordered and received, the basis of the two- and three-way match; a null marks non-PO spend, the population maverick-spend work starts from.",
+   "example": "PO-4500041273-00010",
+   "syn": "PO line; order line"
+  },
+  {
+   "name": "procurement_contract_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP125.procurement_contract_id",
+   "desc": "Supplier contract or framework agreement the line is billed under, from the order line's call-off or the invoice's contract reference (EN 16931 BT-12); null when none",
+   "bd": "Ties the price paid to the contract that set it, so contract price leakage and on-contract spend are measured per line, including rent and service lines billed without an order.",
+   "example": "PCT-0004127",
+   "syn": "contract; framework agreement; outline agreement"
+  },
+  {
+   "name": "material_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP192.material_id",
+   "desc": "Item billed as the industry's material or service item master holds it (Material and Service Item Anchor, DP192), from the order line or the buyer's item identifier; null on free-text lines",
+   "bd": "Compares like with like: the price paid for an item against its contract price term and its other invoices, which is how price creep and repeated charges are found.",
+   "example": "EU-MAT-00041273",
+   "syn": "item; material number; service item"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP002.gl_account_id",
+   "desc": "Account of the group chart the line is coded to (Group Chart of Accounts, DP002) as posted; a balance-sheet account for stock, asset and prepayment lines",
+   "bd": "Decides where the cost lands in the books and statements; a wrong account misstates expense lines, capex and VAT recovery, so coding quality is measured on it.",
+   "example": "GL-GRP-400100",
+   "syn": "GL account; expense account; natural account"
+  },
+  {
+   "name": "cost_centre_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP004.cost_centre_id",
+   "desc": "Cost centre the line is charged to (Cost Centre Hierarchy, DP004); null where the line is assigned to a capital project, a fixed asset or stock instead",
+   "bd": "Puts the spend on a budget holder's centre, which drives budget control, cost allocation and the spend cube by cost centre.",
+   "example": "CC-DE-4120",
+   "syn": "cost centre; cost object"
+  },
+  {
+   "name": "invoiced_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Quantity invoiced on the line (EN 16931 invoiced quantity, BT-129) in unit_of_measure; positive on credit-note lines too, negative only on a deduction line within an invoice",
+   "bd": "Set against the quantities ordered and received, it decides whether the line passes the quantity match and how much of an order line is still uninvoiced for the GRNI accrual.",
+   "example": "24.000",
+   "syn": "quantity; billed quantity"
+  },
+  {
+   "name": "unit_of_measure",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "regex": "^[A-Z0-9]{2,3}$",
+   "desc": "Unit of the invoiced quantity as a UN/ECE Recommendation 20 code (EN 16931 BT-130), for example EA each, HUR hour, MON month or KWH kilowatt hour",
+   "bd": "Quantities and prices compare only in one unit: a rate per hour cannot be checked against a contract rate per day, so matching converts on this code first.",
+   "example": "HUR",
+   "syn": "unit; UoM"
+  },
+  {
+   "name": "transaction_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Line net amount excluding VAT in the invoice currency (EN 16931 invoice line net amount, BT-131), after line allowances and charges; positive on invoice and credit-note lines alike",
+   "bd": "What the supplier billed for the line in its own currency; divided by invoiced_quantity it is the price actually paid per unit, which price checks set against the contract term.",
+   "example": "2052.00",
+   "syn": "line net amount; document currency amount"
+  },
+  {
+   "name": "transaction_currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of the invoice (EN 16931 invoice currency code, BT-5), the currency transaction_amount is stated in",
+   "bd": "Price checks run in the currency the contract and order were priced in, so exchange-rate moves are not mistaken for overcharges.",
+   "example": "EUR",
+   "syn": "invoice currency; document currency"
+  },
+  {
+   "name": "line_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Line net amount excluding VAT in euro, the group currency, at the rate payables posted it; same sign rules as transaction_amount (telecom DP536's name)",
+   "bd": "The figure spend, non-PO share and savings are reported in, consistent with the ledger posting, so spend by supplier, category and cost centre reconciles to the accounts.",
+   "example": "2052.00",
+   "syn": "net amount in euro; spend amount"
+  },
+  {
+   "name": "billing_period_start",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "First day of the period the line bills or credits (EN 16931 invoice line period start date, BT-134), as the invoice states it; null for goods and one-off charges",
+   "bd": "Places rent, utility, licence and service charges in the months they cover for accrual cut-off, and tells a repeated monthly charge from a second bill for the same month.",
+   "example": "2026-10-01",
+   "syn": "service period start; line period start"
+  },
+  {
+   "name": "billing_period_end",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Last day of the period the line bills or credits (EN 16931 invoice line period end date, BT-135), as the invoice states it; null for goods and one-off charges",
+   "bd": "Closes the period, so a quarterly or annual charge is spread over the months it covers, and two lines billing overlapping periods for one item and contract are flagged as possible duplicates.",
+   "example": "2026-10-31",
+   "syn": "service period end; line period end"
+  },
+  {
+   "name": "coding_source_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PURCHASE_ORDER",
+    "CONTRACT",
+    "RULE",
+    "AI_SUGGESTION",
+    "MANUAL"
+   ],
+   "desc": "Where the posted account and cost centre came from: PURCHASE_ORDER, CONTRACT, RULE (posting rule, supplier default or recurring template), AI_SUGGESTION or MANUAL",
+   "bd": "PURCHASE_ORDER and CONTRACT inherit the coding; RULE applies a maintained rule; AI_SUGGESTION is a model proposal a named clerk accepted or modified; MANUAL is keyed by a clerk. Drives touchless work.",
+   "example": "PURCHASE_ORDER",
+   "syn": "coding source; account assignment source"
+  },
+  {
+   "name": "ai_suggestion_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP164.ai_suggestion_id",
+   "desc": "AI coding suggestion made for the line (DP164 Finance AI Suggestion Decision Log, suggestion_type_code ACCOUNT_CODING), whatever the decision on it; null when no model proposed one",
+   "bd": "Evidence that a person, not the model, decided the coding (protection rule D6): DP164 holds who accepted, modified or rejected the suggestion and when.",
+   "example": "AIS-20261130-00004127",
+   "syn": "AI suggestion; coding suggestion"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation the accounts payable subledger emitted for this version of the line",
+   "bd": "Rebuilds the payables book on any date: take each line's latest version and drop DELETE rows, which retract lines captured in error, never lines already posted and paid.",
+   "example": "UPDATE",
+   "syn": "cdc op; change operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the change to the line was committed in the accounts payable subledger, such as a recoding, a quantity correction or posting",
+   "bd": "Orders same-day versions so the last change wins, and shows auditors when a line was recoded relative to its approval and the period close.",
+   "example": "2026-11-30T10:42:17Z",
+   "syn": "source commit time; change time"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the source change; the as-of date of the line version and the partition key",
+   "bd": "Answers what the payables book said on a given day: take each line's latest version on or before it, for example to rebuild the lines a period was closed on.",
+   "example": "2026-11-30",
+   "syn": "as of date; change date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest version of each line that is not a DELETE; the landing job sets it false on every earlier version",
+   "bd": "Filter for the live payables book; without it a line recoded twice counts three times in spend and in the touchless figures.",
+   "example": "true",
+   "syn": "current version; latest version"
+  }
+ ],
+ "measures": [
+  {
+   "name": "invoice_line_count",
+   "agg": "count_distinct",
+   "expr": "supplier_invoice_line_id",
+   "desc": "Count of distinct supplier invoice lines; filter current_version_flag = true for the live payables book."
+  },
+  {
+   "name": "net_line_amount_eur",
+   "agg": "sum",
+   "expr": "line_amount_eur",
+   "desc": "Net line amount in euro summed over the selected rows; only meaningful on current versions and with credit-note lines kept apart."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "invoiced_net_amount_eur",
+   "type": "simple",
+   "measure": "net_line_amount_eur",
+   "filter": "current_version_flag = true AND credit_note_flag = false",
+   "desc": "Net amount invoiced on live invoice lines in euro, credit notes excluded; the gross spend base before credits."
+  },
+  {
+   "name": "non_po_invoiced_net_amount_eur",
+   "type": "simple",
+   "measure": "net_line_amount_eur",
+   "filter": "current_version_flag = true AND credit_note_flag = false AND purchase_order_line_id IS NULL",
+   "desc": "Net amount invoiced on live invoice lines with no purchase order line, in euro; the non-PO spend maverick-spend work targets."
+  },
+  {
+   "name": "order_credit_note_net_amount_eur",
+   "desc": "Net amount of live credit-note lines that credit a purchase order line, in euro, by supplier and month; the credits for returns, rejections and price corrections that recovery raises, kept apart from invoiced spend.",
+   "type": "simple",
+   "measure": "net_line_amount_eur",
+   "filter": "current_version_flag = true AND credit_note_flag = true AND purchase_order_line_id IS NOT NULL"
+  },
+  {
+   "name": "manually_coded_line_count",
+   "type": "simple",
+   "measure": "invoice_line_count",
+   "filter": "current_version_flag = true AND coding_source_code = 'MANUAL'",
+   "desc": "Live invoice lines whose account and cost centre a clerk keyed by hand; the coding work touchless processing aims to remove."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "supplier_invoice_lines_coding_source_consistent",
+   "type": "accuracy",
+   "selector": "coding_source_code,purchase_order_line_id,procurement_contract_id,ai_suggestion_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On current versions, PURCHASE_ORDER lines carry purchase_order_line_id, CONTRACT lines procurement_contract_id and AI_SUGGESTION lines ai_suggestion_id; otherwise touchless and AI-acceptance figures misstate who coded the cost."
+  },
+  {
+   "id": "supplier_invoice_lines_single_current_version",
+   "type": "accuracy",
+   "selector": "supplier_invoice_line_id,changed_at,change_type,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "At most one version per supplier_invoice_line_id carries current_version_flag = true, it is the latest by changed_at, and no DELETE row carries it; otherwise spend counts a line twice."
+  }
+ ],
+ "ai_instructions": "CDC versions: filter current_version_flag = true for the live payables book, or take each line's latest version on or before a date, dropping DELETE rows; never sum across versions. Credit-note lines are positive: subtract credit_note_flag = true lines, never add them. Supplier, entity, dates and VAT are on DP098 and DP082. An agent may propose a coding (logged in DP164); a named clerk decides.",
+ "ai_questions": "What share of live invoiced net spend in euro was billed without a purchase order line, by GL account? | How many live invoice lines were coded by hand rather than from an order, contract, rule or accepted AI suggestion, by cost centre? | Which live lines bill the same item under the same contract for overlapping invoice line periods?",
+ "ai_synonyms": "Invoice Lines; AP Invoice Items; Payables Lines; Purchase Invoice Lines; Supplier Bill Lines"
+}

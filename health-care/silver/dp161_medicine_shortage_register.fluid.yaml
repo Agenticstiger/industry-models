@@ -1,0 +1,822 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP161 | Medicines and Pharmacy
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic health.pharmacy-stock.shortage-episode.v1 -> Databricks Unity Catalog hc_silver.medicines.medicine_shortage_register (Delta)
+# Lineage   : Pharmacy shortage log, DP142, DP143, DP160, DP162 -> DP161 -> medicine shortage early warning and shortage meetings
+# Grain     : One row per medicine shortage episode affecting the health system, from first notice or stockout to resolution
+# Standards : Regulation (EU) 2022/123; EMA European Shortages Monitoring Platform
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_medicines.medicine_shortage_register_v1
+name: Medicine Shortage Register
+description: One row for each medicine shortage episode affecting the health system, opened by the first notice
+  or stockout and closed when supply resumes. It records the medicine or pack, the source and reference of the notice,
+  the start and the expected and actual end of supply, the system-wide days of cover at notice, the patients on
+  therapy (withheld below 10), the approved substitute, severity and status. Pharmacy's shortage meeting, the early-warning
+  view and the reports to the authorities read it; it names no patient.
+domain: Medicines and Pharmacy
+tags:
+- health-care
+- silver
+- domain-aggregated
+- medicines
+- class-internal
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp161
+  taxonomy-domain: medicines
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: hc-medicines
+  business-value: Without one shortage register, each hospital learns of a supply failure from its own ward, patients
+    on the medicine are found one by one, and the same notice is actioned several times with different substitutes.
+  grain: One row per medicine shortage episode affecting the health system, from first notice or stockout to resolution
+  consumers: pharmacists, supply-chain-teams, regulatory-reporting, ai-agents
+  generated-by: industry-models
+  standards: Regulation (EU) 2022/123; EMA European Shortages Monitoring Platform
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-medicines
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-medicines'
+    oncall: hc-medicines-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Medicines and Pharmacy
+    subdomain: Formulary, Stock and Supply
+    businessCapability: one record per medicine shortage episode, from first notice to resolution
+    valueStream: Medicines Optimisation
+exposes:
+- exposeId: medicine_shortage_register
+  title: Medicine Shortage Register
+  description: 'Without one shortage register, each hospital learns of a supply failure from its own ward, patients
+    on the medicine are found one by one, and the same notice is actioned several times with different substitutes.
+    Grain: One row per medicine shortage episode affecting the health system, from first notice or stockout to resolution'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - medicines
+  - class-internal
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: medicines
+      table: medicine_shortage_register
+      region: eu-central-1
+      partitionBy: &id001
+      - start_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: shortage_id
+      type: STRING
+      required: true
+      description: Key of one shortage episode, minted when the first notice or stockout for the medicine or pack
+        opens it and never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shortage ID
+      businessDefinition: The key every ward, pharmacy and notice reference points to, so one shortage is managed
+        and reported once.
+      validationRules:
+      - type: regex
+        constraint: ^SHT-[0-9]{10}$
+        message: Value must match pattern ^SHT-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: SHT-0000418721
+        synonyms: shortage episode id; shortage key
+    - name: medication_id
+      type: STRING
+      required: true
+      description: 'Medicinal product in short supply, from the Medicinal Product Formulary: the generic concept
+        where the shortage covers every brand'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Medication ID
+      businessDefinition: Names the medicine that is short, so every pack, brand and patient on it is found from
+        one concept.
+      validationRules:
+      - type: regex
+        constraint: ^MED-[0-9]{7}$
+        message: Value must match pattern ^MED-[0-9]{7}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: MED-0041860
+        synonyms: medicine short; short product
+        references: bronze.hc_medicines.medicinal_product_formulary_v1.medication_id
+    - name: medicine_pack_id
+      type: STRING
+      required: false
+      description: Pack the shortage is limited to when the notice names one pack; null when the whole medicine
+        is short
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Medicine Pack ID
+      businessDefinition: Separates a short pack from a short medicine, so a switch of pack can be planned where
+        only one pack is missing.
+      validationRules:
+      - type: regex
+        constraint: ^PCK-[0-9]{8}$
+        message: Value must match pattern ^PCK-[0-9]{8}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: PCK-00418722
+        synonyms: short pack; affected pack
+        references: bronze.hc_medicines.medicine_pack_catalogue_v1.medicine_pack_id
+    - name: shortage_source
+      type: STRING
+      required: true
+      description: 'Where the shortage was first recorded: a notice or a stockout seen inside the system, as the
+        enum values name.'
+      sensitivity: internal
+      businessName: Shortage Source
+      businessDefinition: AUTHORITY_NOTICE is a national authority notice; ESMP_OR_MSSG an EU platform or steering
+        group notice; SUPPLIER_NOTICE a supplier notice; INTERNAL_STOCKOUT a stockout seen first inside. The source
+        sets response speed.
+      validationRules:
+      - type: enum
+        constraint: AUTHORITY_NOTICE,ESMP_OR_MSSG,SUPPLIER_NOTICE,INTERNAL_STOCKOUT
+        message: 'Value must be one of: AUTHORITY_NOTICE, ESMP_OR_MSSG, SUPPLIER_NOTICE, INTERNAL_STOCKOUT'
+      tags:
+      - dimension
+      labels:
+        example: AUTHORITY_NOTICE
+        synonyms: shortage origin; notice source
+    - name: external_reference
+      type: STRING
+      required: false
+      description: Reference of the authority, platform or supplier notice that opened the episode, as printed on
+        the notice; null for an internal stockout
+      sensitivity: internal
+      businessName: External Reference
+      businessDefinition: Lets pharmacy answer a question from a regulator or supplier by pointing at the notice
+        that started the episode.
+      labels:
+        example: NOTICE-2026-004417
+        synonyms: notice reference; supplier notice number
+    - name: union_critical_list_flag
+      type: BOOLEAN
+      required: true
+      description: True when the medicine is on the Union list of critical medicinal products, as the Medicine Pack
+        Catalogue records it at the episode start
+      sensitivity: internal
+      businessName: Union Critical List Flag
+      businessDefinition: Puts critical-medicine shortages at the top of the queue, where a supply failure reaches
+        patients fastest.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: critical shortage flag; Union critical list
+    - name: start_date
+      type: DATE
+      required: true
+      description: 'First day the medicine or pack was affected: the day supply stopped on the notice, or the first
+        day of the stockout'
+      sensitivity: internal
+      businessName: Start Date
+      businessDefinition: Dates the episode, so its length and its effect on patients can be read by day and month.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-02'
+        synonyms: shortage start date; first affected day
+    - name: expected_end_date
+      type: DATE
+      required: false
+      description: Date the supplier or authority expects supply to resume, as last stated on the notice; null when
+        no date was given
+      sensitivity: internal
+      businessName: Expected End Date
+      businessDefinition: Shows whether the shortage will outlast current cover, which is the trigger for ordering
+        a substitute.
+      labels:
+        example: '2026-12-15'
+        synonyms: expected resupply date; expected end
+    - name: actual_end_date
+      type: DATE
+      required: false
+      description: Date supply resumed and the episode closed, set when shortage_status becomes RESOLVED; null while
+        the episode is open
+      sensitivity: internal
+      businessName: Actual End Date
+      businessDefinition: Closes the episode and ends the patient-exposure count. Episodes without an end date are
+        the live shortage list.
+      labels:
+        example: '2026-12-09'
+        synonyms: resolution date; supply restored date
+    - name: days_of_cover_at_notice
+      type: DECIMAL(10,2)
+      required: false
+      description: 'System-wide days of cover on the start date: packs on hand across all locations divided by the
+        summed daily issue rate of the medicine''s packs, from Medicine Stock Positions'
+      sensitivity: internal
+      businessName: Days Of Cover At Notice
+      businessDefinition: Tells the team how long the health system could supply before the shortage bites, so urgency
+        follows real cover and not the notice alone.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: days of cover must not be negative
+      labels:
+        example: '9.40'
+        synonyms: cover at notice; days of cover on notice
+    - name: patients_on_therapy
+      type: INTEGER
+      required: false
+      description: Patients with an active DP160 course of the medicine at the latest build while open, and at close
+        once resolved; null below small_cell_threshold (default 10)
+      sensitivity: internal
+      businessName: Patients On Therapy
+      businessDefinition: Shows how many patients a shortage affects, so pharmacy can prioritise; small counts are
+        withheld here and pharmacists read the patients themselves in DP160.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: patient count must not be negative
+      labels:
+        example: '38'
+        synonyms: patients affected; patients on therapy
+    - name: substitute_medication_id
+      type: STRING
+      required: false
+      description: Approved alternative medicine concept recommended for the shortage by the formulary's substitution
+        decision; null when none is approved
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Substitute Medication ID
+      businessDefinition: Names the approved swap that keeps patients treated during the shortage, so ward teams
+        do not improvise a substitute.
+      validationRules:
+      - type: regex
+        constraint: ^MED-[0-9]{7}$
+        message: Value must match pattern ^MED-[0-9]{7}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: MED-0041883
+        synonyms: approved substitute; alternative medicine
+        references: bronze.hc_medicines.medicinal_product_formulary_v1.medication_id
+    - name: shortage_severity
+      type: STRING
+      required: true
+      description: 'Clinical severity set by pharmacy. LOW: equivalent in stock; MEDIUM: a substitute needs a clinical
+        check; HIGH: patients on therapy may miss doses; CRITICAL: no approved substitute for a critical medicine.'
+      sensitivity: internal
+      businessName: Shortage Severity
+      businessDefinition: 'Sets the response time of the shortage team: CRITICAL episodes are reviewed the same
+        day and reported to the authority''s duty line.'
+      validationRules:
+      - type: enum
+        constraint: LOW,MEDIUM,HIGH,CRITICAL
+        message: 'Value must be one of: LOW, MEDIUM, HIGH, CRITICAL'
+      tags:
+      - dimension
+      labels:
+        example: HIGH
+        synonyms: shortage severity; clinical severity
+    - name: shortage_status
+      type: STRING
+      required: true
+      description: Episode state. MONITORING while the notice is watched, MITIGATING while substitution or stock
+        transfers run, RESOLVED once supply has resumed.
+      sensitivity: internal
+      businessName: Shortage Status
+      businessDefinition: Tells the shortage meeting which episodes need action this week and which can be closed.
+      validationRules:
+      - type: enum
+        constraint: MONITORING,MITIGATING,RESOLVED
+        message: 'Value must be one of: MONITORING, MITIGATING, RESOLVED'
+      tags:
+      - dimension
+      labels:
+        example: MITIGATING
+        synonyms: shortage status; episode state
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: medicine_shortage_register_key_unique
+        type: uniqueness
+        selector: shortage_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (shortage_id) must be unique per record.
+      - id: medicine_shortage_register_required_complete
+        type: completeness
+        selector: medication_id,shortage_source,union_critical_list_flag,start_date,shortage_severity,shortage_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: medicine_shortage_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: medicine_shortage_register_shortage_id_valid
+        type: valid_values
+        selector: shortage_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SHT-[0-9]{10}$.
+      - id: medicine_shortage_register_medication_id_valid
+        type: valid_values
+        selector: medication_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MED-[0-9]{7}$.
+      - id: medicine_shortage_register_medicine_pack_id_valid
+        type: valid_values
+        selector: medicine_pack_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PCK-[0-9]{8}$.
+      - id: medicine_shortage_register_shortage_source_valid
+        type: valid_values
+        selector: shortage_source
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AUTHORITY_NOTICE, ESMP_OR_MSSG, SUPPLIER_NOTICE, INTERNAL_STOCKOUT.'
+      - id: medicine_shortage_register_substitute_medication_id_valid
+        type: valid_values
+        selector: substitute_medication_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MED-[0-9]{7}$.
+      - id: medicine_shortage_register_shortage_severity_valid
+        type: valid_values
+        selector: shortage_severity
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: LOW, MEDIUM, HIGH, CRITICAL.'
+      - id: medicine_shortage_register_shortage_status_valid
+        type: valid_values
+        selector: shortage_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MONITORING, MITIGATING, RESOLVED.'
+      - id: medicine_shortage_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: medicine_shortage_register_medication_id_ref
+        type: valid_values
+        selector: medication_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null medication_id must exist in Medicinal Product Formulary (DP142).
+      - id: medicine_shortage_register_medicine_pack_id_ref
+        type: valid_values
+        selector: medicine_pack_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null medicine_pack_id must exist in Medicine Pack Catalogue (DP143).
+      - id: medicine_shortage_register_substitute_medication_id_ref
+        type: valid_values
+        selector: substitute_medication_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null substitute_medication_id must exist in Medicinal Product Formulary (DP142).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-medicines
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-pharmacists
+      - group:hc-supply-chain-teams
+      - group:hc-regulatory-reporting
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-medicines-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: One record per medicine shortage episode, from first notice to resolution within the Medicines
+        and Pharmacy domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: medicine_shortage_register_semantic_model
+    description: 'Business semantics of Medicine Shortage Register (DP161) for analysts, BI tools and AI agents.
+      Grain: One row per medicine shortage episode affecting the health system, from first notice or stockout to
+      resolution Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: start_date
+    entities:
+    - name: shortage_id
+      type: primary
+      expr: shortage_id
+      description: Primary key. One row per medicine shortage episode affecting the health system, from first notice
+        or stockout to resolution
+    - name: medication_id
+      type: foreign
+      expr: medication_id
+      description: 'References Medicinal Product Formulary (DP142); joins to its primary entity of the same name.
+        Medicinal product in short supply, from the Medicinal Product Formulary: the generic concept where the shortage
+        covers every brand'
+    - name: medicine_pack_id
+      type: foreign
+      expr: medicine_pack_id
+      description: References Medicine Pack Catalogue (DP143); joins to its primary entity of the same name. Pack
+        the shortage is limited to when the notice names one pack; null when the whole medicine is short
+    - name: substitute_medication_id
+      type: foreign
+      expr: substitute_medication_id
+      description: References Medicinal Product Formulary (DP142); joins to its primary entity of the same name.
+        Approved alternative medicine concept recommended for the shortage by the formulary's substitution decision;
+        null when none is approved
+    dimensions:
+    - name: shortage_source
+      type: categorical
+      expr: shortage_source
+      description: 'Where the shortage was first recorded: a notice or a stockout seen inside the system, as the
+        enum values name.'
+    - name: union_critical_list_flag
+      type: categorical
+      expr: union_critical_list_flag
+      description: True when the medicine is on the Union list of critical medicinal products, as the Medicine Pack
+        Catalogue records it at the episode start
+    - name: start_date
+      type: time
+      expr: start_date
+      description: 'First day the medicine or pack was affected: the day supply stopped on the notice, or the first
+        day of the stockout'
+      typeParams:
+        timeGranularity: day
+    - name: shortage_severity
+      type: categorical
+      expr: shortage_severity
+      description: 'Clinical severity set by pharmacy. LOW: equivalent in stock; MEDIUM: a substitute needs a clinical
+        check; HIGH: patients on therapy may miss doses; CRITICAL: no approved substitute for a critical medicine.'
+    - name: shortage_status
+      type: categorical
+      expr: shortage_status
+      description: Episode state. MONITORING while the notice is watched, MITIGATING while substitution or stock
+        transfers run, RESOLVED once supply has resumed.
+    measures:
+    - name: episode_count
+      description: Shortage episodes in the selection.
+      agg: count_distinct
+      expr: shortage_id
+      createMetric: false
+      aggTimeDimension: start_date
+    metrics:
+    - name: open_shortage_count
+      description: 'Episodes still open: monitoring or mitigating.'
+      type: simple
+      measure: episode_count
+      filter: shortage_status <> 'RESOLVED'
+      owner: hc-medicines
+    - name: open_union_critical_shortage_count
+      description: Open episodes for medicines on the Union critical list.
+      type: simple
+      measure: episode_count
+      filter: shortage_status <> 'RESOLVED' AND union_critical_list_flag = true
+      owner: hc-medicines
+    - name: internal_stockout_count
+      description: Episodes first seen as a stockout inside the health system rather than from a notice.
+      type: simple
+      measure: episode_count
+      filter: shortage_source = 'INTERNAL_STOCKOUT'
+      owner: hc-medicines
+    - name: internal_stockout_share
+      description: Share of episodes first seen inside the system, by month of start.
+      type: ratio
+      numerator: internal_stockout_count
+      denominator: episode_count
+      owner: hc-medicines
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per medicine shortage episode affecting the health system, from first notice or stockout to
+        resolution
+      ai-instructions: 'One row per episode, updated in place. Count episodes; never add patients across episodes
+        or medicines, since a patient on two short medicines counts twice. Open means shortage_status MONITORING
+        or MITIGATING. Cover at notice is a system-wide rate: read it, never sum it. A null patient count is a withheld
+        small cell: never infer it.'
+      ai-example-questions: How many medicine shortage episodes are open today, by shortage severity and by shortage
+        source? | Which open shortages of Union-critical medicines started with under 14 days of cover at notice?
+        | How many patients were on therapy for each medicine in an open CRITICAL shortage?
+      ai-synonyms: Drug Shortage Register; Medicine Shortage Log; Shortage Episode Register; Supply Disruption Register
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp161_medicine_shortage_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+builds:
+- id: ingest-medicine-shortage-register
+  description: Continuously lands health.pharmacy-stock.shortage-episode.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table hc_silver.medicines.medicine_shortage_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - medicine_shortage_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.pharmacy-stock.shortage-episode.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_silver/medicines/dlq/medicine_shortage_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.pharmacy-stock.shortage-episode.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-medicine-shortage-register-v1
+consumes:
+- productId: silver.hc_medicines.medication_therapy_courses_v1
+  exposeId: medication_therapy_courses
+  versionConstraint: ^1.0.0
+  purpose: 'Active therapy courses per medicine concept: patients_on_active_therapy by medication_id at the latest
+    build while the episode is open.'
+  tags:
+  - derivation-input
+- productId: silver.hc_medicines.medicine_stock_positions_v1
+  exposeId: medicine_stock_positions
+  versionConstraint: ^1.0.0
+  purpose: 'Stock positions: packs on hand and the summed daily issue rate of the episode''s packs across all locations,
+    for the system-wide cover at notice.'
+  tags:
+  - derivation-input
+- productId: bronze.hc_medicines.medicinal_product_formulary_v1
+  exposeId: medicinal_product_formulary
+  versionConstraint: ^1.0.0
+  purpose: Column substitute_medication_id is a foreign key into DP142, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: bronze.hc_medicines.medicine_pack_catalogue_v1
+  exposeId: medicine_pack_catalogue
+  versionConstraint: ^1.0.0
+  purpose: Column medicine_pack_id is a foreign key into DP143, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: silver.hc_medicines.medication_therapy_courses_v1
+    exposeId: medication_therapy_courses
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_medicines.medicine_stock_positions_v1
+    exposeId: medicine_stock_positions
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_medicines.medicinal_product_formulary_v1
+    exposeId: medicinal_product_formulary
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_medicines.medicine_pack_catalogue_v1
+    exposeId: medicine_pack_catalogue
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Pharmacy shortage log, where pharmacists record authority, EU platform and supplier notices
+      on receipt and stockouts as they occur (shortage episodes over Redpanda), merged on shortage_id; cover and
+      patients on therapy joined nightly from DP162 and DP160
+    taxonomy-lineage: Pharmacy shortage log, DP142, DP143, DP160, DP162 -> DP161 -> medicine shortage early warning
+      and shortage meetings
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-medicines
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp161_medicine_shortage_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp161_medicine_shortage_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-pharmacists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-supply-chain-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-regulatory-reporting
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-medicines-pipeline
+    permissions:
+    - write
+    - insert
+    - update

@@ -1,0 +1,347 @@
+{
+ "ref": "DP355",
+ "name": "Parcel Loss and Damage Claim Register",
+ "layer": "silver",
+ "schema_name": "parcel_last_mile",
+ "table": "parcel_loss_and_damage_claim_register",
+ "domain": "Parcel, Express and Last Mile",
+ "domain_code": "parcel_last_mile",
+ "subdomain": "Delivery Outcome, Returns and Claims",
+ "capability": "loss, damage and delay claims on parcels, from receipt to payment and recovery",
+ "value_stream": "Customer",
+ "owner_team": "sl-parcel",
+ "grain": "One row per loss, damage or delay claim lodged on a parcel, in its current state from receipt through decision and payment to recovery",
+ "description": "Register of every claim lodged against the parcel unit for a lost, short, damaged or late parcel: the parcel, claim type, liability regime (the group's terms, a contract cap, CMR or the Montreal Convention), amounts claimed, owed at most, paid and recovered, status and dates, and where the parcel was last seen: last-scan node, linehaul trip, courier subcontractor, a delivered attempt or a theft incident. Claims, finance and network teams rely on it.",
+ "business_value": "Without a claims record tied to the last scan, loss and damage are paid case by case, hubs, trailers and subcontractors where parcels disappear stay hidden, charge-backs are missed, and goodwill above the liability limit is paid without anyone seeing it.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "parcel-network-managers",
+  "finance-controllers",
+  "key-account-managers",
+  "security-officers",
+  "ai-agents"
+ ],
+ "standards": [
+  "CMR Convention Articles 23(3), 30 and 32",
+  "Montreal Convention 1999 Articles 22(3), 24, 31 and 35"
+ ],
+ "topic": "sl.claims-mgmt.parcel-claim.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Claims management system (parcel claims, decisions, payments and recoveries; merged over Redpanda), with the last scan, its node, subcontractor and linehaul trip from the Parcel Event Stream (DP340) and the delivered attempt from DP349",
+ "taxonomy_lineage": "Claims management system, DP261, DP339, DP340, DP345, DP348, DP349, DP353 -> DP355 -> no reader yet; the parcel loss and claims reduction use case reads it against DP348 volumes",
+ "consumes": [
+  [
+   "DP340",
+   "The parcel's scans up to the claim, read for the last network scan before delivery or loss (its node, its courier subcontractor and, on a LINEHAUL_LOADED scan, its linehaul_trip_id) that locates where the parcel was last seen."
+  ],
+  [
+   "DP349",
+   "Delivery attempts on the parcel, read for the DELIVERED attempt behind a claim made after delivery, so proof can be checked before payment."
+  ]
+ ],
+ "sectors": [
+  "parcel-last-mile"
+ ],
+ "partition_by": [
+  "claim_received_date"
+ ],
+ "columns": [
+  {
+   "name": "parcel_claim_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^PCM-[0-9]{8}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate for one parcel claim: PCM- plus 8 digits, minted by the claims system when the claim is received and never reused (PCL- is the parcel's own prefix)",
+   "bd": "One key per claim, so a parcel with a damage claim and a later loss claim keeps both, and each payment and recovery is booked once.",
+   "example": "PCM-00412771",
+   "syn": "claim id; parcel claim; claim number"
+  },
+  {
+   "name": "parcel_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP348.parcel_id",
+   "sens": "internal",
+   "regex": "^PCL-[0-9]{9}$",
+   "semanticType": "identifier",
+   "desc": "Parcel Register (DP348) key of the parcel claimed for; its shipper account, service and countries are read there",
+   "bd": "Ties the claim to the parcel's shipper, service and route, so claims per 10,000 parcels are counted per account, node and service.",
+   "example": "PCL-000412771",
+   "syn": "parcel; claimed parcel"
+  },
+  {
+   "name": "parcel_claim_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "LOSS",
+    "PARTIAL_LOSS",
+    "DAMAGE",
+    "DELAY"
+   ],
+   "desc": "What the claim is for (a list this product owns): the whole parcel lost, contents missing, the parcel or its contents damaged, or late delivery",
+   "bd": "LOSS and PARTIAL_LOSS point to theft or mis-routing and start the last-scan search; DAMAGE points to handling or packing; DELAY to a network failure such as a missed cut-off.",
+   "example": "LOSS",
+   "syn": "claim type; loss or damage"
+  },
+  {
+   "name": "liability_basis_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CARRIER_TERMS",
+    "ACCOUNT_CONTRACT",
+    "CMR",
+    "MONTREAL_CONVENTION"
+   ],
+   "desc": "Liability regime the claim is assessed under (a list this product owns): the group's terms, a cap in the shipper's contract, the CMR Convention for cross-border road carriage, or the Montreal Convention for an air leg",
+   "bd": "Sets the limit: CMR 8.33 SDR per kg of gross weight short (Art. 23(3)); Montreal 26 SDR per kg from 28 Dec 2024; the terms or contract cap otherwise. Payment above it is goodwill.",
+   "example": "CARRIER_TERMS",
+   "syn": "liability regime; liability basis"
+  },
+  {
+   "name": "claimed_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A claimed amount cannot be negative",
+   "desc": "Amount the claimant asked for, in EUR, converted at the receipt date's rate when claimed in another currency",
+   "bd": "The exposure the claims team works down; the gap to what is paid shows what the liability limit and the evidence saved.",
+   "example": "145.00",
+   "syn": "claim amount; amount claimed"
+  },
+  {
+   "name": "liability_limit_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A liability limit cannot be negative",
+   "desc": "Most the group owes on the claim under liability_basis_code, in EUR, from the parcel's weight or the contract cap; null until assessed",
+   "bd": "Caps the settlement; anything paid above it is goodwill that key-account managers must approve and justify.",
+   "example": "50.00",
+   "syn": "liability limit; liability cap"
+  },
+  {
+   "name": "settled_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A settled amount cannot be negative",
+   "desc": "Amount paid to the claimant in EUR; null until the claim is closed, zero when it is rejected or withdrawn",
+   "bd": "The cost of loss, damage and delay to the parcel unit, the figure the claims-reduction case is measured on.",
+   "example": "50.00",
+   "syn": "settled amount; amount paid"
+  },
+  {
+   "name": "recovered_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A recovered amount cannot be negative",
+   "desc": "Amount recovered to date in EUR from the courier subcontractor, haulier or insurer held responsible, as credit notes or deductions; null until a recovery is booked",
+   "bd": "Recoveries put a paid claim back on the party responsible; a missed charge-back is a loss the parcel unit pays twice.",
+   "example": "50.00",
+   "syn": "recovered amount; charge-back"
+  },
+  {
+   "name": "liability_claim_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN",
+    "ACCEPTED",
+    "REJECTED",
+    "PAID",
+    "WITHDRAWN"
+   ],
+   "desc": "Where a claim against the group as carrier stands (a list this product owns, offered to the Cargo Claim Register DP191)",
+   "bd": "OPEN under investigation; ACCEPTED, liability agreed and payment due; REJECTED as not liable, out of time or excluded goods; PAID settled; WITHDRAWN, often because the parcel was found and delivered.",
+   "example": "OPEN",
+   "syn": "claim status; claim state"
+  },
+  {
+   "name": "claim_received_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the claim reached the group's claims team from the shipper or the recipient; the business as-of date and the partition key",
+   "bd": "Starts the handling clock and dates the claim to the period that claim rates and costs are reported in.",
+   "example": "2026-12-07",
+   "syn": "claim date; received date; notice date"
+  },
+  {
+   "name": "closed_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Date the claim was paid, rejected or withdrawn; null while it is open or accepted",
+   "bd": "With the receipt date it gives the handling time shippers judge the claims service on.",
+   "example": "2026-12-21",
+   "syn": "closed date; settlement date"
+  },
+  {
+   "name": "last_scan_network_node_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP339.network_node_id",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^NODE-[0-9]{4}$",
+   "semanticType": "identifier",
+   "desc": "Parcel Network Node Register (DP339) key of the node of the parcel's last network scan before delivery or loss (DP340); null when that scan was at a pickup point",
+   "bd": "Where loss concentrates: claims grouped by last-scan node show the hubs and depots where parcels disappear or are damaged.",
+   "example": "NODE-0412",
+   "syn": "last scan node; last seen at"
+  },
+  {
+   "name": "linehaul_trip_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP353.linehaul_trip_id",
+   "sens": "internal",
+   "regex": "^LHT-[0-9]{9}$",
+   "semanticType": "identifier",
+   "desc": "Linehaul Trailer Trip Register (DP353) key of the last trip the parcel was scanned onto or off (DP340 LINEHAUL_LOADED or HUB_ARRIVED linehaul_trip_id) before it was lost; null if it rode none",
+   "bd": "Points a loss at a trailer and its seal, so a trip that arrived short or with a broken seal is charged back to its haulier.",
+   "example": "LHT-000412771",
+   "syn": "linehaul trip; trailer trip"
+  },
+  {
+   "name": "courier_subcontractor_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP345.courier_subcontractor_id",
+   "sens": "internal",
+   "regex": "^CSU-[0-9]{6}$",
+   "semanticType": "identifier",
+   "desc": "Courier Subcontractor Register (DP345) key of the subcontractor holding the parcel at its last scan (DP340); null when group staff held it",
+   "bd": "Shows which subcontractors' runs lose or damage parcels, so recoveries are charged back under their contracts.",
+   "example": "CSU-004127",
+   "syn": "subcontractor; courier company"
+  },
+  {
+   "name": "delivery_attempt_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP349.delivery_attempt_id",
+   "sens": "internal",
+   "regex": "^ATT-[0-9]{8}$",
+   "semanticType": "identifier",
+   "desc": "Proof of Delivery Register (DP349) key of the DELIVERED attempt when the claim is made after delivery (damage, contents missing or a parcel reported not received); null if never delivered",
+   "bd": "Lets the claims team check the proof of delivery before paying, and keeps disputes about delivered parcels apart from losses inside the network.",
+   "example": "ATT-00412771",
+   "syn": "delivery attempt; proof of delivery"
+  },
+  {
+   "name": "theft_incident_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP261.theft_incident_id",
+   "sens": "internal",
+   "regex": "^CTI-[0-9]{7}$",
+   "semanticType": "identifier",
+   "desc": "Cargo Theft and Fraud Incident Register (DP261) key of the theft or fraud incident the loss belongs to; null when none was raised",
+   "bd": "Separates parcels stolen in a reported incident from losses inside the network, so security and claims count one event once.",
+   "example": "CTI-0004127",
+   "syn": "theft incident; security incident"
+  }
+ ],
+ "measures": [
+  {
+   "name": "claim_count",
+   "agg": "count_distinct",
+   "expr": "parcel_claim_id",
+   "desc": "Count of distinct parcel claims in the selection."
+  },
+  {
+   "name": "claimed_eur_total",
+   "agg": "sum",
+   "expr": "claimed_amount_eur",
+   "desc": "EUR claimed across the selected claims."
+  },
+  {
+   "name": "settled_eur_total",
+   "agg": "sum",
+   "expr": "settled_amount_eur",
+   "desc": "EUR paid to claimants across the selected claims."
+  },
+  {
+   "name": "recovered_eur_total",
+   "agg": "sum",
+   "expr": "recovered_amount_eur",
+   "desc": "EUR recovered from subcontractors, hauliers and insurers across the selected claims."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "loss_claim_count",
+   "type": "simple",
+   "measure": "claim_count",
+   "filter": "parcel_claim_type_code IN ('LOSS', 'PARTIAL_LOSS')",
+   "desc": "Claims for lost parcels or missing contents, by last-scan node, trip or subcontractor; with DP348 volumes it gives claims per 10,000 parcels."
+  },
+  {
+   "name": "paid_claims_eur",
+   "type": "simple",
+   "measure": "settled_eur_total",
+   "filter": "liability_claim_status_code = 'PAID'",
+   "desc": "EUR paid out on settled parcel claims, the cost the claims-reduction case sets out to cut."
+  },
+  {
+   "name": "recovery_share",
+   "type": "ratio",
+   "numerator": "recovered_eur_total",
+   "denominator": "paid_claims_eur",
+   "desc": "Share of the EUR paid on claims that was recovered from the party responsible; a rate, never summed."
+  },
+  {
+   "name": "open_claim_count",
+   "type": "simple",
+   "measure": "claim_count",
+   "filter": "liability_claim_status_code IN ('OPEN', 'ACCEPTED')",
+   "desc": "Claims not yet paid, rejected or withdrawn, the backlog the claims team works and finance provides for."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "parcel_claim_closed_date_matches_status",
+   "type": "accuracy",
+   "selector": "liability_claim_status_code,closed_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "closed_date is set exactly when the status is PAID, REJECTED or WITHDRAWN; a closed claim without a date, or an open one with a date, breaks handling times and the open backlog."
+  },
+  {
+   "id": "parcel_claim_recovery_within_payment",
+   "type": "accuracy",
+   "selector": "settled_amount_eur,recovered_amount_eur",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "recovered_amount_eur does not exceed settled_amount_eur on a claim; a larger recovery usually means a charge-back was booked on the wrong claim."
+  }
+ ],
+ "ai_instructions": "One row per claim, current state; count on parcel_claim_id and reach shipper accounts through DP348. Amounts are EUR: sum them, but read recovery_share as a ratio. Last-scan node, trip and subcontractor say where a parcel was last seen, not who is at fault. Open proof of delivery only to settle that claim. Never rank self-employed couriers or rate any person.",
+ "ai_questions": "Which last-scan nodes had the most loss claims in November 2026, and how much was paid on them? | How much of the EUR paid on parcel claims in Q3 2026 was recovered from subcontractors, hauliers or insurers? | Which linehaul trips in December 2026 have more than one loss claim against them?",
+ "ai_synonyms": "Parcel Claims Register; Loss and Damage Log; Parcel Liability Claims; Claims Book"
+}

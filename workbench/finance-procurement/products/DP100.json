@@ -1,0 +1,333 @@
+{
+ "ref": "DP100",
+ "name": "Supplier Payment Proposal Lines",
+ "layer": "bronze",
+ "schema_name": "payables",
+ "table": "supplier_payment_proposal_lines",
+ "domain": "Accounts Payable and Expenses",
+ "domain_code": "payables",
+ "subdomain": "Payment Runs and Timeliness",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "open supplier items proposed for payment, with block, approver and edits",
+ "value_stream": "Pay Right, On Time",
+ "owner_team": "fin-accounts-payable",
+ "grain": "One row per open supplier invoice or credit note proposed in one payment run, at its latest state: proposed, approved, blocked, excluded, paid or cancelled.",
+ "description": "The items each supplier payment run proposes to pay or offset: invoice or credit note, payee, the verified supplier account and the group account to pay from, amount, cash discount taken, the line's state and block reason, who prepared and approved it, when it was approved and last edited. The last gate before a pain.001 file is built; integrity checks, discount capture and payment timeliness read it.",
+ "business_value": "Without the proposal at item level, a duplicate invoice, an unverified bank account or a line edited after approval reaches the bank file unseen, and lost early-payment discounts and late payments under Directive 2011/7/EU cannot be traced to the run that caused them.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "accounts-payable-teams",
+  "treasury-teams",
+  "internal-control-teams",
+  "internal-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "accounts-payable-teams",
+  "internal-control-teams",
+  "internal-auditors"
+ ],
+ "standards": [
+  "ISO 20022 pain.001 (customer credit transfer initiation)",
+  "Directive 2011/7/EU (late payment)",
+  "COSO Internal Control - Integrated Framework (2013)"
+ ],
+ "topic": "fp.erp-ap.payment-proposal-line.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "ERP payables payment proposal and exception list, merged on the line at each status change and edit (change stream over Redpanda)",
+ "taxonomy_lineage": "ERP payables payment proposals -> DP100 -> DP105, DP107 (DP060 instructions join it on payment_run_id and payee)",
+ "wide_reason": "The last evidence before payment needs the payee, both accounts, amount, discount and the credit-note marker that nets it, the line's state and block reason, preparer and approver, and the approval and last-edit times that expose an edit after approval: one column above the standard.",
+ "partition_by": [
+  "requested_execution_date"
+ ],
+ "columns": [
+  {
+   "name": "payment_proposal_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PPL-PR-[A-Z0-9]{2,6}-[0-9]{8}-[0-9]{2}-[0-9]{6}$",
+   "desc": "Line key minted at landing: PPL-, the payment_run_id and a six-digit sequence of the item in the proposal; a rerun proposal is a new run with new keys",
+   "bd": "The reference integrity alerts, timeliness records and auditors cite for one item in one run, so a payment is traced from the invoice to the bank file.",
+   "example": "PPL-PR-DE01-20261130-01-000412",
+   "syn": "proposal line; payment proposal item"
+  },
+  {
+   "name": "payment_run_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "regex": "^PR-[A-Z0-9]{2,6}-[0-9]{8}-[0-9]{2}$",
+   "desc": "Payment run the line belongs to, in Payment Instruction (DP060)'s format: PR-<legal entity code>-<run date yyyymmdd>-<two-digit sequence of the day>",
+   "bd": "Joins the proposal to the instructions it produced (DP060) and to the release of the run's file (DP061), so what was approved, sent and paid reconcile.",
+   "example": "PR-DE01-20261130-01",
+   "syn": "payment run; run id"
+  },
+  {
+   "name": "supplier_invoice_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP098.supplier_invoice_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Invoices (DP098) key of the invoice or credit note proposed for payment or offset",
+   "bd": "Ties the proposed payment to the document, its due date and its approval, so the same invoice proposed twice, or a duplicate under another number, is visible before release.",
+   "example": "SINV-DE01-2026-000412735",
+   "syn": "supplier invoice; open item"
+  },
+  {
+   "name": "supplier_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP136.supplier_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Master (DP136) key of the payee; usually the invoicing supplier, a different supplier record where an alternative payee is set",
+   "bd": "The party the money goes to: a payee other than the invoicing supplier, or one not ACTIVE in the master, is a reason to block the line before release.",
+   "example": "SUP-0004127",
+   "syn": "payee; supplier; vendor"
+  },
+  {
+   "name": "supplier_bank_account_id",
+   "type": "STRING",
+   "fk": "DP137.supplier_bank_account_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Bank Account (DP137) key of the account the run selected to pay; null when no payable account was found and the line is blocked",
+   "bd": "Pins the payment to one verified, dual-controlled account; an account changed shortly before the run, or not VERIFIED, is the diversion pattern release checks look for.",
+   "example": "SBA-0004127",
+   "syn": "payee account; supplier bank account"
+  },
+  {
+   "name": "debtor_bank_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP053.bank_account_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Bank Account Master (DP053) key of the group's own account the run will debit for this item, as payment method and currency selected it",
+   "bd": "Places the outflow on the right entity, bank and currency for the cash forecast, and exposes a proposal paying from a DORMANT, BLOCKED or CLOSED account.",
+   "example": "BA-DE01-0012",
+   "syn": "paying account; company bank account; house bank account"
+  },
+  {
+   "name": "transaction_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Proposal amounts are held positive; a credit note is marked by credit_note_flag, never by a sign",
+   "desc": "Amount proposed for this item in transaction_currency_code, positive: the open amount to pay after cash discount, or the credit a credit note offsets",
+   "bd": "Summed per payee and currency, invoices less credit notes, it is what the run will pay; a large amount to a new account is the line a reviewer checks first.",
+   "example": "17875.20",
+   "syn": "proposed amount; payment amount"
+  },
+  {
+   "name": "transaction_currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of the proposed amount and the cash discount, the invoice currency",
+   "bd": "Amounts add up only within one currency; the currency also selects the paying account and the scheme the run uses.",
+   "example": "EUR",
+   "syn": "currency; payment currency"
+  },
+  {
+   "name": "cash_discount_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A cash discount taken is zero or positive",
+   "desc": "Early-payment discount deducted on this item in transaction_currency_code because the run pays within the discount period; 0 when none is offered or the period has passed",
+   "bd": "The cash an early payment earns; summed on paid invoice lines against the discounts offered (DP105) it is the discount capture rate the payables lead is measured on.",
+   "example": "364.80",
+   "syn": "cash discount; early-payment discount taken"
+  },
+  {
+   "name": "credit_note_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the item is a credit note (DP098 supplier_invoice_type_code CREDIT_NOTE or SELF_BILLED_CREDIT_NOTE), as Supplier Invoice Lines (DP099) defines it",
+   "bd": "A credit note reduces what the run pays the supplier; the net payment is invoices less credit notes, and a credit left unused while invoices are paid is cash given away.",
+   "example": "false",
+   "syn": "credit note; offset item"
+  },
+  {
+   "name": "proposal_line_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "PROPOSED",
+    "APPROVED",
+    "BLOCKED",
+    "EXCLUDED",
+    "PAID",
+    "CANCELLED"
+   ],
+   "desc": "Latest state of the line, a list this product owns, set by the proposal workflow and by the run's execution",
+   "bd": "PROPOSED awaits review; APPROVED cleared for the run; BLOCKED due but not payable now; EXCLUDED removed by a reviewer; PAID an instruction was created (DP060); CANCELLED the proposal was deleted.",
+   "example": "PAID",
+   "syn": "line status; proposal status"
+  },
+  {
+   "name": "payment_block_reason_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INVOICE_ON_HOLD",
+    "MANUAL_PAYMENT_BLOCK",
+    "SUPPLIER_NOT_PAYABLE",
+    "BANK_ACCOUNT_NOT_VERIFIED",
+    "INTEGRITY_ALERT",
+    "DISPUTED",
+    "OTHER"
+   ],
+   "desc": "Why a BLOCKED or EXCLUDED line is not paid in this run, a list this product owns; null on other states",
+   "bd": "INVOICE_ON_HOLD match or price hold (DP103); MANUAL_PAYMENT_BLOCK set by a person; SUPPLIER_NOT_PAYABLE not ACTIVE in DP136; BANK_ACCOUNT_NOT_VERIFIED; INTEGRITY_ALERT held for a human (DP107); DISPUTED; OTHER.",
+   "example": "BANK_ACCOUNT_NOT_VERIFIED",
+   "syn": "block reason; exception reason"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "hr-workforce worker_id (pseudonymous) of the person who started or scheduled the proposal run, or who last edited the line, the preparer Payment Instruction (DP060) carries for the run",
+   "bd": "The first pair of eyes on the item; the approver must be someone else, and a preparer who also changed the payee's bank details is a red flag for the release check.",
+   "example": "WRK-7F3A9C21",
+   "syn": "preparer; proposer"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "hr-workforce worker_id of the person who reviewed and approved the line for payment; never the preparer and never an AI agent; null while PROPOSED, BLOCKED or EXCLUDED",
+   "bd": "Evidence that a second person approved what is paid before the file is built; the file's own release approvers are in Payment Release Event (DP061).",
+   "example": "WRK-2B81E4D7",
+   "syn": "approver; proposal reviewer"
+  },
+  {
+   "name": "approved_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the line was approved for payment; null while not approved",
+   "bd": "The moment after which the line must not change: an edit of payee, account or amount later than this needs a new approval.",
+   "example": "2026-11-30T08:42:15Z",
+   "syn": "approval time; approved on"
+  },
+  {
+   "name": "last_edited_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) of the last manual change to the line's payee, bank account, amount, discount or block; null when no one changed it after the run proposed it",
+   "bd": "An edit after approval is the classic way a paid file differs from the reviewed one; release checks and internal control test every such line.",
+   "example": "2026-11-30T08:15:02Z",
+   "syn": "last edit; edited at"
+  },
+  {
+   "name": "requested_execution_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Payment date of the run: the day the bank is asked to debit the paying account, as Payment Instruction (DP060) carries it; the partition key",
+   "bd": "The day cash leaves for the item: compared with the invoice's due and discount dates it shows whether the run paid late or lost a discount.",
+   "example": "2026-11-30",
+   "syn": "payment date; execution date; run date"
+  }
+ ],
+ "measures": [
+  {
+   "name": "proposal_line_count",
+   "agg": "count_distinct",
+   "expr": "payment_proposal_line_id",
+   "desc": "Count of distinct proposal lines in the selection."
+  },
+  {
+   "name": "proposed_amount",
+   "agg": "sum",
+   "expr": "transaction_amount",
+   "desc": "Sum of proposed amounts; one transaction_currency_code at a time, and invoices and credit notes apart (filter credit_note_flag), since credits reduce the payment."
+  },
+  {
+   "name": "cash_discount_taken_amount",
+   "agg": "sum",
+   "expr": "cash_discount_amount",
+   "desc": "Sum of early-payment discounts deducted; one transaction_currency_code at a time."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "paid_line_count",
+   "type": "simple",
+   "measure": "proposal_line_count",
+   "filter": "proposal_line_status_code = 'PAID'",
+   "desc": "Lines that became payment instructions, by run, paying account and payee; the population the integrity tests cover."
+  },
+  {
+   "name": "edited_after_approval_line_count",
+   "type": "simple",
+   "measure": "proposal_line_count",
+   "filter": "proposal_line_status_code IN ('APPROVED', 'PAID') AND last_edited_at > approved_at",
+   "desc": "Approved or paid lines changed after their approval; each needs a re-approval on record or an integrity review, as the payment release integrity use case requires."
+  },
+  {
+   "name": "blocked_line_count",
+   "type": "simple",
+   "measure": "proposal_line_count",
+   "filter": "proposal_line_status_code = 'BLOCKED'",
+   "desc": "Due lines not payable in the run, by block reason; unverified accounts and integrity alerts here are payments stopped for a human."
+  },
+  {
+   "name": "paid_cash_discount_amount",
+   "type": "simple",
+   "measure": "cash_discount_taken_amount",
+   "filter": "proposal_line_status_code = 'PAID' AND credit_note_flag = false",
+   "desc": "Early-payment discounts actually taken on paid invoices, per currency and month; the numerator of the discount capture rate against offers in DP105."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "payment_proposal_line_preparer_not_approver",
+   "type": "accuracy",
+   "selector": "prepared_by_worker_id,approved_by_worker_id,approved_at,proposal_line_status_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every APPROVED or PAID line carries approved_by_worker_id and approved_at, and the approver differs from prepared_by_worker_id; a line prepared and approved by one person breaks the four-eyes rule."
+  },
+  {
+   "id": "payment_proposal_line_pays_verified_account",
+   "type": "accuracy",
+   "selector": "proposal_line_status_code,supplier_id,supplier_bank_account_id,approved_at,payment_block_reason_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "Every APPROVED or PAID line names a supplier_bank_account_id that belongs to its supplier_id and was VERIFIED in Supplier Bank Account (DP137) at approved_at; BLOCKED and EXCLUDED lines carry a block reason and others none."
+  }
+ ],
+ "ai_instructions": "Latest state per proposal line. Amounts are positive in transaction_currency_code: sum one currency at a time and subtract credit_note_flag = true lines for the net payment; money left only on PAID lines (DP060 holds the transfer). Worker ids are withheld from agents. An agent may explain a block or propose holding a line; a named person approves, and DP061's two approvers release the file.",
+ "ai_questions": "Which approved or paid proposal lines in November 2026 were edited after approval, by run? | How many lines were blocked for an unverified bank account last week, by paying entity? | How much early-payment discount was taken on paid invoices in November 2026, per currency?",
+ "ai_synonyms": "Payment Proposal; Payment Run Lines; Proposed Supplier Payments; AP Payment Proposal; Payment Selection"
+}

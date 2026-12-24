@@ -1,0 +1,281 @@
+{
+ "ref": "DP033",
+ "name": "AIS Position Stream",
+ "layer": "bronze",
+ "schema_name": "voyage_operations",
+ "table": "ais_position_stream",
+ "domain": "Voyage Operations and Performance",
+ "domain_code": "voyage_operations",
+ "subdomain": "Positions, ETA, Speed and Routing",
+ "capability": "know where ships are and when they will arrive, from one licensed feed",
+ "value_stream": "Fleet",
+ "owner_team": "sl-voyage",
+ "grain": "One row per AIS position message received from one ship, as the feed delivered it",
+ "description": "The licensed AIS position feed as received: one row per position message from a ship, with its MMSI, the IMO number where the message carries one, the group vessel key where the ship is in the Vessel Register, navigational status, speed and course over ground, heading, broadcast destination and ETA, and the feed source. It also holds ships outside the fleet, because ETA and sanctions checks need them. It feeds the hourly AIS aggregate and the AIS gap check, under the feed licence and ITU-R M.1371-5 message fields.",
+ "business_value": "Without one governed position stream, ETA and sanctions checks read silence as safety: a ship with its transponder off looks like a slow one, and an AIS gap goes unflagged until a port or a regulator finds it.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P13M",
+ "refresh": "streaming",
+ "consumers": [
+  "voyage-performance-analysts",
+  "vessel-operators",
+  "sanctions-compliance-officers",
+  "ai-agents"
+ ],
+ "standards": [
+  "ITU-R M.1371-5",
+  "SOLAS V/19 AIS"
+ ],
+ "topic": "sl.ais.position-report.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Licensed commercial AIS feed (terrestrial and satellite), streamed over Redpanda",
+ "taxonomy_lineage": "Licensed AIS feed -> DP033 -> DP041, DP160; also read by DP167",
+ "sectors": [
+  "liner-shipping",
+  "bulk-tanker-shipping",
+  "short-sea-roro"
+ ],
+ "partition_by": [
+  "received_at"
+ ],
+ "ai_instructions": "One row per AIS message, an append-only stream: de-duplicate on mmsi and received_at before counting. Join group ships on vessel_id; match outside ships on imo_number, then the MMSI valid at the time. Use for voyage, ETA and sanctions gap checks only; never publish or resell positions outside the group; feed_licence_ref is the licence limit.",
+ "ai_questions": "Which group ships sent no position in the last six hours? | How many position messages from ships outside the Vessel Register arrived today, by feed source? | What is the mean speed over ground of group ships under way this week?",
+ "ai_synonyms": "AIS positions; AIS feed; vessel position stream; ship tracking feed",
+ "columns": [
+  {
+   "name": "position_event_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group surrogate key for one AIS position message as the feed delivered it, format AIS plus ten digits, set on arrival and never reused.",
+   "bd": "Identifies one reception of a message, so a message the feed sends twice is recognised and not counted twice.",
+   "example": "AIS-0041271020",
+   "syn": "AIS message id; position event id",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^AIS-[0-9]{10}$"
+  },
+  {
+   "name": "received_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the feed received the position message, as the feed stamps it; the event time that orders positions in the stream.",
+   "bd": "The moment an ETA, speed or gap check reasons from; yesterday's position is history, not where the ship is now.",
+   "example": "2026-12-05T10:14:52Z",
+   "syn": "reception time; position time; event time",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "mmsi",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "Nine-digit maritime mobile service identity the ship transmitted in the AIS message, as ITU-R M.1371-5 defines it.",
+   "bd": "The radio identity used to match a position to a ship when the message carries no IMO number; it can change when a ship changes flag, so matching follows the Vessel Register.",
+   "example": "999001234",
+   "syn": "MMSI; radio identity",
+   "regex": "^[0-9]{9}$"
+  },
+  {
+   "name": "imo_number",
+   "type": "STRING",
+   "req": false,
+   "sens": "none",
+   "desc": "IMO number of the ship where the message carries one, in the form IMO followed by seven or eight digits, as IMO Res. A.1215(34) defines it.",
+   "bd": "The permanent ship number, more reliable than MMSI across reflagging; blank where the message does not carry it, so MMSI is the fallback match.",
+   "example": "IMO1000019",
+   "syn": "IMO number; ship number",
+   "semanticType": "identifier",
+   "regex": "^IMO[0-9]{7,8}$"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Vessel Register key, matched on the IMO number where the message has one, else on the MMSI valid at the message time (DP015 history); blank for a ship outside the register",
+   "bd": "Ties a position to a group ship for ETA, speed and sanctions checks; a blank means a ship outside the fleet, still a congestion or screening signal.",
+   "example": "VSL-000412",
+   "syn": "group vessel key; ship key",
+   "fk": "DP001.vessel_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "ais_message_type_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "AIS message type number the transponder sent under ITU-R M.1371-5, for example 1 to 3 for a position report and 5 for static and voyage data.",
+   "bd": "Separates position reports from static and voyage messages, so only the position fields are read from a position message.",
+   "example": "1",
+   "syn": "AIS message type; message number",
+   "dim": true,
+   "regex": "^[0-9]{1,2}$"
+  },
+  {
+   "name": "navigational_status_code",
+   "type": "STRING",
+   "req": false,
+   "sens": "none",
+   "desc": "Navigational status the ship broadcast, a number from zero to fifteen under ITU-R M.1371-5; values the feed does not recognise are kept as received.",
+   "bd": "Tells whether a ship is under way, at anchor or moored, so a stationary ship in port is not read as a slow ship at sea.",
+   "example": "0",
+   "syn": "nav status; navigation status",
+   "dim": true,
+   "regex": "^([0-9]|1[0-5])$"
+  },
+  {
+   "name": "latitude_deg",
+   "type": "DECIMAL(9,6)",
+   "req": false,
+   "sens": "none",
+   "desc": "Latitude of the reported position in decimal degrees on WGS 84; blank when the transponder sent no position fix.",
+   "bd": "Where the ship was reported; the starting point of every distance, gap and congestion check.",
+   "example": "51.954412",
+   "syn": "latitude; lat",
+   "range": ">= -90 AND <= 90",
+   "range_msg": "Latitude must be between -90 and 90 degrees"
+  },
+  {
+   "name": "longitude_deg",
+   "type": "DECIMAL(9,6)",
+   "req": false,
+   "sens": "none",
+   "desc": "Longitude of the reported position in decimal degrees on WGS 84, east positive; blank when the transponder sent no position fix.",
+   "bd": "Pairs with latitude to place the ship on a route, a port approach or a sanctions-sensitive area.",
+   "example": "4.142310",
+   "syn": "longitude; lon",
+   "range": ">= -180 AND <= 180",
+   "range_msg": "Longitude must be between -180 and 180 degrees"
+  },
+  {
+   "name": "speed_over_ground_kn",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "none",
+   "desc": "Speed over ground the ship reported, in knots to two decimals; blank when the transponder reports the speed as unavailable.",
+   "bd": "The speed the ship actually makes over the ground, the input to ETA and speed-performance checks; zero while moored is normal.",
+   "example": "12.40",
+   "syn": "SOG; speed; ground speed",
+   "range": ">= 0 AND <= 102.2",
+   "range_msg": "Speed over ground cannot be negative; the transponder maximum is 102.2 knots"
+  },
+  {
+   "name": "course_over_ground_deg",
+   "type": "DECIMAL(5,1)",
+   "req": false,
+   "sens": "none",
+   "desc": "Course over ground in degrees true, from 0 to 359.9, as the ship reported it; blank when unavailable.",
+   "bd": "The direction of travel, used to spot a ship that has turned back or is drifting off its planned track.",
+   "example": "248.5",
+   "syn": "COG; course",
+   "range": ">= 0 AND <= 359.9",
+   "range_msg": "Course over ground must be between 0 and 359.9 degrees"
+  },
+  {
+   "name": "heading_deg",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "none",
+   "desc": "Heading the ship's bow pointed to, in whole degrees from 0 to 359; blank when the ship sent none.",
+   "bd": "Read with course over ground to show set and drift in wind or current; not used on its own for route checks.",
+   "example": "249",
+   "syn": "true heading; bow heading",
+   "range": ">= 0 AND <= 359",
+   "range_msg": "Heading must be between 0 and 359 degrees"
+  },
+  {
+   "name": "broadcast_destination",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Destination free text the ship keyed into its AIS voyage message, up to twenty characters, as received.",
+   "bd": "Often stale or wrong: a broadcast destination is a claim to verify against the port call, never a fact to plan berths from.",
+   "example": "NLRTM FOR ORDERS",
+   "syn": "AIS destination; declared destination"
+  },
+  {
+   "name": "broadcast_eta_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Estimated arrival the ship broadcast for its destination, converted to UTC by the feed parser; blank when no voyage message is held for the ship.",
+   "bd": "The ship's own ETA, an early signal that the port call record and the ETA model compare against.",
+   "example": "2026-12-06T16:00:00Z",
+   "syn": "AIS ETA; broadcast ETA"
+  },
+  {
+   "name": "feed_source_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "How the message reached the feed: TERRESTRIAL for a coastal receiver or SATELLITE for a satellite relay, as the feed labels it.",
+   "bd": "Satellite messages arrive later and more sparsely, so a coverage gap is read against the source before it is called a gap.",
+   "example": "TERRESTRIAL",
+   "syn": "feed source; receiving path",
+   "dim": true,
+   "enum": [
+    "TERRESTRIAL",
+    "SATELLITE"
+   ]
+  },
+  {
+   "name": "feed_licence_ref",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Reference of the commercial AIS feed licence under which the message is held, as the licence states it; one value per feed contract.",
+   "bd": "Shows the group may hold and use the message; a position outside the licence scope is not shown outside the fleet's own voyage checks.",
+   "example": "LIC-AIS-2026-03",
+   "syn": "licence reference; feed licence",
+   "regex": "^LIC-AIS-[0-9]{4}-[0-9]{2}$"
+  }
+ ],
+ "measures": [
+  {
+   "name": "position_count",
+   "agg": "count_distinct",
+   "expr": "position_event_id",
+   "desc": "Count of distinct AIS position messages in the selection; a message is counted once however many times the feed sent it."
+  },
+  {
+   "name": "mean_speed_over_ground_kn",
+   "agg": "avg",
+   "expr": "speed_over_ground_kn",
+   "desc": "Mean speed over ground of the selected positions in knots; a mean, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "positions_received_count",
+   "type": "simple",
+   "measure": "position_count",
+   "desc": "All AIS position messages received in the selection, group and outside ships together."
+  },
+  {
+   "name": "unmatched_position_count",
+   "type": "simple",
+   "measure": "position_count",
+   "filter": "vessel_id IS NULL",
+   "desc": "Position messages from ships not in the Vessel Register: the outside-fleet traffic that ETA and screening must still see."
+  },
+  {
+   "name": "unmatched_position_share",
+   "type": "ratio",
+   "numerator": "unmatched_position_count",
+   "denominator": "positions_received_count",
+   "desc": "Share of received positions from ships outside the Vessel Register; a rising share means the vessel master is missing ships the feed sees."
+  },
+  {
+   "name": "group_underway_mean_speed_kn",
+   "type": "simple",
+   "measure": "mean_speed_over_ground_kn",
+   "filter": "navigational_status_code = '0' AND vessel_id IS NOT NULL",
+   "desc": "Mean speed over ground of group ships broadcasting under way using engine; the speed the ETA model starts from."
+  }
+ ]
+}

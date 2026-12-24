@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Pre-commit gate: every staged FLUID contract must pass `fluid validate --strict` (FLUID Forge CLI) before it can be committed.
+# Enable once per clone:  git config core.hooksPath .githooks
+set -uo pipefail
+# Staged names are read NUL-delimited, so a name with a newline or a leading dash cannot be misread. Only contracts under a
+# top-level pack directory named [a-z0-9-]+ are validated (bash 3.2 on macOS has no mapfile, hence the read loop).
+files=()
+while IFS= read -r -d '' name; do
+  case "$name" in
+    */*.fluid.yaml) ;;
+    *) continue ;;
+  esac
+  [[ "${name%%/*}" =~ ^[a-z0-9-]+$ ]] || continue
+  files+=("$name")
+done < <(git diff --cached --name-only -z --diff-filter=ACM)
+[ "${#files[@]}" -eq 0 ] && exit 0
+
+FLUID="${FLUID:-$(command -v fluid || true)}"
+if [ -z "$FLUID" ] && [ -x "$HOME/.local/fluid-forge-venv/bin/fluid" ]; then FLUID="$HOME/.local/fluid-forge-venv/bin/fluid"; fi
+if [ -z "$FLUID" ]; then
+  echo "pre-commit: the fluid CLI was not found. Install it with: pip install data-product-forge  (or set FLUID=/path/to/fluid)" >&2
+  exit 1
+fi
+
+root="$(git rev-parse --show-toplevel)"
+# The operator stand-ins CI uses (owner mailbox, warehouse id, secret allowlist) and fluid_pack_product_ids.
+# shellcheck source=../.github/scripts/validation_env.sh
+. "$root/.github/scripts/validation_env.sh"
+
+# Reference checks (labels.references) may read the contract itself, its consumes[] and the products named in
+# FLUID_QUALITY_REFERENCE_ALLOWLIST: name the products of the packs the staged files belong to, as CI does.
+if [ -z "${FLUID_QUALITY_REFERENCE_ALLOWLIST:-}" ]; then
+  packs=()
+  while IFS= read -r -d '' pack; do packs+=("$pack"); done < <(for f in "${files[@]}"; do printf '%s\0' "${f%%/*}"; done | sort -zu)
+  FLUID_QUALITY_REFERENCE_ALLOWLIST="$(cd "$root" && fluid_pack_product_ids "${packs[@]}")"
+  export FLUID_QUALITY_REFERENCE_ALLOWLIST
+fi
+
+# Every pack is validated strict on the engine release it pins in .github/scripts/pick_packs.py.
+pin=$(sed -n 's/.*"forge-version": "\([0-9][0-9.]*\)".*/\1/p' "$root/.github/scripts/pick_packs.py" | sort -u)
+have=$("$FLUID" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+if [ -n "$pin" ] && [ -n "$have" ] && [ "$(printf '%s\n' "$pin" | wc -l | tr -d ' ')" = 1 ] && [ "$have" != "$pin" ]; then
+  echo "pre-commit: note: fluid $have is installed; the packs pin $pin (.github/scripts/pick_packs.py)" >&2
+fi
+
+fail=0
+count=0
+for f in "${files[@]}"; do
+  count=$((count + 1))
+  if ! out=$(cd "$root" && "$FLUID" validate "./$f" --strict 2>&1); then
+    echo "FAIL  $f" >&2
+    echo "$out" | tail -8 | sed 's/^/      /' >&2
+    fail=1
+  fi
+done
+
+if [ "$fail" -ne 0 ]; then
+  echo "pre-commit: fluid validate --strict failed; commit aborted." >&2
+  exit 1
+fi
+echo "pre-commit: $count contract(s) pass fluid validate --strict"

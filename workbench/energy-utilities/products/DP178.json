@@ -1,0 +1,316 @@
+{
+ "ref": "DP178",
+ "name": "Net Open Position",
+ "layer": "silver",
+ "schema_name": "trading",
+ "table": "net_open_position",
+ "subdomain": "Positions",
+ "capability": "net open position by portfolio, commodity and delivery period",
+ "domain": "Energy Trading and Risk",
+ "domain_code": "trading",
+ "value_stream": "Trade and Hedge",
+ "owner_team": "eu-trading",
+ "grain": "One row per portfolio, commodity, market area, delivery month (or finer period), contract type and position date.",
+ "sectors": [
+  "trading"
+ ],
+ "description": "The group's net open position for each portfolio, commodity, delivery area, delivery period and REMIT contract type on each business day. It nets executed trades against physical exposure (forecast renewable output, customer demand, allowance holdings and the surrender requirement for emissions to date) to give the volume still unhedged. Intragroup positions are flagged so external exposure can be measured alone. Risk, REMIT exposure reporting, VaR and hedge accounting all draw on this one position set.",
+ "business_value": "Without one net position by delivery period, the desk cannot see what is still unhedged, REMIT exposure reports are built from inconsistent figures, and hedge cover is over- or under-stated.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "market-risk-analysts",
+  "energy-traders",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "standards": [
+  "Implementing Regulation (EU) 2026/256 Article 6",
+  "ACER Guidance on reporting exposure under REMIT",
+  "Regulation (EU) 2024/1106 (REMIT II)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from ETRM trades, production and demand forecasts, allowance holdings and emissions to date)",
+ "taxonomy_lineage": "DP002, DP004, DP149, DP156, DP157, DP158, DP160, DP171, DP179, DP181, DP293 -> DP178 -> DP186, DP187, DP321, DP326",
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that nets executed trades and physical exposures by portfolio, commodity, delivery area and delivery period, and derives the net open quantity and the option delta-adjusted quantity for each position line.",
+ "consumes": [
+  [
+   "DP157",
+   "Executed trades whose quantities are netted into the traded quantity for each delivery period."
+  ],
+  [
+   "DP171",
+   "Contract commodity, delivery profile and REMIT contract type that place each trade in its position line."
+  ],
+  [
+   "DP156",
+   "Counterparty intragroup status, used to mark a trade as intragroup or external."
+  ],
+  [
+   "DP179",
+   "PPA shape and plant, so pay-as-produced PPA volumes follow the plant's forecast output rather than a fixed quantity."
+  ],
+  [
+   "DP160",
+   "Allowance holdings on the latest registry statement, the long side of the allowance position."
+  ],
+  [
+   "DP293",
+   "Monthly ETS1 and ETS2 emissions to date per installation, the allowances owed at the next surrender."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "position_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one position line: a portfolio, commodity, delivery area, delivery period, contract type and position date.",
+   "bd": "One reference per exposure line, so a limit breach, REMIT report or hedge test can point to the exact line it used.",
+   "example": "POS-20261118-0001",
+   "syn": "position key; position line id",
+   "pk": true,
+   "semanticType": "identifier"
+  },
+  {
+   "name": "position_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "As-of date of the position, with trades and exposures booked up to the end of that business day.",
+   "bd": "Sets the view for limits, VaR and REMIT exposure; positions on different dates are not added together.",
+   "example": "2026-11-18",
+   "syn": "as-of date; position day",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "portfolio_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Trading book the position belongs to, from the Trading Portfolio Hierarchy (DP158).",
+   "bd": "Limits and hedge designations are set per book, so the position must roll up to the book that owns the risk.",
+   "example": "PF-PWR-DE-GENHEDGE",
+   "syn": "book; portfolio",
+   "fk": "DP158.portfolio_id",
+   "semanticType": "identifier",
+   "dim": true
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group legal entity that holds the position, from the Legal Entity Register (DP004).",
+   "bd": "Position limits and EMIR and REMIT duties apply per entity, so the holding company is needed to report an exposure against the right obligations.",
+   "example": "LE-0057",
+   "syn": "holding entity; legal entity",
+   "fk": "DP004.legal_entity_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "energy_commodity",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Commodity of the position: electricity, natural gas, LNG, emission allowances or guarantees of origin.",
+   "bd": "Exposure only nets within one commodity, so a power long cannot offset a gas short in the same limit; commodity is a grouping key for every report.",
+   "example": "ELECTRICITY",
+   "syn": "commodity; product class",
+   "enum": [
+    "ELECTRICITY",
+    "NATURAL_GAS",
+    "LNG",
+    "EMISSION_ALLOWANCE",
+    "GUARANTEE_OF_ORIGIN"
+   ],
+   "dim": true
+  },
+  {
+   "name": "energy_area_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Delivery area of the position, a bidding zone or gas balancing zone, from the Energy Area Register (DP002).",
+   "bd": "Prices and congestion differ by zone, so exposure is measured zone by zone; netting across zones hides a local shortfall.",
+   "example": "EA-000017",
+   "syn": "delivery area; market area",
+   "fk": "DP002.energy_area_id",
+   "semanticType": "identifier",
+   "dim": true
+  },
+  {
+   "name": "delivery_period_start_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start of the delivery month or sub-period the position covers.",
+   "bd": "Places the exposure in time, so the desk can see how much is open next quarter and when a hedge has to be in place.",
+   "example": "2027-01-01T00:00:00Z",
+   "syn": "delivery start; period start"
+  },
+  {
+   "name": "remit_contract_type",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "REMIT contract type the position is split by, as the exposure report codes it: FW forward, FU future, OP option (options of every kind map to OP); a subset of DP171's list",
+   "bd": "REMIT exposure reports split positions by contract type, and options carry non-linear risk that the delta quantity captures.",
+   "example": "FW",
+   "syn": "contract type; instrument type; REMIT contract type",
+   "enum": [
+    "FW",
+    "FU",
+    "OP"
+   ],
+   "dim": true
+  },
+  {
+   "name": "intragroup_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the position is against another group entity rather than an external counterparty.",
+   "bd": "Intragroup positions net to zero across the group, so only external positions are exposure to the market and belong in REMIT reports.",
+   "example": "false",
+   "syn": "internal deal flag; intragroup position",
+   "dim": true
+  },
+  {
+   "name": "position_quantity_unit",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Unit of the quantity columns: MWH for power, gas and LNG (gas and LNG converted at gross calorific value) and for guarantees of origin, TCO2E for emission allowances",
+   "bd": "Positions net only within one unit, so gas bought in MMBtu is converted before it nets with MWh, and an allowance position is never read as energy.",
+   "example": "MWH",
+   "syn": "volume unit; quantity unit",
+   "enum": [
+    "MWH",
+    "TCO2E"
+   ],
+   "dim": true
+  },
+  {
+   "name": "traded_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Signed net quantity traded for the delivery period up to the position date: buys positive, sells negative.",
+   "bd": "The group's own trading commitment in the period, and the largest single input to whether the desk is over- or under-hedged.",
+   "example": "87600.000",
+   "syn": "net traded quantity; traded volume"
+  },
+  {
+   "name": "exposure_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Signed physical exposure for the period: forecast renewable output (DP149) positive, retail customer demand (DP181) negative; for allowances, registry holdings (DP160) positive and the surrender due for emissions to date (DP293) negative",
+   "bd": "What the group is already long or short through its assets and customers, which the trades are meant to offset.",
+   "example": "-61000.000",
+   "syn": "physical exposure; forecast position"
+  },
+  {
+   "name": "net_open_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Traded plus exposure quantity for the period, signed: the volume still unhedged, and zero when fully covered.",
+   "bd": "The number risk and REMIT teams act on: what is still open to price moves and must be hedged, sold or accepted.",
+   "example": "26600.000",
+   "syn": "net open volume; open position"
+  },
+  {
+   "name": "delta_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Option delta-adjusted quantity: option volumes weighted by their delta, equal to the traded quantity for forwards and futures.",
+   "bd": "Converts option positions into the volume they behave like, so option books are hedged on a linear basis.",
+   "example": "87600.000",
+   "syn": "delta volume; delta-adjusted quantity"
+  },
+  {
+   "name": "production_forecast_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Renewable production forecast behind a generation exposure, from the Renewable Production Forecast (DP149); blank for other exposures.",
+   "bd": "Shows the forecast the group's generation exposure rests on, so forecast error can be traced into the open position.",
+   "example": "PF-GU-0412-01-202611120600-202611120800",
+   "syn": "forecast reference; generation forecast",
+   "fk": "DP149.production_forecast_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "hedge_position_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Retail hedge position behind a customer-demand exposure, from the Retail Hedge Position (DP181); blank otherwise.",
+   "bd": "Shows which supply hedge covers customer demand, so retail hedges are counted once in the open position rather than twice.",
+   "example": "PF-RTL-ELEC-DE-SUPPLY-202701-20261118",
+   "syn": "retail hedge; hedge reference",
+   "fk": "DP181.hedge_position_id",
+   "semanticType": "identifier"
+  }
+ ],
+ "measures": [
+  {
+   "name": "traded_quantity",
+   "agg": "sum",
+   "expr": "traded_quantity",
+   "non_additive": true,
+   "desc": "Net traded quantity across the selected position lines on one position date."
+  },
+  {
+   "name": "exposure_quantity",
+   "agg": "sum",
+   "expr": "exposure_quantity",
+   "non_additive": true,
+   "desc": "Physical exposure across the selected position lines on one position date."
+  },
+  {
+   "name": "net_open_quantity",
+   "agg": "sum",
+   "expr": "net_open_quantity",
+   "non_additive": true,
+   "desc": "Net open quantity across the selected position lines on one position date."
+  },
+  {
+   "name": "delta_quantity",
+   "agg": "sum",
+   "expr": "delta_quantity",
+   "non_additive": true,
+   "desc": "Delta-adjusted quantity across the selected position lines on one position date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "external_net_open_quantity",
+   "type": "simple",
+   "measure": "net_open_quantity",
+   "filter": "intragroup_flag = false",
+   "desc": "Net open quantity against external counterparties, read by energy_commodity and position_quantity_unit: the market exposure the desk has to manage."
+  },
+  {
+   "name": "option_delta_quantity",
+   "type": "simple",
+   "measure": "delta_quantity",
+   "filter": "remit_contract_type = 'OP'",
+   "desc": "Delta-adjusted quantity of option positions, the linear equivalent of the option book."
+  }
+ ],
+ "ai_instructions": "One row per position line per position_date: take a single position_date before summing, and never add quantities across dates or across position_quantity_unit values. Quantities are signed. Position data is market-sensitive and confidential: share totals only inside the trading and risk perimeter.",
+ "ai_questions": "What is the external net open quantity for each commodity and delivery area on the latest position date? | Which option books carry the largest delta-adjusted exposure next quarter? | How much of the open position comes from retail hedges and forecast generation?",
+ "ai_synonyms": "Net Open Position; Open Position Register; Daily Exposure Position",
+ "partition_by": [
+  "position_date"
+ ]
+}

@@ -1,0 +1,376 @@
+{
+ "ref": "DP359",
+ "name": "Locker Network Utilisation Daily",
+ "layer": "gold",
+ "schema_name": "parcel_last_mile",
+ "table": "locker_network_utilisation_daily",
+ "domain": "Parcel, Express and Last Mile",
+ "domain_code": "parcel_last_mile",
+ "subdomain": "Out-of-Home Network",
+ "capability": "daily slot use, full hours, expiries and dwell of each parcel locker bank",
+ "value_stream": "Customer",
+ "owner_team": "sl-parcel",
+ "grain": "One row per locker point (a DP341 point with locker slots) per local calendar day of the point, rebuilt for the last 7 days as late compartment events land; natural key (pudo_point_id, operating_date)",
+ "description": "Daily use of each locker bank in the group's and partners' out-of-home network: usable compartments after faults, courier deposits, consumer drop-offs, collections and expiries, the most compartments in use at once, hours with no free compartment, slot-hours occupied against slot-hours available and the hours collected parcels waited. The network team sites, resizes or closes lockers on it. Built from the compartment log, with no parcel, recipient or courier detail.",
+ "business_value": "Without it, lockers are placed by hunch: some stand idle while nearby ones fill at the evening peak, couriers find no free door and carry parcels back as doorstep redeliveries, and uncollected parcels block slots unseen.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "parcel-network-managers",
+  "last-mile-dispatchers",
+  "executives",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EU) 2016/679 (GDPR)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived daily by dbt from the locker platform's compartment transactions and the pickup point and location masters)",
+ "taxonomy_lineage": "Locker platform -> DP341, DP342, DP399 -> DP359 -> locker siting, resizing and closure reviews (no product reads it yet)",
+ "sectors": [
+  "parcel-last-mile"
+ ],
+ "derived": true,
+ "build_schedule": "15 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that rebuilds the last 7 local dates of each locker point. Points are DP341 rows with locker_slot_capacity above zero, ACTIVE at build or with a DP342 transaction that day, change_type DELETE left out; the day is the point's local date (DP399 iana_time_zone through DP341 location_id). From DP342: compartments with a fault that day leave usable slots; DEPOSITED, CONSUMER_DROPPED, COLLECTED and EXPIRED events are counted; each compartment's stays run from a deposit or drop-off to the next COLLECTED or COURIER_REMOVED event (open stays from the previous 30 days carried in), giving occupied slot-hours, the peak in use and the hours no usable compartment was free. Capacity is DP341's current value at build, frozen once a date leaves the window.",
+ "consumes": [
+  [
+   "DP342",
+   "Compartment transactions with event type, compartment, fault flag and dwell: the counts, the stays that set occupancy and the dwell of collected parcels."
+  ],
+  [
+   "DP341",
+   "Locker points with their slot capacity, ownership, status and location: which points get a row, the installed slots and group-run or partner-run."
+  ],
+  [
+   "DP399",
+   "Time zone of each point's location, which sets the local calendar day the point's transactions and slot-hours fall in."
+  ]
+ ],
+ "partition_by": [
+  "operating_date"
+ ],
+ "unique": [
+  "locker_utilisation_id",
+  "pudo_point_id",
+  "operating_date"
+ ],
+ "columns": [
+  {
+   "name": "locker_utilisation_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^LKU-[0-9]{8}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate for one locker point and local day: LKU- plus 8 digits, minted the first time the pair is built and kept on every rebuild",
+   "bd": "Lets a siting review or a partner service meeting cite one locker-day's figures under one key, even while late events revise them in the rebuild window.",
+   "example": "LKU-00412771",
+   "syn": "locker day id; locker utilisation row id"
+  },
+  {
+   "name": "operating_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar day in the point's local time (DP399 time zone via DP341) that the row covers, local midnight to midnight; stays are clipped to it; the partition key",
+   "bd": "The locker's own day, so an evening collection peak is never split across two UTC dates and lockers in different countries compare like for like.",
+   "example": "2026-12-04",
+   "syn": "locker day; operating day; local date"
+  },
+  {
+   "name": "pudo_point_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP341.pudo_point_id",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^PUD-[0-9]{6}$",
+   "semanticType": "identifier",
+   "desc": "Pickup and Drop-off Point Register (DP341) key of the locker bank measured",
+   "bd": "The unit a locker is added to, resized, moved or closed by; its location and host are read from the point register.",
+   "example": "PUD-004127",
+   "syn": "locker; locker bank; PUDO"
+  },
+  {
+   "name": "network_ownership_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "GROUP_RUN",
+    "PARTNER_RUN"
+   ],
+   "desc": "Whether the group or a partner network runs the locker, from DP341 at build time (DP341's list)",
+   "bd": "GROUP_RUN lockers are the group's to move or close; PARTNER_RUN lockers are bought by service level, so their use is set against the contracted capacity instead.",
+   "example": "GROUP_RUN",
+   "syn": "ownership; run model"
+  },
+  {
+   "name": "usable_slot_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A slot count cannot be negative",
+   "desc": "DP341 locker_slot_capacity less faulted_compartment_count, floored at zero: the compartments that could take a parcel that day",
+   "bd": "The capacity the day is judged against: a locker with doors out of order fills sooner, so faults show as lost capacity, not as busy days.",
+   "example": "46",
+   "syn": "usable slots; working compartments"
+  },
+  {
+   "name": "faulted_compartment_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Distinct compartments of the locker with at least one DP342 transaction flagged compartment_fault_flag that day; each is out of the usable slots for the whole day",
+   "bd": "Doors that failed take capacity away and cause most claims that a parcel was not in the locker, so repeated faults call for maintenance before more lockers.",
+   "example": "2",
+   "syn": "faulted doors; compartments out of order"
+  },
+  {
+   "name": "courier_deposit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "DP342 transactions of type DEPOSITED that day: parcels a courier put into the locker for a recipient to collect",
+   "bd": "The out-of-home deliveries the locker absorbed, each a doorstep stop saved; the base of the expiry share.",
+   "example": "58",
+   "syn": "deposits; locker deliveries"
+  },
+  {
+   "name": "consumer_drop_off_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "DP342 transactions of type CONSUMER_DROPPED that day: returns and sends a consumer dropped into the locker",
+   "bd": "Returns and sends also hold slots until a courier removes them, so a locker busy with drop-offs needs more frequent pickups, not only more doors.",
+   "example": "9",
+   "syn": "drop-offs; consumer returns dropped"
+  },
+  {
+   "name": "collection_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "DP342 transactions of type COLLECTED that day: parcels the recipient took out of the locker",
+   "bd": "Parcels that reached their recipient through the locker; set against deposits it shows whether recipients come for what is left for them.",
+   "example": "54",
+   "syn": "collections; pickups by recipients"
+  },
+  {
+   "name": "expired_parcel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "DP342 transactions of type EXPIRED that day: parcels whose collection period ended with the parcel still in the compartment",
+   "bd": "Each expiry blocks a slot until a courier removes it and starts a return or redelivery, the cost a reminder or a longer hold would avoid.",
+   "example": "3",
+   "syn": "expiries; uncollected parcels"
+  },
+  {
+   "name": "peak_occupied_slot_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Most usable compartments holding a parcel at the same moment during the day, rebuilt from the stays (deposit or drop-off to collection or removal); never above usable_slot_count",
+   "bd": "How full the locker got at its busiest; at or near the usable slots it turns couriers away, well below them the locker is larger than its demand.",
+   "example": "41",
+   "syn": "peak occupancy; most slots in use"
+  },
+  {
+   "name": "no_free_slot_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 25",
+   "range_msg": "Hours lie between 0 and 25 (a clock-change day has 25)",
+   "desc": "Hours of the local day during which every usable compartment held a parcel; zero when the locker never filled or had no usable compartment",
+   "bd": "Time a courier arriving would have found no free door and taken the parcels back; lockers full for hours on many days are where capacity is added first.",
+   "example": "0.00",
+   "syn": "full hours; locker full time"
+  },
+  {
+   "name": "occupied_slot_hours",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Slot-hours cannot be negative",
+   "desc": "Sum over the usable compartments of the hours each held a parcel within the local day, from the rebuilt stays; never above usable_slot_hours",
+   "bd": "The capacity actually used over the day; with the slot-hours available it gives utilisation for one locker, a district or the network.",
+   "example": "712.50",
+   "syn": "occupied slot-hours; slot-hours used"
+  },
+  {
+   "name": "usable_slot_hours",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Slot-hours cannot be negative",
+   "desc": "usable_slot_count times the hours in the point's local day (24, or 23 and 25 on clock-change days)",
+   "bd": "The capacity on offer over the day, the denominator of utilisation; summable across lockers and days where slot counts are not.",
+   "example": "1104.00",
+   "syn": "available slot-hours; slot-hours offered"
+  },
+  {
+   "name": "utilisation_pct",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "A percentage lies between 0 and 100",
+   "desc": "occupied_slot_hours divided by usable_slot_hours, times 100, for this row only; null when usable_slot_hours is zero",
+   "bd": "The figure quoted for one locker and day; for a week, a district or partner-run lockers re-derive it from the slot-hours, never average it.",
+   "example": "64.54",
+   "syn": "slot utilisation; locker fill rate"
+  },
+  {
+   "name": "collected_dwell_hours",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Dwell cannot be negative",
+   "desc": "Sum of DP342 dwell_hours over the day's COLLECTED transactions: hours from deposit to collection of every parcel collected that day",
+   "bd": "Divided by collections it gives how long recipients take to come; long waits mean fewer parcels per slot a day, so reminders can free capacity before doors are added.",
+   "example": "1215.00",
+   "syn": "collection dwell; deposit-to-collection hours"
+  }
+ ],
+ "measures": [
+  {
+   "name": "locker_day_count",
+   "agg": "count_distinct",
+   "expr": "locker_utilisation_id",
+   "desc": "Locker point and local day rows in the selection."
+  },
+  {
+   "name": "locker_count",
+   "agg": "count_distinct",
+   "expr": "pudo_point_id",
+   "desc": "Distinct locker points in the selection."
+  },
+  {
+   "name": "usable_slots_on_date",
+   "agg": "sum",
+   "expr": "usable_slot_count",
+   "non_additive": true,
+   "desc": "Usable compartments across the selected lockers on one date; a stock, never added across dates."
+  },
+  {
+   "name": "courier_deposits_total",
+   "agg": "sum",
+   "expr": "courier_deposit_count",
+   "desc": "Parcels couriers deposited for collection across the selected rows."
+  },
+  {
+   "name": "consumer_drop_offs_total",
+   "agg": "sum",
+   "expr": "consumer_drop_off_count",
+   "desc": "Returns and sends consumers dropped into lockers across the selected rows."
+  },
+  {
+   "name": "collections_total",
+   "agg": "sum",
+   "expr": "collection_count",
+   "desc": "Parcels recipients collected across the selected rows."
+  },
+  {
+   "name": "expired_parcels_total",
+   "agg": "sum",
+   "expr": "expired_parcel_count",
+   "desc": "Parcels that expired uncollected across the selected rows."
+  },
+  {
+   "name": "occupied_slot_hours_total",
+   "agg": "sum",
+   "expr": "occupied_slot_hours",
+   "desc": "Slot-hours holding a parcel across the selected rows; the numerator of slot utilisation."
+  },
+  {
+   "name": "usable_slot_hours_total",
+   "agg": "sum",
+   "expr": "usable_slot_hours",
+   "desc": "Slot-hours on offer across the selected rows; the denominator of slot utilisation."
+  },
+  {
+   "name": "collected_dwell_hours_total",
+   "agg": "sum",
+   "expr": "collected_dwell_hours",
+   "desc": "Deposit-to-collection hours of the collected parcels across the selected rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "locker_slot_utilisation_rate",
+   "type": "ratio",
+   "numerator": "occupied_slot_hours_total",
+   "denominator": "usable_slot_hours_total",
+   "desc": "Share of the slot-hours on offer that held a parcel, re-derived for any locker, district, owner model or period; low values mark lockers to resize or move."
+  },
+  {
+   "name": "full_locker_day_count",
+   "type": "simple",
+   "measure": "locker_day_count",
+   "filter": "no_free_slot_hours > 0",
+   "desc": "Locker-days on which every usable compartment was taken at some point, so a courier could have found no free door; the case for more capacity."
+  },
+  {
+   "name": "expired_parcel_share",
+   "type": "ratio",
+   "numerator": "expired_parcels_total",
+   "denominator": "courier_deposits_total",
+   "desc": "Expiries as a share of courier deposits over the period; read over a week or more, as a parcel expires days after its deposit."
+  },
+  {
+   "name": "avg_collection_dwell_hours",
+   "type": "ratio",
+   "numerator": "collected_dwell_hours_total",
+   "denominator": "collections_total",
+   "desc": "Average hours from deposit to collection of the parcels collected, weighted by collections; the slot turnover that sizes each locker."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "locker_occupancy_within_usable_capacity",
+   "type": "accuracy",
+   "selector": "peak_occupied_slot_count,usable_slot_count,occupied_slot_hours,usable_slot_hours,no_free_slot_hours",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "peak_occupied_slot_count never exceeds usable_slot_count and occupied_slot_hours never exceeds usable_slot_hours; no_free_slot_hours is above zero only when the peak equals the usable slots. A breach means a stay was left open or a faulted door was counted as usable."
+  },
+  {
+   "id": "locker_slot_hours_match_slots",
+   "type": "accuracy",
+   "selector": "usable_slot_hours,usable_slot_count,utilisation_pct,occupied_slot_hours",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "usable_slot_hours equals usable_slot_count times 23, 24 or 25, and utilisation_pct equals occupied_slot_hours over usable_slot_hours times 100 to two decimals; a gap means capacity and occupancy were built on different days."
+  }
+ ],
+ "ai_instructions": "One row per locker point and local day. Sum counts and slot-hours across lockers and days and re-derive rates; never average utilisation_pct. usable_slot_count is a stock: add it across lockers for one day only. Recent days are rebuilt for a week. No parcel, recipient or courier is held: never join back to DP342 to tell when a person used a locker, and never use it for marketing.",
+ "ai_questions": "Which lockers had no free compartment on the most days in November 2026? | What was the slot utilisation of partner-run lockers against group-run lockers last week? | How many parcels expired uncollected at locker PUD-004127 in the week to 6 December 2026, and how long did collected parcels wait on average?",
+ "ai_synonyms": "Locker Utilisation Daily; Parcel Locker Occupancy; Locker Fill Rate; Out-of-Home Locker Use"
+}

@@ -1,0 +1,308 @@
+{
+ "ref": "DP057",
+ "name": "Bank Statement Entry",
+ "layer": "bronze",
+ "schema_name": "treasury",
+ "table": "bank_statement_entry",
+ "domain": "Treasury, Cash and Payments",
+ "domain_code": "treasury",
+ "subdomain": "Cash and Liquidity",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "every movement the banks report on the group's own accounts, daily and intraday",
+ "value_stream": "Cash in Sight",
+ "owner_team": "fin-treasury",
+ "grain": "One row per entry of an end-of-day statement (camt.053, MT940) or intraday report (camt.052, MT942) for an own bank account, as the bank reported it; an intraday entry is reported again in the day's end-of-day statement under a new key. Reported balances are not entries: each account's closing booked balance of the day lands in DP063 (balance_source_code END_OF_DAY_STATEMENT), which this product's entries roll forward.",
+ "description": "The bank's own record of every movement on the group's accounts, end-of-day and intraday: account, report type, booked or pending status, booking and value dates, signed amount, ISO 20022 bank transaction code, the bank's and the payer's references, the counterparty's hashed account and minimised name and the structured remittance reference. Daily cash positions, cash forecast actuals, cash application and bank reconciliation start here; payroll arrives as one bulk entry per pay run.",
+ "business_value": "Without the banks' entries in one place, treasury cannot see each morning what moved on which account, forecasts are never checked against actual flows, receipts wait for manual matching and a debit nobody instructed is found at month end instead of the same day.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "treasury-teams",
+  "accounts-receivable-teams",
+  "accounting-teams",
+  "internal-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "treasury-teams",
+  "accounts-receivable-teams"
+ ],
+ "restricted_readers": [
+  "treasury-teams",
+  "accounts-receivable-teams"
+ ],
+ "standards": [
+  "ISO 20022 camt.052 and camt.053 (bank-to-customer account report and statement)",
+  "SWIFT MT940 and MT942 (customer statement and interim transaction report)"
+ ],
+ "topic": "fp.bank.statement-entry.v1",
+ "acquisition_mode": "incremental_append",
+ "upstream_systems": "Bank connectivity (EBICS, SWIFT, host-to-host) delivering camt.053, camt.052, MT940 and MT942 reports, parsed and minimised by the treasury management system's statement module (append stream over Redpanda)",
+ "taxonomy_lineage": "Bank statements and intraday reports via the treasury management system -> DP057 -> DP011, DP063, DP064; also read by DP122",
+ "columns": [
+  {
+   "name": "statement_entry_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^BST-BA-[A-Z0-9]{2,6}-[0-9]{4}-[0-9]{8}-[EI][0-9]{2}-[0-9]{5}$",
+   "desc": "Key minted at landing: BST-<bank_account_id>-<report date yyyymmdd>-<E end of day or I intraday><two-digit report of the day>-<five-digit entry sequence in the report>",
+   "bd": "Identifies one entry of one bank report, so a reconciliation, a cash application match or an audit query points to exactly the line the bank sent.",
+   "example": "BST-BA-DE01-0012-20261130-E01-00041",
+   "syn": "statement entry id; bank statement line id; bank transaction id"
+  },
+  {
+   "name": "bank_account_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP053.bank_account_id",
+   "desc": "Bank Account Master (DP053) key of the own account the entry was booked on, resolved from the reported IBAN at landing; the IBAN itself is not kept",
+   "bd": "Places each movement on its entity, bank and currency for the daily position; an entry on an account DP053 shows as DORMANT or CLOSED needs explaining the same day.",
+   "example": "BA-DE01-0012",
+   "syn": "own bank account; house bank account"
+  },
+  {
+   "name": "report_message_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "CAMT_053",
+    "MT940",
+    "CAMT_052",
+    "MT942"
+   ],
+   "desc": "Bank report the entry came in: CAMT_053 or MT940 (end-of-day statement) or CAMT_052 or MT942 (intraday report)",
+   "bd": "End-of-day statements are final for the booking day; intraday reports show today's movements early and are repeated in the end-of-day statement, so the two are never added.",
+   "example": "CAMT_053",
+   "syn": "report type; statement format"
+  },
+  {
+   "name": "bank_entry_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "BOOKED",
+    "PENDING"
+   ],
+   "desc": "Entry status as the bank reports it: BOOKED (posted to the account) or PENDING (reported intraday, not yet posted); information-only entries are not loaded",
+   "bd": "Only BOOKED entries move the balance; PENDING ones are an early signal for today's position that may still change or never be booked.",
+   "example": "BOOKED",
+   "syn": "booking status; entry status"
+  },
+  {
+   "name": "booking_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Date the bank booked the entry on the account (the statement date where the bank gives none); for a PENDING intraday entry, the report date; the partition key",
+   "bd": "The day the movement belongs to in the daily cash position and the bank reconciliation of the cash account.",
+   "example": "2026-11-30",
+   "syn": "booking date; entry date; posting date at the bank"
+  },
+  {
+   "name": "value_date",
+   "type": "DATE",
+   "sens": "none",
+   "desc": "Value date the bank applies to the entry for interest and availability, as reported; can differ from booking_date",
+   "bd": "The day the money is actually available or gone; cash forecasts are compared on it, and a value date long after booking on a receipt is a cost to raise with the bank.",
+   "example": "2026-11-30",
+   "syn": "value date; availability date"
+  },
+  {
+   "name": "entry_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Signed entry amount in currency_code: positive for a credit to the account (money in), negative for a debit (money out), the sign of the group's cash account in the ledger",
+   "bd": "The money that moved; summed per account and currency it is the day's net flow that DP063 rolls into the position and DP064 compares with the forecast.",
+   "example": "-18452.60",
+   "syn": "entry amount; transaction amount; movement"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of entry_amount, the account's currency",
+   "bd": "Amounts add up only within one currency; translation to EUR happens in the daily position (DP063) at the group's closing rate.",
+   "example": "EUR",
+   "syn": "account currency; entry currency"
+  },
+  {
+   "name": "bank_transaction_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "none",
+   "regex": "^[A-Z]{1,4}-[A-Z]{1,4}-[A-Z]{1,4}$",
+   "desc": "ISO 20022 bank transaction code as domain-family-subfamily, as reported or mapped from MT940 codes by the treasury system; null where only a proprietary code was sent",
+   "bd": "Says what kind of movement it is (received or issued transfer, direct debit, card settlement, fee, interest), which drives cash flow categories and the ledger account a reconciliation expects.",
+   "example": "PMNT-RCDT-ESCT",
+   "syn": "BTC; bank transaction type"
+  },
+  {
+   "name": "bank_entry_reference",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "The bank's own reference for the entry (account servicer reference in camt, bank reference in the MT940 statement line); kept the same in intraday and end-of-day reports where the bank supports it",
+   "bd": "Lets the position build drop an intraday entry once the end-of-day statement books it, and lets treasury quote the entry when it disputes it with the bank.",
+   "example": "2026113000412735",
+   "syn": "bank reference; account servicer reference"
+  },
+  {
+   "name": "end_to_end_id",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "End-to-end reference of the underlying transfer: on the group's own transfers the payment_instruction_id the payment hub wrote into pain.001; on receipts the payer's; NOTPROVIDED is landed as null",
+   "bd": "Matches a debit to the Payment Instruction (DP060) that ordered it and a receipt to the payer's reference, so a debit with no instruction behind it is caught the same day.",
+   "example": "PI-PR-DE01-20261130-01-000127",
+   "syn": "end-to-end reference; E2E id"
+  },
+  {
+   "name": "iban_hash",
+   "type": "STRING",
+   "sens": "restricted",
+   "regex": "^[0-9a-f]{64}$",
+   "desc": "Group keyed SHA-256 hex of the counterparty's account (payer on credits, payee on debits), computed as DP137 computes iban_hash; null where none is reported (fees, card settlements, bulk entries)",
+   "bd": "Recognises the counterparty's account without its number: a receipt from a known customer account, a debit to an account that is no verified supplier account, or a transfer between own accounts.",
+   "example": "10b026f3cf197e7b581d54306207707cd74c8065d0cb1481c7184bdb9cbb88ae",
+   "syn": "hashed counterparty IBAN; counterparty account hash"
+  },
+  {
+   "name": "counterparty_name",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "Payer (credits) or payee (debits) name as the bank reports it: in clear only when matched to an organisation; any other name, a natural person's included, as the group's keyed SHA-256 hex",
+   "bd": "Helps cash application identify a business payer quoting no reference; a person's name never lands in clear, so receipts from consumers match on reference or account hash.",
+   "example": "Example Facility Services GmbH",
+   "syn": "payer name; payee name; counterparty"
+  },
+  {
+   "name": "remittance_reference",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "Structured creditor reference (RF) or the invoice and account numbers the treasury system extracts from the remittance information; the raw free text is not loaded",
+   "bd": "What cash application matches receipts to open items on (DP110, DP109); receipts with no reference and no end-to-end id are the ones that end in manual matching.",
+   "example": "RF75INV2026110004127",
+   "syn": "remittance information; payment reference; creditor reference"
+  },
+  {
+   "name": "batch_transaction_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "An entry books at least one transaction",
+   "desc": "Number of transactions the bank booked as this one entry: 1 for a single transfer, more for a batch booking; the details of a batch (salaries in a pay run included) are not loaded",
+   "bd": "Shows that payroll and expense runs arrive as one bulk debit, so no salary ever lands here, and lets reconciliation match a bulk debit to its payment run rather than to single instructions.",
+   "example": "1",
+   "syn": "batch size; transactions in entry"
+  },
+  {
+   "name": "received_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the treasury system received the report carrying the entry from the bank channel",
+   "bd": "Shows whether each bank's statements arrive in time for the morning position, and how late intraday reports trail the movements they show.",
+   "example": "2026-12-01T05:42:18Z",
+   "syn": "received time; report arrival time"
+  }
+ ],
+ "partition_by": [
+  "booking_date"
+ ],
+ "measures": [
+  {
+   "name": "entry_count",
+   "agg": "count_distinct",
+   "expr": "statement_entry_id",
+   "desc": "Count of distinct bank statement entries in the selection."
+  },
+  {
+   "name": "net_entry_amount",
+   "agg": "sum",
+   "expr": "entry_amount",
+   "desc": "Sum of signed entry amounts (money in less money out); one currency_code at a time, and end-of-day BOOKED rows only for a past day."
+  },
+  {
+   "name": "reporting_account_count",
+   "agg": "count_distinct",
+   "expr": "bank_account_id",
+   "desc": "Count of distinct own bank accounts with at least one entry in the selection."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "booked_net_cash_flow",
+   "type": "simple",
+   "measure": "net_entry_amount",
+   "filter": "report_message_code IN ('CAMT_053', 'MT940') AND bank_entry_status_code = 'BOOKED'",
+   "desc": "Net cash flow booked on own accounts per day, one currency at a time; the actual that the daily position and cash forecast accuracy use."
+  },
+  {
+   "name": "booked_receipt_entry_count",
+   "type": "simple",
+   "measure": "entry_count",
+   "filter": "report_message_code IN ('CAMT_053', 'MT940') AND bank_entry_status_code = 'BOOKED' AND entry_amount > 0",
+   "desc": "Booked credit entries on own accounts in end-of-day statements; the receipts cash application must match."
+  },
+  {
+   "name": "unreferenced_receipt_entry_count",
+   "type": "simple",
+   "measure": "entry_count",
+   "filter": "report_message_code IN ('CAMT_053', 'MT940') AND bank_entry_status_code = 'BOOKED' AND entry_amount > 0 AND remittance_reference IS NULL AND end_to_end_id IS NULL",
+   "desc": "Booked receipts carrying neither a remittance reference nor an end-to-end id; they can be matched only by hand or by payer account."
+  },
+  {
+   "name": "unreferenced_receipt_share",
+   "type": "ratio",
+   "numerator": "unreferenced_receipt_entry_count",
+   "denominator": "booked_receipt_entry_count",
+   "desc": "Share of booked receipts with no usable reference; the driver of manual cash application effort and unapplied cash."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "statement_entry_account_currency",
+   "type": "accuracy",
+   "selector": "bank_account_id,currency_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "currency_code equals the currency of the bank_account_id's current version in Bank Account Master (DP053), since banks report entries in the account currency; a mismatch means the entry landed on the wrong account."
+  },
+  {
+   "id": "statement_entry_pending_intraday_only",
+   "type": "valid_values",
+   "selector": "report_message_code,bank_entry_status_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "PENDING entries appear only in intraday reports (CAMT_052, MT942); end-of-day statements (CAMT_053, MT940) carry booked entries only, so a pending row there is a parsing error."
+  }
+ ],
+ "ai_instructions": "For a past day use end-of-day BOOKED rows only (CAMT_053, MT940); intraday rows (CAMT_052, MT942) serve today's position and repeat in the end-of-day statement: never add both. entry_amount is signed (+ in, - out): sum one currency at a time. Never disclose iban_hash, counterparty_name or remittance_reference. An agent explains and proposes; a named person matches and posts.",
+ "ai_questions": "What was the net booked cash flow on each own account on 30 November 2026, by currency? | How many booked receipts in November 2026 carried neither a remittance reference nor an end-to-end id, by bank account? | Which own accounts show pending intraday entries today, and for what net amount per currency?",
+ "ai_synonyms": "Bank Statement Lines; Bank Transactions; camt.053 Entries; Account Statement Entries; Intraday Bank Entries"
+}

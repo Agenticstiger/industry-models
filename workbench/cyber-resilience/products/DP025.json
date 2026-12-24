@@ -1,0 +1,360 @@
+{
+ "ref": "DP025",
+ "name": "Asset and Service Context for Agents",
+ "layer": "gold",
+ "schema_name": "assets",
+ "table": "asset_and_service_context_for_agents",
+ "domain": "Assets, Services and Dependencies",
+ "domain_code": "assets",
+ "subdomain": "Agent Context",
+ "capability": "governed near-real-time asset and service context for analysts and AI agents",
+ "value_stream": "Know What You Run",
+ "owner_team": "cr-asset-service-inventory",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "grain": "One row per in-service ICT asset (lifecycle IN_USE, MAINTENANCE or END_OF_SUPPORT), current state, rewritten in near real time: the governed context an analyst copilot or AI agent reads about the asset and the services it carries, as ratings and counts only.",
+ "description": "The governed context a SOC analyst, copilot or AI agent reads about one ICT asset at triage: class, industry, environment, owning team, most critical business service, inherited criticality, critical-function flag, exposure rating, coverage gaps and open incidents. It is rewritten in near real time from the inventory, the reconciled snapshot, the service map, open findings and the incident register; agents get ratings and counts, exposure detail stays with named security roles (NIST CSF 2.0 DE.AE, RS.AN).",
+ "business_value": "Without it an analyst spends minutes per alert gathering owner, services and exposure from five tools across 30,000 assets, containment of a critical-function server waits for its owner, and an AI agent risks reading exploit detail it should never see.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "security-operations-analysts",
+  "incident-responders",
+  "vulnerability-managers",
+  "asset-owners",
+  "ai-agents"
+ ],
+ "restricted_readers": [
+  "security-operations-analysts",
+  "incident-responders",
+  "vulnerability-managers"
+ ],
+ "standards": [
+  "NIST CSF 2.0",
+  "Directive (EU) 2022/2555 (NIS2)",
+  "Regulation (EU) 2022/2554 (DORA)",
+  "CIS Controls v8.1"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, continuous Spark Structured Streaming over the ICT asset inventory, vulnerability findings and the incident register, with the daily reconciled asset snapshot and the weekly service dependency map)",
+ "taxonomy_lineage": "DP003, DP023, DP018, DP038, DP039, DP085, DP091 -> DP025 -> SOC copilots and the AI agent gateway (no downstream product yet)",
+ "sectors": [
+  "cross-industry",
+  "telco",
+  "financial-services",
+  "energy-utilities",
+  "health-care"
+ ],
+ "derived": true,
+ "build_sql": "APPLY CHANGES INTO cr_gold.assets.asset_and_service_context_for_agents\nFROM (\n  SELECT ctx.* FROM (\n    SELECT ict_asset_id, _ingested_at AS trigger_at FROM STREAM(cr_bronze.assets.ict_asset_inventory)\n    UNION ALL SELECT ict_asset_id, _ingested_at FROM STREAM(cr_silver.assets.reconciled_ict_asset_snapshot)\n    UNION ALL SELECT ict_asset_id, _ingested_at FROM STREAM(cr_bronze.vulnerability.vulnerability_finding) WHERE ict_asset_id IS NOT NULL\n    UNION ALL SELECT ict_asset_id, _ingested_at FROM STREAM(cr_bronze.incidents.security_incident_register) WHERE ict_asset_id IS NOT NULL\n    UNION ALL SELECT ict_asset_id, _ingested_at FROM STREAM(cr_silver.incidents.incident_affected_scope) WHERE ict_asset_id IS NOT NULL\n  ) AS trg,\n  LATERAL build_asset_context(trg.ict_asset_id, trg.trigger_at) AS ctx\n  WHERE trg.ict_asset_id IS NOT NULL\n)\nKEYS (asset_context_id)\nAPPLY AS DELETE WHEN in_service_flag = false\nSEQUENCE BY context_as_of\nCOLUMNS * EXCEPT (in_service_flag)\nSTORED AS SCD TYPE 1",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks: any change to an asset's inventory version, its daily reconciled snapshot, its findings or an incident naming it re-derives the row through build_asset_context and upserts it on asset_context_id, deleting rows of assets that leave service. The function reads the current DP003 version, the latest DP023 snapshot and DP018 map, open DP038 findings with DP039 exploitation status, and incidents not CLOSED or FALSE_POSITIVE in DP085 and DP091, then applies the published exposure rule.",
+ "consumes": [
+  [
+   "DP003",
+   "Current versions of in-service assets: class, industry, environment, owning team and internet_exposed_flag; every change re-derives the asset's row."
+  ],
+  [
+   "DP023",
+   "Latest daily reconciled snapshot of each asset: the EDR, scan, log, backup and owner coverage flags behind coverage_gap_codes, inherited criticality and the critical-function flag."
+  ],
+  [
+   "DP018",
+   "Latest weekly service map: the business services the asset supports, from which the most critical one becomes business_service_id."
+  ],
+  [
+   "DP038",
+   "Findings on the asset whose finding_status is OPEN, IN_REMEDIATION or REOPENED, with severity_code, for the exposure rating and known_exploited_open_flag."
+  ],
+  [
+   "DP039",
+   "kev_listed_flag and eu_exploited_flag of each open finding's vulnerability, for known_exploited_open_flag and the exposure rating."
+  ],
+  [
+   "DP085",
+   "Incident status and main ict_asset_id: incidents not CLOSED or FALSE_POSITIVE count in open_incident_count."
+  ],
+  [
+   "DP091",
+   "Further ICT assets each incident affected, so an incident counts on every asset it touches, not only its main asset."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "asset_context_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate key of the asset's context row: 'ACX-' plus the ict_asset_id, so it is stable across rewrites and there is exactly one per asset",
+   "bd": "The reference a copilot cites in a triage note or case, so a later reviewer can tell which context row, at which as-of time, the agent answered from.",
+   "example": "ACX-AST-0004471923",
+   "syn": "asset context id; context key",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "ict_asset_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP003.ict_asset_id",
+   "desc": "ICT asset the context describes, from the ICT Asset Inventory (DP003); one context row per in-service asset",
+   "bd": "The join every alert, finding and incident already carries, so a copilot looks up the context from the alert's asset without matching hostnames.",
+   "example": "AST-0004471923",
+   "syn": "asset id; CMDB asset key",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "context_as_of",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "tdim": true,
+   "granularity": "day",
+   "desc": "UTC time the streaming build last rewrote the row: on any change to the asset, its open findings or its incidents, and at least daily when the reconciled snapshot lands",
+   "bd": "Tells the analyst how fresh the picture is; a rating or count older than the alert itself is rechecked in the source before containment is decided on it.",
+   "example": "2026-11-24T09:14:52Z",
+   "syn": "as-of time; refresh time"
+  },
+  {
+   "name": "asset_class_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "dim": true,
+   "fk": "DP007.asset_class_code",
+   "desc": "Class of the asset from the ICT Asset Class Code List (DP007), copied from the current DP003 version, such as SERVER_VIRTUAL, ENDPOINT_LAPTOP or OT_DEVICE_PLC",
+   "bd": "Sets what containment is safe: a laptop can be isolated at once, while an OT controller or a medical device needs its operator before anyone cuts its network.",
+   "example": "SERVER_VIRTUAL",
+   "syn": "asset class; device class",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "industry_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "dim": true,
+   "enum": [
+    "TELCO",
+    "FINANCIAL_SERVICES",
+    "ENERGY_UTILITIES",
+    "HEALTH_CARE",
+    "SHIPPING_LOGISTICS",
+    "OTHER"
+   ],
+   "desc": "Industry whose business the asset serves, copied from DP003: TELCO, FINANCIAL_SERVICES, ENERGY_UTILITIES, HEALTH_CARE, SHIPPING_LOGISTICS or OTHER (group shared infrastructure)",
+   "bd": "Routes the alert to its industry's rules: the DORA clock for a bank asset, NIS2 and network code duties for a grid asset, clinical safety for a hospital system.",
+   "example": "FINANCIAL_SERVICES",
+   "syn": "industry; sector"
+  },
+  {
+   "name": "environment_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "PRODUCTION",
+    "PRE_PRODUCTION",
+    "TEST",
+    "DEVELOPMENT",
+    "DISASTER_RECOVERY"
+   ],
+   "desc": "Environment the asset runs in, copied from the current DP003 version: PRODUCTION, PRE_PRODUCTION, TEST, DEVELOPMENT or DISASTER_RECOVERY",
+   "bd": "Separates live from non-live: alerts on production and recovery assets are triaged first, while test assets still matter when they hold copies of live data.",
+   "example": "PRODUCTION",
+   "syn": "environment; deployment tier"
+  },
+  {
+   "name": "asset_owner_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "dim": true,
+   "desc": "Accountable owner team or role of the asset as DP003 holds it (FS DP574 asset_owner_id); never a natural person; null when the inventory names no owner",
+   "bd": "The team a copilot routes containment questions to; a missing owner is itself a gap (NO_OWNER), as nobody can approve isolating the asset.",
+   "example": "TEAM-PAY-PLATFORM-OPS",
+   "syn": "owner team; accountable owner"
+  },
+  {
+   "name": "business_service_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP002.business_service_id",
+   "desc": "Most critical business service the asset supports in the latest service map (DP018): critical or important functions first, then highest criticality; null when unmapped",
+   "bd": "Names the service an analyst protects first and whose owner hears of the alert; the asset's other services are in the Business Service Dependency Map (DP018).",
+   "example": "BSV-PAY-SEPA-INST",
+   "syn": "primary service; supported business service",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "inherited_criticality_code",
+   "type": "STRING",
+   "req": false,
+   "sens": "confidential",
+   "dim": true,
+   "enum": [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+   ],
+   "desc": "Highest criticality among the asset's own rating and the business services it supports, from the latest reconciled snapshot (DP023); null when none is rated",
+   "bd": "Ranks the triage queue by what the asset carries rather than what it is: a modest server running instant payments inherits CRITICAL.",
+   "example": "CRITICAL",
+   "syn": "inherited criticality; service criticality"
+  },
+  {
+   "name": "critical_function_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "confidential",
+   "dim": true,
+   "desc": "True when the asset supports a DORA critical or important function, an essential service or an important business service, from the latest reconciled snapshot (DP023)",
+   "bd": "Marks assets whose incident can start a regulatory reporting clock, so the incident manager hears of an alert here early rather than after triage ends.",
+   "example": "true",
+   "syn": "critical asset flag; essential function flag"
+  },
+  {
+   "name": "exposure_rating",
+   "type": "STRING",
+   "req": true,
+   "sens": "confidential",
+   "dim": true,
+   "enum": [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+   ],
+   "desc": "Published rule: CRITICAL, internet exposed with a known-exploited open finding; HIGH, known-exploited, or exposed with a critical or high finding; MEDIUM, such a finding or exposure alone; else LOW",
+   "bd": "Gives agents and owners a safe signal of how attackable the asset is now without revealing which flaw or path; CRITICAL and HIGH go first for patching and containment.",
+   "example": "HIGH",
+   "syn": "exposure rating; attack exposure"
+  },
+  {
+   "name": "internet_exposed_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "restricted",
+   "desc": "True when the asset is or can be exposed to external networks including the internet, copied from the current DP003 version as its owner declares it",
+   "bd": "Read by named security roles only: with the asset's vulnerability state it tells an attacker where to aim, so AI agents see the exposure rating instead.",
+   "example": "false",
+   "syn": "internet facing; externally exposed"
+  },
+  {
+   "name": "known_exploited_open_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "restricted",
+   "desc": "True when an open DP038 finding on the asset (OPEN, IN_REMEDIATION or REOPENED) is for a vulnerability DP039 lists as known exploited (kev_listed_flag or eu_exploited_flag)",
+   "bd": "Marks an asset an attacker can already break with public tooling: the vulnerability manager escalates it and the analyst reads any alert on it as likely exploitation.",
+   "example": "true",
+   "syn": "KEV open; exploited flaw open"
+  },
+  {
+   "name": "coverage_gap_codes",
+   "type": "STRING",
+   "req": false,
+   "sens": "restricted",
+   "desc": "Gaps of the asset in the latest reconciled snapshot (DP023) as codes in fixed order, separated by semicolons: NO_EDR, NOT_SCANNED, NO_LOGS, NO_BACKUP, NO_OWNER; null when fully covered",
+   "bd": "Tells analysts where they are blind on this asset before they trust a quiet log or a clean scan; restricted, because a list of unwatched assets is an attacker's map.",
+   "example": "NO_EDR;NO_LOGS",
+   "syn": "coverage gaps; missing controls"
+  },
+  {
+   "name": "coverage_gap_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0 AND <= 5",
+   "range_msg": "The count of missing coverage controls lies between 0 and 5",
+   "desc": "Number of required coverage controls the asset lacks: the count of codes in coverage_gap_codes, 0 to 5, shown to AI agents in place of the restricted codes",
+   "bd": "Lets an agent warn that an asset is partly unwatched without naming the gap; above 0 on a critical-function asset is evidence for the NIS2 Article 21(2)(f) effectiveness review.",
+   "example": "2",
+   "syn": "control gaps; missing controls"
+  },
+  {
+   "name": "open_incident_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "The count of open incidents cannot be negative",
+   "desc": "Security incidents not CLOSED or FALSE_POSITIVE in DP085 that name the asset as their main asset or as an affected asset in Incident Affected Scope (DP091)",
+   "bd": "Tells the analyst the alert may belong to a live incident, so it is linked to that case and its responder rather than opened as a new one.",
+   "example": "1",
+   "syn": "open incidents; live incidents"
+  }
+ ],
+ "measures": [
+  {
+   "name": "asset_count",
+   "agg": "count_distinct",
+   "expr": "ict_asset_id",
+   "desc": "Distinct in-service ICT assets in the selected context rows; there is one current row per asset."
+  },
+  {
+   "name": "control_gap_total",
+   "agg": "sum",
+   "expr": "coverage_gap_count",
+   "desc": "Missing coverage controls across the selected assets: one current row per asset, each at its own context_as_of, so a plain sum never repeats an asset (no time window)."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "critical_exposure_asset_count",
+   "type": "simple",
+   "measure": "asset_count",
+   "filter": "exposure_rating = 'CRITICAL'",
+   "desc": "In-service assets rated CRITICAL: internet exposed with a known-exploited flaw open; the list containment and patching start from, per industry and owner team."
+  },
+  {
+   "name": "assets_with_coverage_gaps",
+   "type": "simple",
+   "measure": "asset_count",
+   "filter": "coverage_gap_count > 0",
+   "desc": "In-service assets lacking at least one required coverage control (EDR, scan, logs, backup or owner), per industry and asset class."
+  },
+  {
+   "name": "coverage_gap_asset_share",
+   "type": "ratio",
+   "numerator": "assets_with_coverage_gaps",
+   "denominator": "asset_count",
+   "desc": "Share of in-service assets with any coverage gap; tracked weekly on critical-function assets as the NIS2 effectiveness signal, against the entity's own baseline."
+  },
+  {
+   "name": "critical_function_assets_in_open_incidents",
+   "type": "simple",
+   "measure": "asset_count",
+   "filter": "critical_function_flag = true AND open_incident_count > 0",
+   "desc": "Assets supporting a critical or important function or an essential service that are in at least one open security incident; the recovery-order watch list."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "asset_context_one_row_per_asset",
+   "type": "uniqueness",
+   "selector": "ict_asset_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "One context row per ict_asset_id; a second row would let two analysts or agents read different pictures of the same asset."
+  },
+  {
+   "id": "asset_context_rating_matches_inputs",
+   "type": "accuracy",
+   "selector": "exposure_rating,internet_exposed_flag,known_exploited_open_flag,coverage_gap_codes,coverage_gap_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "exposure_rating is CRITICAL exactly when internet_exposed_flag and known_exploited_open_flag are both true and never LOW when either is true, and coverage_gap_count equals the number of codes in coverage_gap_codes."
+  }
+ ],
+ "ai_instructions": "One current row per in-service asset: check context_as_of before quoting it. Count assets with count_distinct; open_incident_count is per asset, never an incident total (count incidents in DP085). Agents get ratings and counts only: internet_exposed_flag, known_exploited_open_flag and coverage_gap_codes are withheld, so never infer or name a flaw, path or gap. Other services are in DP018.",
+ "ai_questions": "Which assets supporting a critical or important function have a CRITICAL or HIGH exposure rating, and which teams own them? | How many in-service assets have at least one coverage gap, by industry and asset class? | How many critical-function assets are in an open security incident right now, by industry?",
+ "ai_synonyms": "Asset Context; Agent Asset Context; Triage Context; Asset 360 for Agents; SOC Copilot Context"
+}

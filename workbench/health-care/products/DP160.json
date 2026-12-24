@@ -1,0 +1,355 @@
+{
+ "ref": "DP160",
+ "name": "Medication Therapy Courses",
+ "layer": "silver",
+ "schema_name": "medicines",
+ "table": "medication_therapy_courses",
+ "domain": "Medicines and Pharmacy",
+ "domain_code": "medicines",
+ "subdomain": "Medication Review and Reconciliation",
+ "capability": "one medication list per patient across hospital and primary care prescribing and supply",
+ "value_stream": "Medicines Optimisation",
+ "owner_team": "hc-medicines",
+ "grain": "One row per patient per medicinal product therapy course (one formulary generic concept of substance, strength and dose form taken without a break), from the first order, supply, dose or reported use to stop, completion or lapse of supply; updated in place as prescriptions, supplies, doses and reconciliations arrive.",
+ "description": "The patient's medication list as therapy courses: one row per patient and generic medicine concept, from the first order, supply, dose or reported use to a recorded stop, completion or lapse of supply. Merged from prescriptions, dispenses, eDispensations, bedside doses and reconciled histories, with status after FHIR MedicationStatement, source, last brand supplied, supply cover, last reconciliation and end reason. Patient summaries, discharge reports and medicines views read it; national rules set retention.",
+ "business_value": "Without one course list each system holds its own version of a patient's medicines: summaries and discharge reports miss or repeat medicines, a shortage cannot be matched to the patients on therapy, and biosimilar switching cannot be followed patient by patient.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "clinicians",
+  "pharmacists",
+  "supply-chain-teams",
+  "research-data-engineers",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinicians",
+  "pharmacists"
+ ],
+ "standards": [
+  "HL7 FHIR R4 MedicationStatement",
+  "HL7 International Patient Summary IG 2.0.1",
+  "Regulation (EU) 2025/327 (EHDS)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived hourly from the prescribing, dispensing, ePrescription exchange, bedside administration and medicines reconciliation records)",
+ "taxonomy_lineage": "DP144, DP150, DP149, DP151, DP156, DP142, DP010, DP006 -> DP160 -> DP023, DP121, DP136, DP161, DP167; also read by DP022, DP165, DP260",
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that rolls branded supplies up to their DP142 generic concept and groups each patient's current prescriptions (DP144), dispenses and administrations (DP150, DP149), ePrescription exchanges (DP156) and coded reconciled history items (DP151; uncoded items stay in DP151) into courses. Supply cover is the dispensed quantity, or the dispense_request_quantity of a community eDispensation, over the daily dose. A course closes at a recorded stop or completion, at death (DP010), or as SUPPLY_LAPSED after the persistence gap (default 30 days); ids persist in a key map.",
+ "consumes": [
+  [
+   "DP144",
+   "Prescriptions signed in the health system: current versions open, change, hold and stop courses, give the latest prescription, the stop reason and, for community supplies, the quantity to supply."
+  ],
+  [
+   "DP150",
+   "Pharmacy dispenses, for the product supplied, the last supply date and the quantity that sets supply cover; lines with no local prescription are national or foreign ePrescriptions dispensed in own pharmacies."
+  ],
+  [
+   "DP149",
+   "Bedside and care home administrations, which show inpatient and care home courses in use and the product given."
+  ],
+  [
+   "DP151",
+   "Reconciled medication histories at admission, transfer and discharge: the date each course was last reconciled, and coded items with no prescription, supply or ePrescription seen, which open PATIENT_REPORTED courses (a STOP closes them as OTHER_STOP)."
+  ],
+  [
+   "DP156",
+   "DISPENSE_REPORT rows that mark own-pharmacy dispenses of national or foreign ePrescriptions (course source), and DISPENSE_NOTIFICATION rows that date community dispensations of own prescriptions."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "primary-care",
+  "outpatient",
+  "long-term-care",
+  "pharmacy",
+  "research"
+ ],
+ "partition_by": [
+  "course_start_date"
+ ],
+ "columns": [
+  {
+   "name": "medication_course_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^MC-[0-9]{10}$",
+   "desc": "Key of one therapy course of one patient (published as the FHIR MedicationStatement id), minted when the course is first detected and kept in the build's key map; never reused",
+   "bd": "The line of the medication list that the patient summary, discharge report, reconciliation and shortage impact cite, stable while prescriptions and supplies change beneath it.",
+   "example": "MC-0004188723",
+   "syn": "course id; medication statement id; therapy course"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient taking the medicine; courses filed under a merged identity are re-pointed to its survivor",
+   "bd": "Gathers one person's medicines from hospital, primary care and reported history into one list; personal data, so analysts and agents see counts of patients only.",
+   "example": "PT-0004823117",
+   "syn": "patient; patient number"
+  },
+  {
+   "name": "medication_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP142.medication_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^MED-[0-9]{7}$",
+   "desc": "Medicinal Product Formulary (DP142) key of the GENERIC concept taken (substance, strength and dose form), rolled up from the branded product supplied or the concept prescribed",
+   "bd": "What the patient takes, and through DP142 its ATC code and high-alert status; a change of strength or dose form starts a new course, a change of brand does not.",
+   "example": "MED-0041860",
+   "syn": "medicine; generic concept; drug"
+  },
+  {
+   "name": "last_supplied_medication_id",
+   "type": "STRING",
+   "fk": "DP142.medication_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^MED-[0-9]{7}$",
+   "desc": "DP142 key of the product last dispensed or administered in the course, at BRANDED level where the supply recorded one; null while nothing has been supplied or only community eDispensations are known",
+   "bd": "The brand the patient is on now: active courses whose last supply is a REFERENCE_BIOLOGICAL are the patients still to switch to a best-value biosimilar.",
+   "example": "MED-0041877",
+   "syn": "brand supplied; last supplied product"
+  },
+  {
+   "name": "course_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACTIVE",
+    "ON_HOLD",
+    "INTENDED",
+    "NOT_TAKEN",
+    "COMPLETED",
+    "STOPPED",
+    "UNKNOWN",
+    "ENTERED_IN_ERROR"
+   ],
+   "desc": "Status of the course after FHIR R4 MedicationStatement.status (the IPS 2.0.1 base), upper snake, from its latest prescription version, supply or administration",
+   "bd": "ACTIVE and ON_HOLD make the current list; INTENDED: prescribed, not yet started; NOT_TAKEN: due doses refused or not given; COMPLETED, STOPPED: ended; UNKNOWN: unclear; ENTERED_IN_ERROR never counts.",
+   "example": "ACTIVE",
+   "syn": "course status; medication statement status"
+  },
+  {
+   "name": "course_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "LOCAL_PRESCRIPTION",
+    "NATIONAL_EPRESCRIPTION",
+    "CROSS_BORDER_EPRESCRIPTION",
+    "PATIENT_REPORTED"
+   ],
+   "desc": "What the course rests on now: a prescription signed in the health system (DP144), a national or foreign ePrescription dispensed in its pharmacies (DP150 via DP156), or only a reconciled history item (DP151)",
+   "bd": "LOCAL_PRESCRIPTION: own prescriber; NATIONAL_EPRESCRIPTION: another prescriber in the state; CROSS_BORDER_EPRESCRIPTION: another member state; PATIENT_REPORTED: no prescription seen, as for bought medicines.",
+   "example": "LOCAL_PRESCRIPTION",
+   "syn": "course source; information source"
+  },
+  {
+   "name": "prescription_category",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INPATIENT",
+    "OUTPATIENT",
+    "COMMUNITY",
+    "DISCHARGE"
+   ],
+   "desc": "Category of the course's latest local prescription, as DP144 prescription_category holds it; null when the course rests on no local prescription",
+   "bd": "Separates medicines given only on a ward (INPATIENT) from those taken at home (OUTPATIENT, COMMUNITY, DISCHARGE), so summaries list home medicines and discharge checks find the changes.",
+   "example": "COMMUNITY",
+   "syn": "prescription setting; category"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital or primary care centre of the latest local prescription (DP144 prescribing_organisation_id), else of the pharmacy that last dispensed the course",
+   "bd": "The organisation answerable for the course today: reconciliation, shortage and biosimilar reports group by it, and its clinicians are asked about a doubtful entry.",
+   "example": "ORG-000312",
+   "syn": "managing organisation; prescribing organisation"
+  },
+  {
+   "name": "latest_prescription_id",
+   "type": "STRING",
+   "fk": "DP144.prescription_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RX-[0-9]{11}$",
+   "desc": "Prescription Register (DP144) key of the most recently authored local prescription in the course; null when the course rests on no local prescription",
+   "bd": "Where the dose, timing, indication and prescriber of the course are read, so the list shows the current instructions without copying them.",
+   "example": "RX-20261030551",
+   "syn": "latest prescription; current order"
+  },
+  {
+   "name": "course_start_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the course began: the earliest authored prescription, supply, administration or reported start date in it (FHIR MedicationStatement.effective start); the partition key",
+   "bd": "Dates exposure for adverse reaction time to onset, new starts per month and medicines started in a stay; a start reported by the patient may be approximate.",
+   "example": "2026-03-12",
+   "syn": "start date; therapy start; first use"
+  },
+  {
+   "name": "course_end_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the course ended: the recorded stop or completion, the date of death, or for SUPPLY_LAPSED the last covered-until date; null unless course_status is COMPLETED or STOPPED",
+   "bd": "Closes the line on the medication list and the exposure window that adverse reaction review, drug eras for research and medicines stopped in a stay are read from.",
+   "example": "2026-10-28",
+   "syn": "end date; stop date"
+  },
+  {
+   "name": "course_end_reason",
+   "type": "STRING",
+   "dim": true,
+   "sens": "phi",
+   "enum": [
+    "COMPLETED",
+    "ADVERSE_EFFECT",
+    "NOT_EFFECTIVE",
+    "PRODUCT_CHANGED",
+    "SUPPLY_UNAVAILABLE",
+    "PATIENT_DECISION",
+    "OTHER_STOP",
+    "SUPPLY_LAPSED",
+    "PATIENT_DIED"
+   ],
+   "desc": "Why the course ended: the latest prescription's DP144 stop_reason, a completed prescription, DP010 deceased_date or the lapse rule; null while the course is open",
+   "bd": "COMPLETED: planned end; ADVERSE_EFFECT, NOT_EFFECTIVE, PATIENT_DECISION, OTHER_STOP: recorded stops; PRODUCT_CHANGED: new strength or form; SUPPLY_UNAVAILABLE: shortage; SUPPLY_LAPSED: inferred; PATIENT_DIED.",
+   "example": "ADVERSE_EFFECT",
+   "syn": "stop reason; discontinuation reason"
+  },
+  {
+   "name": "last_supply_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date of the latest dispense, community eDispensation or recorded administration in the course (DP150, DP156, DP149); null when nothing has been supplied",
+   "bd": "When the patient last received the medicine; for a long-term medicine a stale date beside an ACTIVE status is the first question at reconciliation.",
+   "example": "2026-11-02",
+   "syn": "last dispensed; last supply"
+  },
+  {
+   "name": "last_reconciled_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Local calendar day of the latest medication reconciliation (DP151 reconciled_date at an admission, transfer or discharge) that confirmed, changed, held or stopped the course; null when never reconciled",
+   "bd": "Active courses never or long ago reconciled are the risk the pharmacist worklist ranks first and the gap the reconciliation programme measures at each transition.",
+   "example": "2026-10-30",
+   "syn": "last reconciled; reconciliation date"
+  },
+  {
+   "name": "supply_covered_until_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Last day the supplies cover at the prescribed dose: last supply date plus the quantity supplied (or, for a community eDispensation, the quantity to supply) over the daily dose; null for inpatient-only courses or without a structured dose",
+   "bd": "Finds patients whose supply runs out before a shortage ends, and drives the lapse rule: no new supply within the persistence gap after it ends the course as SUPPLY_LAPSED.",
+   "example": "2026-12-01",
+   "syn": "supply cover; covered until"
+  },
+  {
+   "name": "last_activity_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) of the latest source record that changed the course: a prescription version, dispense, eDispensation or administration",
+   "bd": "Tells the hourly summary and discharge builds which lists changed, and marks ACTIVE courses untouched for months as stale entries to review.",
+   "example": "2026-11-02T10:41:17Z",
+   "syn": "last changed; last activity"
+  }
+ ],
+ "measures": [
+  {
+   "name": "course_count",
+   "agg": "count_distinct",
+   "expr": "medication_course_id",
+   "desc": "Count of distinct therapy courses; filter course_status for the courses that count, never ENTERED_IN_ERROR."
+  },
+  {
+   "name": "course_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct patients with at least one course in the selection; never add it across medicines or organisations."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "active_course_count",
+   "type": "simple",
+   "measure": "course_count",
+   "filter": "course_status = 'ACTIVE'",
+   "desc": "Medicines patients are taking now, each counted once however many prescriptions and supplies sit beneath it; by medication_id it is the patients-on-therapy base of shortage impact."
+  },
+  {
+   "name": "patients_on_active_therapy",
+   "type": "simple",
+   "measure": "course_patient_count",
+   "filter": "course_status = 'ACTIVE'",
+   "desc": "Patients with at least one active course; the denominator of the medicines-per-patient measure and of reconciliation coverage."
+  },
+  {
+   "name": "active_courses_per_patient",
+   "type": "ratio",
+   "numerator": "active_course_count",
+   "denominator": "patients_on_active_therapy",
+   "desc": "Mean number of active medicines per patient on therapy, by organisation or prescription category; the polypharmacy signal that medication review prioritisation reads."
+  },
+  {
+   "name": "adverse_effect_stop_count",
+   "type": "simple",
+   "measure": "course_count",
+   "filter": "course_end_reason = 'ADVERSE_EFFECT'",
+   "desc": "Courses stopped for a suspected adverse effect, by end month; compared with adverse drug reaction reports it shows reactions that never reached pharmacovigilance."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "medication_therapy_courses_end_consistent",
+   "type": "accuracy",
+   "selector": "course_status,course_end_date,course_end_reason,course_start_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "course_end_date and course_end_reason are set exactly when course_status is COMPLETED or STOPPED, COMPLETED status pairs with the COMPLETED reason, and no course ends before course_start_date."
+  },
+  {
+   "id": "medication_therapy_courses_one_open_course_per_concept",
+   "type": "accuracy",
+   "selector": "patient_id,medication_id,course_status",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "No two ACTIVE, ON_HOLD or INTENDED courses share patient_id and medication_id; a duplicate means the merge failed and summaries, discharge checks and shortage impact list the medicine twice."
+  }
+ ],
+ "ai_instructions": "One row per course, updated in place. The current list is ACTIVE and ON_HOLD; never count ENTERED_IN_ERROR. Count courses and patients with count distinct; never add patient counts across medicines or organisations. Patient, medicines and end reasons are health data: answer with counts by status, source, category, organisation and date. Readers withhold DP022 segments; never infer a restriction.",
+ "ai_questions": "How many therapy courses are active today at each organisation, by prescription category? | How many active courses have not been confirmed at a medication reconciliation in the last 12 months, by organisation and course source? | How many active courses have had no supply for more than 90 days, by organisation?",
+ "ai_synonyms": "Medication List; Current Medications; Medicines Courses; Medication Statements; Drug Exposure Courses"
+}

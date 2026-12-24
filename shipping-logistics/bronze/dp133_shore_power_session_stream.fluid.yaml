@@ -1,0 +1,835 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP133 | Ports and Terminals
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.shore-power.session.v1 -> Databricks Unity Catalog sl_bronze.ports_terminals.shore_power_session_stream (Delta)
+# Lineage   : Shore power management system and port confirmations -> DP133 -> DP149, DP387, DP389, DP397 and the shore-power, ferry turnaround and terminal emissions use cases
+# Grain     : One row per shore power connection session of one ship at one berth or third-party port, for one port call
+# Standards : Regulation (EU) 2023/1805 (FuelEU Maritime) Art. 6; Regulation (EU) 2023/1804 (AFIR) Art. 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_ports_terminals.shore_power_session_stream_v1
+name: Shore Power Session Stream
+description: 'Each shore power connection a ship makes to the grid: session start, end and connected hours, energy
+  delivered and its meter, supply source, the berth''s capacity, voltage and frequency, and the reason a session
+  did not connect. The group''s terminals meter the session; at third-party ports the port confirms the use and
+  the ship reports it, so the evidence source sits on every row. It is the evidence behind the at-berth duty in
+  FuelEU Maritime Article 6 and the port duty in AFIR Article 9.'
+domain: Ports and Terminals
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- ports-terminals
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp133
+  taxonomy-domain: ports_terminals
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-ports
+  business-value: Without per-session metering, the group cannot show how many at-berth hours its ships ran without
+    shore power, so at-berth penalty exposure is estimated rather than evidenced, and terminal emissions claims
+    cannot be checked against meter readings.
+  grain: One row per shore power connection session of one ship at one berth or third-party port, for one port call
+  consumers: emissions-compliance-officers, port-operations-managers, terminal-planners, vessel-operators
+  generated-by: industry-models
+  standards: Regulation (EU) 2023/1805 (FuelEU Maritime) Art. 6; Regulation (EU) 2023/1804 (AFIR) Art. 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-ports
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-ports'
+    oncall: sl-ports-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Ports and Terminals
+    subdomain: Terminals and Berths
+    businessCapability: metered shore power sessions per berth and per call, for at-berth compliance
+    valueStream: Operations
+exposes:
+- exposeId: shore_power_session_stream
+  title: Shore Power Session Stream
+  description: 'Without per-session metering, the group cannot show how many at-berth hours its ships ran without
+    shore power, so at-berth penalty exposure is estimated rather than evidenced, and terminal emissions claims
+    cannot be checked against meter readings. Grain: One row per shore power connection session of one ship at one
+    berth or third-party port, for one port call'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - ports-terminals
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: ports_terminals
+      table: shore_power_session_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - connect_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: shore_power_session_id
+      type: STRING
+      required: true
+      description: Group surrogate for one shore power connection session, minted when the session opens at a berth
+        or when the port confirms it
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shore Power Session ID
+      businessDefinition: The key each metered connection is counted under once; it joins the session to its call
+        and its energy reading, so a resent session is not double counted.
+      validationRules:
+      - type: regex
+        constraint: ^SPS-[0-9]{4}-[0-9]{8}$
+        message: Value must match pattern ^SPS-[0-9]{4}-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: SPS-2026-00412771
+        synonyms: session key; OPS session id; connection id
+    - name: port_call_id
+      type: STRING
+      required: true
+      description: Port Call Register (DP126) key of the call the connection serves; every session belongs to one
+        call of one ship
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Port Call ID
+      businessDefinition: Puts the connection inside the call's berth time, so at-berth hours with and without shore
+        power are measured per call, the unit the at-berth duty is tested on.
+      tags:
+      - foreign-key
+      labels:
+        example: PC-2026-0004127
+        synonyms: call key; port call
+        references: bronze.sl_ports_terminals.port_call_register_v1.port_call_id
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Vessel Register (DP001) key of the ship connected, resolved at landing from the call or from
+        the IMO number the port or ship reports; the connection is attributed to the ship
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: The duty under FuelEU Maritime Article 6 falls on the ship, so the session is tied to
+        the ship that must use the supply and to its own power demand.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: ship; vessel key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: berth_id
+      type: STRING
+      required: false
+      description: Berth and Quay Register (DP128) key of the berth the ship connected at; null at a third-party
+        port where the group holds no berth record
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Berth ID
+      businessDefinition: Places the connection on a group berth, so the berth's connection capacity, voltage and
+        frequency can be set against what the ship needed.
+      tags:
+      - foreign-key
+      labels:
+        example: BRT-001204
+        synonyms: berth; quay berth
+        references: bronze.sl_ports_terminals.berth_and_quay_register_v1.berth_id
+    - name: connect_at
+      type: TIMESTAMP
+      required: true
+      description: UTC time the connection session opened, as the shore power system or the port's confirmation
+        records it
+      sensitivity: none
+      businessName: Connect At
+      businessDefinition: 'Starts the clock on at-berth electricity: connected hours and the call''s hours without
+        shore power both run from this time.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30T06:40:00Z'
+        synonyms: connection start; session start; connected at
+    - name: disconnect_at
+      type: TIMESTAMP
+      required: false
+      description: UTC time the connection session closed; null while it is open or where the port did not record
+        an end
+      sensitivity: none
+      businessName: Disconnect At
+      businessDefinition: Ends the connected period; with connect_at it gives the hours the ship drew shore power,
+        the figure the at-berth duty is tested against.
+      labels:
+        example: '2026-11-30T14:55:00Z'
+        synonyms: connection end; session end; disconnected at
+    - name: connected_hours
+      type: DECIMAL(10,2)
+      required: false
+      description: Hours from connect_at to disconnect_at, computed at landing; null while the session is open,
+        where no end was recorded and for NOT_CONNECTED sessions
+      sensitivity: internal
+      businessName: Connected Hours
+      businessDefinition: 'The at-berth hours the ship drew the supply: set against the call''s berth hours they
+        give the hours without shore power, on which a FuelEU Art. 6 penalty is counted from 2030.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Connected hours cannot be negative
+      labels:
+        example: '8.25'
+        synonyms: connected hours; shore power hours; OPS hours
+    - name: energy_kwh
+      type: DECIMAL(12,3)
+      required: false
+      description: Electricity delivered to the ship in the session, in kilowatt-hours, read from the meter at the
+        connection or as the port confirms it
+      sensitivity: internal
+      businessName: Energy kWh
+      businessDefinition: The energy the at-berth duty and the terminal's avoided emissions are counted on; a session
+        with no reading cannot prove that the ship used shore power.
+      labels:
+        example: '1840.500'
+        synonyms: energy; kWh supplied; shore power energy
+    - name: meter_id
+      type: STRING
+      required: false
+      description: Identifier of the meter that recorded energy_kwh, as the terminal's metering system names it;
+        null where the port confirms use without a meter
+      sensitivity: internal
+      businessName: Meter ID
+      businessDefinition: Lets an auditor trace each kilowatt-hour to a meter reading and the calibration record
+        behind a reported emissions figure.
+      labels:
+        example: MTR-NLRTM-0412
+        synonyms: meter; metering point
+    - name: supply_source_code
+      type: STRING
+      required: true
+      description: 'Source of the electricity supplied: the shore grid, the ship''s own battery or another zero-emission
+        supply, as the connection records it'
+      sensitivity: internal
+      businessName: Supply Source Code
+      businessDefinition: ONSHORE_GRID is the at-berth supply the duty counts; ONBOARD_BATTERY and OTHER_ZERO_EMISSION
+        show the ship met its energy another way and need their own check before they count.
+      validationRules:
+      - type: enum
+        constraint: ONSHORE_GRID,ONBOARD_BATTERY,OTHER_ZERO_EMISSION
+        message: 'Value must be one of: ONSHORE_GRID, ONBOARD_BATTERY, OTHER_ZERO_EMISSION'
+      tags:
+      - dimension
+      labels:
+        example: ONSHORE_GRID
+        synonyms: power source; supply type
+    - name: reporting_source_code
+      type: STRING
+      required: true
+      description: 'Where the session''s facts come from: the group terminal''s own meter, the third-party port''s
+        confirmation of shore power use, or the ship''s report'
+      sensitivity: internal
+      businessName: Reporting Source Code
+      businessDefinition: Shows how each session is evidenced; port confirmations and ship reports carry no meter
+        reading, so auditors weigh them apart from metered energy.
+      validationRules:
+      - type: enum
+        constraint: TERMINAL_METER,PORT_CONFIRMATION,SHIP_REPORT
+        message: 'Value must be one of: TERMINAL_METER, PORT_CONFIRMATION, SHIP_REPORT'
+      tags:
+      - dimension
+      labels:
+        example: TERMINAL_METER
+        synonyms: data source; evidence source
+    - name: connection_capacity_kva
+      type: DECIMAL(9,2)
+      required: false
+      description: Apparent power rating of the connection at the berth, in kilovolt-amperes, as the shore power
+        system records it
+      sensitivity: internal
+      businessName: Connection Capacity Kva
+      businessDefinition: Shows whether the berth could supply the ship's demand; a ship needing more than the berth
+        offers cannot connect, and the reason code records it.
+      labels:
+        example: '7500.00'
+        synonyms: connection kVA; berth capacity
+    - name: connection_voltage_kv
+      type: DECIMAL(5,2)
+      required: false
+      description: Nominal voltage of the connection in kilovolts, as set on the shore power system for the session
+      sensitivity: internal
+      businessName: Connection Voltage Kv
+      businessDefinition: A voltage the ship's system does not accept stops the connection, so comparing it with
+        the ship's requirement explains failed sessions.
+      labels:
+        example: '6.60'
+        synonyms: voltage; kV
+    - name: connection_frequency_code
+      type: STRING
+      required: false
+      description: 'Supply frequency of the session in hertz, as the shore power system sets it: 50 or 60'
+      sensitivity: internal
+      businessName: Connection Frequency Code
+      businessDefinition: A ship cannot run on the other frequency, so a mismatch with the berth stops the connection
+        even where the capacity is adequate.
+      validationRules:
+      - type: enum
+        constraint: HZ_50,HZ_60
+        message: 'Value must be one of: HZ_50, HZ_60'
+      tags:
+      - dimension
+      labels:
+        example: HZ_50
+        synonyms: frequency; hertz
+    - name: session_status_code
+      type: STRING
+      required: true
+      description: 'Outcome of the session: COMPLETE ran to disconnection, INTERRUPTED stopped before the planned
+        end, FAILED supplied no energy, NOT_CONNECTED never started'
+      sensitivity: internal
+      businessName: Session Status Code
+      businessDefinition: Only COMPLETE and INTERRUPTED sessions drew the supply, INTERRUPTED ones up to disconnect_at;
+        FAILED and NOT_CONNECTED time was at-berth time without it, and its reason is recorded.
+      validationRules:
+      - type: enum
+        constraint: COMPLETE,INTERRUPTED,FAILED,NOT_CONNECTED
+        message: 'Value must be one of: COMPLETE, INTERRUPTED, FAILED, NOT_CONNECTED'
+      tags:
+      - dimension
+      labels:
+        example: COMPLETE
+        synonyms: session outcome; connection status
+    - name: not_connected_reason_code
+      type: STRING
+      required: false
+      description: Why the connection was not made or failed, as the port or the ship records it; set only when
+        session_status_code is FAILED or NOT_CONNECTED
+      sensitivity: internal
+      businessName: Not Connected Reason Code
+      businessDefinition: Separates a ship or berth that is not equipped from a capacity, frequency or fault problem,
+        so the group knows whether the gap is its own to fix or the ship's or the port's.
+      validationRules:
+      - type: enum
+        constraint: SHIP_NOT_EQUIPPED,BERTH_NOT_EQUIPPED,CAPACITY_MISMATCH,FREQUENCY_MISMATCH,CONNECTION_FAULT,OTHER
+        message: 'Value must be one of: SHIP_NOT_EQUIPPED, BERTH_NOT_EQUIPPED, CAPACITY_MISMATCH, FREQUENCY_MISMATCH,
+          CONNECTION_FAULT, OTHER'
+      tags:
+      - dimension
+      labels:
+        example: BERTH_NOT_EQUIPPED
+        synonyms: failure reason; no-connection reason
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: shore_power_session_stream_key_unique
+        type: uniqueness
+        selector: shore_power_session_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (shore_power_session_id) must be unique per record.
+      - id: shore_power_session_stream_required_complete
+        type: completeness
+        selector: port_call_id,vessel_id,connect_at,supply_source_code,reporting_source_code,session_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: shore_power_session_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: shore_power_session_stream_shore_power_session_id_valid
+        type: valid_values
+        selector: shore_power_session_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPS-[0-9]{4}-[0-9]{8}$.
+      - id: shore_power_session_stream_supply_source_code_valid
+        type: valid_values
+        selector: supply_source_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ONSHORE_GRID, ONBOARD_BATTERY, OTHER_ZERO_EMISSION.'
+      - id: shore_power_session_stream_reporting_source_code_valid
+        type: valid_values
+        selector: reporting_source_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: TERMINAL_METER, PORT_CONFIRMATION, SHIP_REPORT.'
+      - id: shore_power_session_stream_connection_frequency_code_valid
+        type: valid_values
+        selector: connection_frequency_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: HZ_50, HZ_60.'
+      - id: shore_power_session_stream_session_status_code_valid
+        type: valid_values
+        selector: session_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: COMPLETE, INTERRUPTED, FAILED, NOT_CONNECTED.'
+      - id: shore_power_session_stream_not_connected_reason_code_valid
+        type: valid_values
+        selector: not_connected_reason_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SHIP_NOT_EQUIPPED, BERTH_NOT_EQUIPPED, CAPACITY_MISMATCH, FREQUENCY_MISMATCH,
+          CONNECTION_FAULT, OTHER.'
+      - id: shore_power_session_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: shore_power_session_stream_port_call_id_ref
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null port_call_id must exist in Port Call Register (DP126).
+      - id: shore_power_session_stream_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      - id: shore_power_session_stream_berth_id_ref
+        type: valid_values
+        selector: berth_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null berth_id must exist in Berth and Quay Register (DP128).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-ports
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-emissions-compliance-officers
+      - group:sl-port-operations-managers
+      - group:sl-terminal-planners
+      - group:sl-vessel-operators
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-ports_terminals-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Metered shore power sessions per berth and per call, for at-berth compliance within the
+        Ports and Terminals domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: shore_power_session_stream_semantic_model
+    description: 'Business semantics of Shore Power Session Stream (DP133) for analysts, BI tools and AI agents.
+      Grain: One row per shore power connection session of one ship at one berth or third-party port, for one port
+      call Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: connect_at
+    entities:
+    - name: shore_power_session_id
+      type: primary
+      expr: shore_power_session_id
+      description: Primary key. One row per shore power connection session of one ship at one berth or third-party
+        port, for one port call
+    - name: port_call_id
+      type: foreign
+      expr: port_call_id
+      description: References Port Call Register (DP126); joins to its primary entity of the same name. Port Call
+        Register (DP126) key of the call the connection serves; every session belongs to one call of one ship
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Vessel Register
+        (DP001) key of the ship connected, resolved at landing from the call or from the IMO number the port or
+        ship reports; the connection is attributed to the ship
+    - name: berth_id
+      type: foreign
+      expr: berth_id
+      description: References Berth and Quay Register (DP128); joins to its primary entity of the same name. Berth
+        and Quay Register (DP128) key of the berth the ship connected at; null at a third-party port where the group
+        holds no berth record
+    dimensions:
+    - name: connect_at
+      type: time
+      expr: connect_at
+      description: UTC time the connection session opened, as the shore power system or the port's confirmation
+        records it
+      typeParams:
+        timeGranularity: day
+    - name: supply_source_code
+      type: categorical
+      expr: supply_source_code
+      description: 'Source of the electricity supplied: the shore grid, the ship''s own battery or another zero-emission
+        supply, as the connection records it'
+    - name: reporting_source_code
+      type: categorical
+      expr: reporting_source_code
+      description: 'Where the session''s facts come from: the group terminal''s own meter, the third-party port''s
+        confirmation of shore power use, or the ship''s report'
+    - name: connection_frequency_code
+      type: categorical
+      expr: connection_frequency_code
+      description: 'Supply frequency of the session in hertz, as the shore power system sets it: 50 or 60'
+    - name: session_status_code
+      type: categorical
+      expr: session_status_code
+      description: 'Outcome of the session: COMPLETE ran to disconnection, INTERRUPTED stopped before the planned
+        end, FAILED supplied no energy, NOT_CONNECTED never started'
+    - name: not_connected_reason_code
+      type: categorical
+      expr: not_connected_reason_code
+      description: Why the connection was not made or failed, as the port or the ship records it; set only when
+        session_status_code is FAILED or NOT_CONNECTED
+    measures:
+    - name: session_count
+      description: Count of distinct shore power sessions; filter session_status_code for the population wanted.
+      agg: count_distinct
+      expr: shore_power_session_id
+      createMetric: false
+      aggTimeDimension: connect_at
+    - name: shore_power_energy_kwh
+      description: Electricity delivered to ships across the sessions counted, in kilowatt-hours.
+      agg: sum
+      expr: energy_kwh
+      createMetric: false
+      aggTimeDimension: connect_at
+    - name: connected_hours_total
+      description: Hours ships drew shore power across the sessions counted, in hours.
+      agg: sum
+      expr: connected_hours
+      createMetric: false
+      aggTimeDimension: connect_at
+    metrics:
+    - name: connected_session_count
+      description: 'Sessions that ran to disconnection: the sessions whose energy counts as shore power use.'
+      type: simple
+      measure: session_count
+      filter: session_status_code = 'COMPLETE'
+      owner: sl-ports
+    - name: not_connected_session_count
+      description: Sessions that never started at the call, the at-berth time the ship spent without the supply.
+      type: simple
+      measure: session_count
+      filter: session_status_code = 'NOT_CONNECTED'
+      owner: sl-ports
+    - name: not_connected_session_share
+      description: Share of sessions that never started, by terminal and month; a rising share points at equipment
+        or capacity gaps at the berth.
+      type: ratio
+      numerator: not_connected_session_count
+      denominator: session_count
+      owner: sl-ports
+    - name: grid_connected_hours
+      description: Hours ships drew onshore grid power at berth; set against the call's berth hours (DP126) they
+        give the at-berth hours without shore power that FuelEU Art. 6 counts from 2030.
+      type: simple
+      measure: connected_hours_total
+      filter: supply_source_code = 'ONSHORE_GRID' AND session_status_code IN ('COMPLETE', 'INTERRUPTED')
+      owner: sl-ports
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per shore power connection session of one ship at one berth or third-party port, for one port
+        call
+      ai-instructions: 'Event stream: one row per shore power connection session. Count distinct shore_power_session_id,
+        never rows. Sum connected_hours and energy_kwh over COMPLETE and INTERRUPTED sessions; never average per-session
+        values. NOT_CONNECTED sessions carry no energy or hours. A session shows a connection, not compliance: the
+        at-berth duty is judged per ship and per call against its berth hours.'
+      ai-example-questions: How many shore power sessions completed at berth BRT-001204 in November 2026? | How
+        many hours did the group's container ships draw onshore grid power at berth in 2026, by port? | Which calls
+        at group berths had a session that never connected, and what reason was recorded?
+      ai-synonyms: Shore Power Session Record; OPS Session Stream; Cold Ironing Session Log
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp133_shore_power_session_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-shore-power-session-stream
+  description: Continuously lands sl.shore-power.session.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table sl_bronze.ports_terminals.shore_power_session_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - shore_power_session_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.shore-power.session.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/ports_terminals/dlq/shore_power_session_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.shore-power.session.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-shore-power-session-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_ports_terminals.ferry_turnaround_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_emissions.terminal_emissions_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_emissions.imo_dcs_fuel_return_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_emissions.shore_power_compliance_by_call_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Shore power management system at the group's berths (streaming), plus the port's confirmation
+      of shore power use at third-party ports and the ship's own report
+    taxonomy-lineage: Shore power management system and port confirmations -> DP133 -> DP149, DP387, DP389, DP397
+      and the shore-power, ferry turnaround and terminal emissions use cases
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-ports
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp133_shore_power_session_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp133_shore_power_session_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-emissions-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-port-operations-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-terminal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-vessel-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-ports_terminals-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: shore_power_session_stream
+    rules:
+    - id: shore_power_session_end_after_start
+      type: accuracy
+      selector: connect_at,disconnect_at
+      threshold: 0.999
+      operator: '>='
+      severity: warn
+      description: Where disconnect_at is set it is after connect_at; a session that ends before it starts is a
+        clock or mapping fault.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: connect_at (TIMESTAMP), disconnect_at
+        (TIMESTAMP)'

@@ -1,0 +1,292 @@
+{
+ "ref": "DP220",
+ "name": "Order-to-Activate Journey",
+ "layer": "silver",
+ "schema_name": "service",
+ "table": "order_to_activate_journey",
+ "domain": "Service Fulfilment, Inventory and Field Work",
+ "domain_code": "service",
+ "subdomain": "Order Orchestration and Fallout",
+ "capability": "the timing and outcome of each order item from capture to active service",
+ "value_stream": "Service",
+ "owner_team": "tc-service",
+ "grain": "One row per product order item that needs a service delivered, from order capture to active service or cancellation, with its main service order and specification",
+ "description": "Silver journey record for every product order item that needs a service delivered: the capture date, the main service order and specification, the agreed completion date, the activation time and whether service was active on time, the supply time in working days, and the counts of field visits, fallout cases and appointment changes. It is the one place supply time is measured for each sale, built from the order, service order, appointment and field work registers, and it feeds the quality-of-service returns.",
+ "business_value": "Without one journey per item the operator cannot say how long a sale takes from order to working service, where the days are lost, or which late starts owe the customer compensation, so supply-time reports rest on estimates.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P7Y",
+ "refresh": "hourly",
+ "consumers": [
+  "service-operations",
+  "service-delivery-managers",
+  "regulatory-affairs",
+  "customer-operations"
+ ],
+ "standards": [
+  "Directive (EU) 2018/1972 (EECC) Article 104 and Annex X",
+  "TM Forum TMF641 Service Ordering",
+  "TM Forum TMF646 Appointment"
+ ],
+ "derived": true,
+ "build_schedule": "20 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that builds one journey per product order item from its order line and order, the service order and its items, the milestone and jeopardy events, the field appointments and visits and the fallout cases, and closes the journey when service is active or the item is cancelled.",
+ "consumes": [
+  ["DP210", "Service order items give the main service specification and the item's state for each journey."],
+  ["DP211", "Service order milestones and jeopardy events give the activation and jeopardy history of each journey."],
+  ["DP202", "Field appointments give the first promised visit window for each item."],
+  ["DP200", "Appointment change events count the moves and cancellations of each journey's appointments."],
+  ["DP206", "Field visit log counts the truck rolls made for each journey."],
+  ["DP219", "Order fallout cases give the fallout count for each journey."]
+ ],
+ "upstream_systems": "Order management and service orchestration (CDC and events over Redpanda), joined to field work records (derived)",
+ "taxonomy_lineage": "Order management, service orchestration and field work -> DP220 -> DP229, DP481",
+ "partition_by": [
+  "order_captured_date"
+ ],
+ "columns": [
+  {
+   "name": "o2a_journey_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^O2A-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{8}$",
+   "desc": "Journey key minted for each product order item that needs a service delivered: O2A, the capture year and month, and an eight-digit sequence; one journey per item",
+   "bd": "The key the fulfilment desk and supply-time reports quote for one sale's delivery; it stays with the item through a re-plan, so its history reads as one line.",
+   "example": "O2A-2026-11-00412877",
+   "syn": "journey id; o2a id"
+  },
+  {
+   "name": "product_order_item_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP052.product_order_item_id",
+   "regex": "^PORD-[0-9]{8}-[0-9]{7}-[0-9]{2}$",
+   "desc": "Product order line (DP052) whose service delivery the journey tracks, one journey per line that needs a service",
+   "bd": "Ties each delivery to the sale line that paid for it, so a late service is judged against the product that was sold.",
+   "example": "PORD-20261201-0004821-01",
+   "syn": "order line; order item"
+  },
+  {
+   "name": "product_order_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP048.product_order_id",
+   "regex": "^PORD-[0-9]{8}-[0-9]{7}$",
+   "desc": "Product order (DP048) that holds the item, the grouping for order-level supply-time reporting",
+   "bd": "Lets the desk count journeys per order and find an order whose items finish on different days.",
+   "example": "PORD-20261201-0004821",
+   "syn": "order number; sale id"
+  },
+  {
+   "name": "primary_service_order_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP212.service_order_id",
+   "regex": "^SORD-[0-9]{8}-[0-9]{7}$",
+   "desc": "Main service order (DP212) raised for the item's service; null while none has been raised or the item was cancelled before ordering",
+   "bd": "Links the journey to the network work that delivers it, so a slow journey is traced to its service order and the team holding it.",
+   "example": "SORD-20261201-0004412",
+   "syn": "main service order; service order"
+  },
+  {
+   "name": "service_spec_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP214.service_spec_id",
+   "regex": "^SSP-(CFS|RFS)-[0-9]{5}$",
+   "desc": "Main customer-facing service specification (DP214) the journey delivers; null where the item has no service to deliver",
+   "bd": "Lets supply-time and activation reports be cut by service type, such as fibre broadband or a business circuit, without reading the order.",
+   "example": "SSP-CFS-00031",
+   "syn": "service spec; service type"
+  },
+  {
+   "name": "order_captured_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date (UTC) the valid order for the item was captured; the as-of date and the partition key of the journey table",
+   "bd": "Groups journeys by the day the sale was made, so monthly delivery reports count each sale in the month it was taken.",
+   "example": "2026-11-18",
+   "syn": "order date; capture date"
+  },
+  {
+   "name": "order_captured_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the valid order for the item was received, the start of the supply-time clock",
+   "bd": "Starts the working-day count for supply time; it is the moment from which the operator's delivery promise is judged.",
+   "example": "2026-11-18T09:12:44Z",
+   "syn": "order time; supply clock start"
+  },
+  {
+   "name": "agreed_completion_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Completion date agreed with the customer at order capture or when an appointment was booked; null for instant activations",
+   "bd": "The promise each journey is judged against: a service active after this date is late and may carry compensation.",
+   "example": "2026-11-27",
+   "syn": "promised date; committed date"
+  },
+  {
+   "name": "first_appointment_window_start_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) of the start of the first promised visit window for the item; null when the journey needs no visit",
+   "bd": "Shows when the customer was first promised a visit, the reference point for missed-appointment and appointment-change analysis.",
+   "example": "2026-11-24T08:00:00Z",
+   "syn": "first visit window; first appointment"
+  },
+  {
+   "name": "service_active_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the working service first became available for the item; null until the journey activates",
+   "bd": "Ends the supply-time clock: the moment the customer has a working service, from which billing start and on-time status follow.",
+   "example": "2026-11-25T17:30:00Z",
+   "syn": "activation time; service active time"
+  },
+  {
+   "name": "journey_outcome_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACTIVATED",
+    "CANCELLED_BY_CUSTOMER",
+    "CANCELLED_UNDELIVERABLE",
+    "OPEN"
+   ],
+   "desc": "Outcome of the journey: ACTIVATED when service is active, CANCELLED_BY_CUSTOMER or CANCELLED_UNDELIVERABLE when the item ends without service, OPEN while in flight",
+   "bd": "Separates delivered sales from cancelled and still-open ones; supply time counts only ACTIVATED journeys, so cancellations do not flatter delivery times.",
+   "example": "ACTIVATED",
+   "syn": "journey status; outcome"
+  },
+  {
+   "name": "supply_working_days",
+   "type": "DECIMAL(6,1)",
+   "sens": "internal",
+   "desc": "Working days from the valid order to working service on the member state's quality-of-service day rule; null for cancelled and open journeys",
+   "bd": "The supply time the regulator and the customer both see: how fast the operator delivered one sale, read as a mean or a percentile per service line.",
+   "example": "9.0",
+   "syn": "supply time; supply days"
+  },
+  {
+   "name": "completed_by_agreed_date_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when service became active on or before the agreed completion date; null while the journey is open or cancelled",
+   "bd": "Drives the on-time share: a delivery that meets the date keeps the promise, while a miss is a compensation and complaint risk.",
+   "example": "true",
+   "syn": "on time flag; met promise flag"
+  },
+  {
+   "name": "field_visit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Number of technician visits made for the journey, counted from the field visit log; zero for journeys with no visit",
+   "bd": "Counts the truck rolls each sale costs, the input to first-time-fix and dispatch-avoidance work.",
+   "example": "1",
+   "syn": "truck rolls; visits"
+  },
+  {
+   "name": "fallout_case_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Number of order fallout cases raised on the journey (DP219); zero when the item was never held for manual handling",
+   "bd": "Shows how often a sale needed a person to move it on, which is the cost of fallout for each delivered line.",
+   "example": "0",
+   "syn": "fallout count; exception count"
+  },
+  {
+   "name": "appointment_change_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Number of moves and cancellations of the journey's field appointments, from the appointment change events; zero when there were none",
+   "bd": "Shows how often the appointment plan moved, which drives repeat visits and the customer's waiting time.",
+   "example": "0",
+   "syn": "appointment changes; reschedules"
+  }
+ ],
+ "measures": [
+  {
+   "name": "journey_count",
+   "agg": "count_distinct",
+   "expr": "o2a_journey_id",
+   "desc": "Count of distinct order-to-activate journeys; each order item is counted once."
+  },
+  {
+   "name": "supply_working_days_avg",
+   "agg": "avg",
+   "expr": "supply_working_days",
+   "desc": "Mean supply time in working days across journeys with a value; a mean, so read it beside the on-time share and never add it across periods."
+  },
+  {
+   "name": "field_visit_total",
+   "agg": "sum",
+   "expr": "field_visit_count",
+   "desc": "Total technician visits across the journeys in the period; a count, so it may be summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "activated_journey_count",
+   "type": "simple",
+   "measure": "journey_count",
+   "filter": "journey_outcome_code = 'ACTIVATED'",
+   "desc": "Order items that reached working service, by service line and capture month: the number of sales delivered."
+  },
+  {
+   "name": "on_time_activated_count",
+   "type": "simple",
+   "measure": "journey_count",
+   "filter": "journey_outcome_code = 'ACTIVATED' AND completed_by_agreed_date_flag = true",
+   "desc": "Delivered order items that met the agreed completion date."
+  },
+  {
+   "name": "on_time_activation_share",
+   "type": "ratio",
+   "numerator": "on_time_activated_count",
+   "denominator": "activated_journey_count",
+   "desc": "Share of delivered order items that met the agreed date, by service line and month: the delivery promise rate."
+  },
+  {
+   "name": "mean_supply_working_days",
+   "type": "simple",
+   "measure": "supply_working_days_avg",
+   "filter": "journey_outcome_code = 'ACTIVATED'",
+   "desc": "Mean supply time in working days for delivered order items: the speed of the whole order-to-activate path."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "order_to_activate_journey_outcome_consistent",
+   "type": "accuracy",
+   "selector": "journey_outcome_code,service_active_at,supply_working_days,completed_by_agreed_date_flag",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "ACTIVATED journeys carry service_active_at, supply_working_days and completed_by_agreed_date_flag; cancelled and open journeys carry none of them, so supply time is never counted for an item that did not activate."
+  }
+ ],
+ "ai_instructions": "One row per product order item. Count journeys with count distinct o2a_journey_id, never rows. Judge delivery on ACTIVATED journeys only, since supply time and on-time flags are null otherwise. Supply time means are not additive: take on_time_activation_share or a percentile for a period. Holds no customer identifiers; join to DP048 only for counts.",
+ "ai_questions": "Which service specifications have the longest mean supply time in working days for delivered items? | What share of delivered order items met the agreed completion date in November 2026? | How many truck rolls did delivered items need last quarter, by service specification?",
+ "ai_synonyms": "Order-to-Activate Register; O2A Journey; Supply Time Journey; Order to Service Journey"
+}

@@ -1,0 +1,322 @@
+{
+ "ref": "DP092",
+ "name": "Emergency and Ambulance Demand Forecasts",
+ "layer": "gold",
+ "schema_name": "emergency",
+ "table": "emergency_and_ambulance_demand_forecasts",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Preparedness, Escalation and Demand",
+ "capability": "hourly forecasts of emergency and ambulance demand with intervals, kept per issue and checked against actuals",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per forecast issue per service point (ED, urgent treatment centre or dispatch area) per target hour, with its lead time; every issue is kept",
+ "description": "Hourly forecasts of arrivals at each emergency department and urgent treatment centre, and of incidents in each ambulance dispatch area, for each target hour ahead: the expected arrivals with a 10th and 90th percentile interval, the expected admissions from the emergency department, and the arrivals later observed for accuracy tracking. Every issue is kept with its run time and model version, so a forecast is checked against what was known then.",
+ "business_value": "Rosters, surge beds and ambulance cover are set days ahead; without issued, interval-bearing forecasts that are checked against actuals, planners either staff for yesterday's demand or cannot tell whether the model is still right.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "emergency-planners",
+  "bed-managers",
+  "ambulance-control",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EU) 2024/1689 (AI Act)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived), with the forecasting service's model output and its registered AI system",
+ "taxonomy_lineage": "DP068, DP085, DP004, DP257, DP383 -> DP092 -> emergency rostering, surge planning and the ambulance cover dashboard; also read by DP060, DP401",
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that writes one row per issue, service point and target hour for the next 48 hours, using only features known at issued_at (calendar, weather from DP004, surveillance signals from DP257, and recent arrivals and incidents from DP085 and DP068); it then back-fills actual_arrivals for target hours that have closed, and never rewrites a past issue.",
+ "consumes": [
+  [
+   "DP085",
+   "Emergency department attendances and admissions, for the ED arrival and admission features and the back-filled actual arrivals."
+  ],
+  [
+   "DP068",
+   "Current EMERGENCY incidents by dispatch area, for the ambulance demand features and the back-filled actual incidents."
+  ],
+  [
+   "DP004",
+   "Calendar and weather demand drivers known at issue time, as features."
+  ],
+  [
+   "DP257",
+   "Integrated surveillance signal known at issue time, as a feature."
+  ]
+ ],
+ "unique": [
+  "demand_forecast_id",
+  "issued_at"
+ ],
+ "sectors": [
+  "emergency",
+  "hospitals"
+ ],
+ "partition_by": [
+  "target_date"
+ ],
+ "columns": [
+  {
+   "name": "demand_forecast_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^DF-[0-9]{14}$",
+   "desc": "Forecast row key the build mints from the target hour and the service point: DF-, a yyyymmddhh stamp of the target hour (UTC) and a four-digit service point number; repeats across issues, so issued_at completes the key",
+   "bd": "Lets an hourly re-run replace its own issue rather than add a second forecast for the same hour, so a planner never sees the same demand twice.",
+   "example": "DF-20261119080017",
+   "syn": "forecast id; demand forecast key; forecast row id"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP383.ai_system_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AI-[0-9]{4}$",
+   "desc": "AI System Inventory (DP383) key of the forecasting system that produced the row",
+   "bd": "Names the registered system that made the forecast, so the AI governance team can trace each figure to its approved system.",
+   "example": "AI-0042",
+   "syn": "AI system; forecasting system"
+  },
+  {
+   "name": "ai_model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Version of the model that produced the forecast row, as registered for ai_system_id",
+   "bd": "Lets a forecast be traced to the exact model version in use when it was issued, which an accuracy review or a change of model needs.",
+   "example": "2.4.0",
+   "syn": "model version; forecasting model version"
+  },
+  {
+   "name": "issued_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the forecast run was issued; features are built as at this time, with no later data",
+   "bd": "Fixes what the planner knew when the forecast was made, so a forecast is judged on the information it had and not on later actuals.",
+   "example": "2026-11-18T14:00:00Z",
+   "syn": "issue time; forecast run time"
+  },
+  {
+   "name": "target_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Health system's local calendar day of target_hour_ts, the partition key and business date of the forecast",
+   "bd": "The day a roster or bed plan is set for; forecasts are read by the local day the shift falls on.",
+   "example": "2026-11-19",
+   "syn": "target day; forecast date"
+  },
+  {
+   "name": "target_hour_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC start of the hour being forecast",
+   "bd": "The hour the demand is expected to land, so staffing can be set for the hours of peak arrival.",
+   "example": "2026-11-19T08:00:00Z",
+   "syn": "target hour; forecast hour"
+  },
+  {
+   "name": "lead_time_hours",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Lead time cannot be negative",
+   "desc": "Whole hours from issued_at to target_hour_ts; the forecast horizon of the row",
+   "bd": "Accuracy falls as the horizon lengthens, so a day-ahead roster is judged only against the day-ahead forecast.",
+   "example": "18",
+   "syn": "horizon; lead time; hours ahead"
+  },
+  {
+   "name": "service_point_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "ED",
+    "URGENT_TREATMENT_CENTRE",
+    "DISPATCH_AREA"
+   ],
+   "sens": "internal",
+   "desc": "Kind of service point forecast: ED for an emergency department, URGENT_TREATMENT_CENTRE for an urgent treatment centre, DISPATCH_AREA for an ambulance dispatch area",
+   "bd": "Emergency arrivals and ambulance incidents are different demand and are staffed by different teams, so they are never added together.",
+   "example": "ED",
+   "syn": "service point; demand type"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the department forecast, for an ED or urgent treatment centre; null for a dispatch area",
+   "bd": "Places the forecast in the department whose beds and staff it sets, so a surge is assigned to the right unit.",
+   "example": "LOC-0021450",
+   "syn": "department; treatment unit"
+  },
+  {
+   "name": "dispatch_area_geo_area_id",
+   "type": "STRING",
+   "fk": "DP007.geo_area_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GEO-[0-9]{6}$",
+   "desc": "Public Health Geography (DP007) key of the ambulance dispatch area forecast, for a DISPATCH_AREA row; null for an ED or urgent treatment centre. Actual incidents are mapped to it from DP068 dispatch_area_code through the dispatch area's DP007 row",
+   "bd": "Names the area whose cover is planned, so standby points can be moved to the area forecast to run short.",
+   "example": "GEO-104233",
+   "syn": "dispatch area; response area; ambulance area"
+  },
+  {
+   "name": "predicted_arrivals",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Expected arrivals at an ED or urgent treatment centre, or expected incidents in a dispatch area, in the target hour: the central forecast",
+   "bd": "The central demand a roster or cover plan is set against for the hour; summed across hours and service points of one issue, never across issues.",
+   "example": "11.40",
+   "syn": "expected arrivals; forecast demand; predicted incidents"
+  },
+  {
+   "name": "predicted_arrivals_p10",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Lower 10th percentile of the forecast for the same row, the demand the model expects to be exceeded nine times in ten",
+   "bd": "The quiet-case demand: planners ask what the minimum staffing that holds this hour would be.",
+   "example": "7.10",
+   "syn": "low case; lower interval"
+  },
+  {
+   "name": "predicted_arrivals_p90",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Upper 90th percentile of the forecast for the same row, the demand the model expects to be exceeded one time in ten",
+   "bd": "The surge case: the level at which surge beds and extra ambulance cover should be ready, so a peak is not met unplanned.",
+   "example": "16.80",
+   "syn": "high case; upper interval; surge case"
+  },
+  {
+   "name": "predicted_admissions",
+   "type": "DECIMAL(8,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Expected admissions from the emergency department in the target hour; null for dispatch areas and urgent treatment centres",
+   "bd": "Admissions drive the inpatient beds that must be freed, so a rise in this figure is the early warning for bed pressure.",
+   "example": "3.20",
+   "syn": "expected admissions; forecast admissions"
+  },
+  {
+   "name": "actual_arrivals",
+   "type": "DECIMAL(8,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Observed arrivals or incidents for the same row, back-filled from DP085 and DP068 once the target hour has closed; null until then",
+   "bd": "The outcome the forecast is judged against, so the model's accuracy is shown in the open and a drift is seen before a roster relies on it.",
+   "example": "10.00",
+   "syn": "observed arrivals; actual demand; outturn"
+  }
+ ],
+ "measures": [
+  {
+   "name": "predicted_arrivals_total",
+   "agg": "sum",
+   "expr": "predicted_arrivals",
+   "desc": "Expected arrivals or incidents summed over the rows selected; sum within one issue only."
+  },
+  {
+   "name": "predicted_admissions_total",
+   "agg": "sum",
+   "expr": "predicted_admissions",
+   "desc": "Expected emergency department admissions summed over the rows selected; sum within one issue only."
+  },
+  {
+   "name": "actual_arrivals_total",
+   "agg": "sum",
+   "expr": "actual_arrivals",
+   "desc": "Observed arrivals or incidents summed over the closed rows selected, to compare with the forecast for the same issue."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "day_ahead_predicted_arrivals",
+   "type": "simple",
+   "measure": "predicted_arrivals_total",
+   "filter": "lead_time_hours = 24",
+   "desc": "Expected ED and urgent treatment centre arrivals, or dispatch area incidents, forecast 24 hours ahead; filter service_point_type, since arrivals and incidents are never added together."
+  },
+  {
+   "name": "day_ahead_predicted_admissions",
+   "type": "simple",
+   "measure": "predicted_admissions_total",
+   "filter": "lead_time_hours = 24",
+   "desc": "Expected emergency department admissions forecast 24 hours ahead, the figure bed planning is set against."
+  },
+  {
+   "name": "day_ahead_actual_arrivals",
+   "type": "simple",
+   "measure": "actual_arrivals_total",
+   "filter": "lead_time_hours = 24 AND actual_arrivals IS NOT NULL",
+   "desc": "Observed arrivals or incidents for the hours whose 24-hour-ahead forecast has closed; compare with day_ahead_closed_predicted_arrivals for the same rows."
+  },
+  {
+   "name": "day_ahead_predicted_ambulance_incidents",
+   "type": "simple",
+   "measure": "predicted_arrivals_total",
+   "filter": "lead_time_hours = 24 AND service_point_type = 'DISPATCH_AREA'",
+   "desc": "Expected ambulance incidents forecast 24 hours ahead by dispatch area, the figure ambulance cover and standby points are set against."
+  },
+  {
+   "name": "day_ahead_closed_predicted_arrivals",
+   "type": "simple",
+   "measure": "predicted_arrivals_total",
+   "filter": "lead_time_hours = 24 AND actual_arrivals IS NOT NULL",
+   "desc": "Day-ahead forecast for the hours that have closed, the like-for-like base for accuracy."
+  },
+  {
+   "name": "day_ahead_actual_to_forecast_ratio",
+   "type": "ratio",
+   "numerator": "day_ahead_actual_arrivals",
+   "denominator": "day_ahead_closed_predicted_arrivals",
+   "desc": "Observed over forecast demand for closed hours at 24 hours ahead, by service point type; above 1 the model under-forecasts, below 1 it over-forecasts."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "emergency_and_ambulance_demand_forecasts_interval_order",
+   "type": "accuracy",
+   "selector": "predicted_arrivals_p10,predicted_arrivals,predicted_arrivals_p90",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On every row the 10th percentile is no more than the central forecast, and the central forecast is no more than the 90th percentile; an inverted interval means the model output was mis-mapped."
+  }
+ ],
+ "ai_instructions": "One row per forecast issue, service point and target hour. Keep each issue's rows together: pick one issued_at for a target hour (the latest, or a stated lead time) before adding. Sum arrivals only within one issue and never across issues; judge accuracy only on closed rows with actual_arrivals. Counts below small_cell_threshold (default 10) are suppressed outside the service.",
+ "ai_questions": "What is the day-ahead forecast of ED arrivals for each emergency department on 24 November 2026, with its interval? | How did the day-ahead actual arrivals compare with the forecast for the last 14 days? | Which dispatch areas have the highest forecast incidents for the next 48 hours?",
+ "ai_synonyms": "Demand Forecast; Emergency Arrivals Forecast; Ambulance Demand Forecast"
+}

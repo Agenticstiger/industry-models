@@ -1,0 +1,860 @@
+# FLUID data product contract - Finance and Procurement industry horizontal (schema v0.7.6)
+# Taxonomy  : DP131 | Sourcing, Contracts and Purchasing
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic fp.p2p.goods-receipt-line.v1 -> Databricks Unity Catalog fp_bronze.procurement.goods_and_service_receipt_lines (Delta)
+# Lineage   : ERP goods receipts and service entries -> DP131 -> DP103, DP104, DP105, DP144, DP157, DP174
+# Grain     : One row per goods receipt, service entry, return or reversal line posted against a purchase order line, at its latest inspection and acceptance state.
+# Standards : Directive 2011/7/EU (late payment) Arts 3 and 4; COSO Internal Control - Integrated Framework (2013); Directive 2013/34/EU (Accounting Directive)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.fp_procurement.goods_and_service_receipt_lines_v1
+name: Goods and Service Receipt Lines
+description: 'Each goods receipt or service entry line posted against a purchase order line, with returns and reversals
+  as lines of their own: quantities delivered, accepted and rejected with the reason, the value posted to goods
+  received not invoiced, the delivery, acceptance and posting dates, and who posted and who accepted it. It is the
+  receipt leg of the three-way match, the base of the GRNI accrual and the acceptance date the payment period can
+  run from under Directive 2011/7/EU.'
+domain: Sourcing, Contracts and Purchasing
+tags:
+- finance-procurement
+- bronze
+- source-aligned
+- procurement
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+- kind-core
+- scope-universal
+labels:
+  taxonomy-id: dp131
+  taxonomy-domain: procurement
+  industry: finance-procurement
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: fin-procurement
+  business-value: Without receipt lines and acceptance dates, invoices are paid for goods never accepted or held
+    for receipts nobody posted, GRNI is estimated by hand, and late-payment interest runs from dates the group cannot
+    evidence.
+  grain: One row per goods receipt, service entry, return or reversal line posted against a purchase order line,
+    at its latest inspection and acceptance state.
+  consumers: accounts-payable-teams, procurement-managers, accounting-teams, internal-control-teams, ai-agents
+  generated-by: industry-models
+  standards: Directive 2011/7/EU (late payment) Arts 3 and 4; COSO Internal Control - Integrated Framework (2013);
+    Directive 2013/34/EU (Accounting Directive)
+  source-platform: redpanda-kafka
+  product-kind: core
+  industry-scope: universal
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: fin-procurement
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#fin-procurement'
+    oncall: fin-procurement-oncall
+  createdAt: '2026-12-14T00:00:00Z'
+  businessContext:
+    domain: Sourcing, Contracts and Purchasing
+    subdomain: Requisition to Receipt
+    businessCapability: record goods and service receipts and their acceptance against order lines
+    valueStream: Buy Well
+exposes:
+- exposeId: goods_and_service_receipt_lines
+  title: Goods and Service Receipt Lines
+  description: 'Without receipt lines and acceptance dates, invoices are paid for goods never accepted or held for
+    receipts nobody posted, GRNI is estimated by hand, and late-payment interest runs from dates the group cannot
+    evidence. Grain: One row per goods receipt, service entry, return or reversal line posted against a purchase
+    order line, at its latest inspection and acceptance state.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - finance-procurement
+  - bronze
+  - source-aligned
+  - procurement
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  - kind-core
+  - scope-universal
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: fp_bronze
+      schema: procurement
+      table: goods_and_service_receipt_lines
+      region: eu-central-1
+      partitionBy: &id001
+      - posting_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: fp_bronze
+  contract:
+    schema:
+    - name: goods_receipt_line_id
+      type: STRING
+      required: true
+      description: 'Receipt line key: GR, the ERP goods receipt or service entry document number and the line in
+        four digits, as posted; returns and reversals get keys of their own'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Goods Receipt Line ID
+      businessDefinition: One key per receipt line lets a receipt be matched to invoice lines once and traced from
+        the GRNI accrual and the late-payment clock back to the posting.
+      validationRules:
+      - type: regex
+        constraint: ^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$
+        message: Value must match pattern ^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$
+      tags:
+      - primary-key
+      labels:
+        example: GR-2026-5000041273-0001
+        synonyms: receipt line; GR line; service entry line
+    - name: purchase_order_line_id
+      type: STRING
+      required: true
+      description: Purchase order line received against, from Purchase Order Lines (DP126), which holds the supplier,
+        buying entity, item, net price and order unit
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Purchase Order Line ID
+      businessDefinition: Every receipt lowers what is still to be delivered on an order line and raises what must
+        be invoiced; supplier and entity are read through it, never copied.
+      tags:
+      - foreign-key
+      labels:
+        example: PO-4500041273-00010
+        synonyms: PO line; order line
+        references: bronze.fp_procurement.purchase_order_lines_v1.purchase_order_line_id
+    - name: receipt_type_code
+      type: STRING
+      required: true
+      description: 'Kind of posting: GOODS_RECEIPT, SERVICE_ENTRY (services confirmed against the order), RETURN_TO_SUPPLIER
+        (goods sent back) or REVERSAL (a receipt cancelled as posted in error)'
+      sensitivity: internal
+      businessName: Receipt Type Code
+      businessDefinition: 'RETURN_TO_SUPPLIER and REVERSAL lines carry positive quantities and values that cancel
+        earlier receipts: subtract them, never add, when netting an order line''s receipts or GRNI.'
+      validationRules:
+      - type: enum
+        constraint: GOODS_RECEIPT,SERVICE_ENTRY,RETURN_TO_SUPPLIER,REVERSAL
+        message: 'Value must be one of: GOODS_RECEIPT, SERVICE_ENTRY, RETURN_TO_SUPPLIER, REVERSAL'
+      tags:
+      - dimension
+      labels:
+        example: SERVICE_ENTRY
+        synonyms: receipt type; movement type
+    - name: original_goods_receipt_line_id
+      type: STRING
+      required: false
+      description: Receipt line a RETURN_TO_SUPPLIER or REVERSAL line cancels, a key of this product (a self-reference,
+        so a plain attribute); null on GOODS_RECEIPT and SERVICE_ENTRY lines
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Original Goods Receipt Line ID
+      businessDefinition: Ties a return or reversal to the delivery it undoes, so rejected goods count once in supplier
+        quality and a reversed receipt drops out of the three-way match.
+      validationRules:
+      - type: regex
+        constraint: ^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$
+        message: Value must match pattern ^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$
+      labels:
+        example: GR-2026-5000041188-0002
+        synonyms: original receipt line; reversed receipt line
+    - name: delivery_note_ref
+      type: STRING
+      required: false
+      description: Supplier's delivery note or despatch advice number for goods, or its service report reference
+        for services, as captured at receipt; null where none was given
+      sensitivity: internal
+      businessName: Delivery Note Ref
+      businessDefinition: Invoices quote it (EN 16931 despatch advice reference, BT-16), so automated matching finds
+        the receipt an invoice bills without a clerk searching for it.
+      labels:
+        example: DN-88412-07
+        synonyms: delivery note; despatch advice; service report
+    - name: delivered_quantity
+      type: DECIMAL(18,3)
+      required: true
+      description: 'Quantity posted on the line in the order line''s order unit: goods counted in, service quantity
+        confirmed, or quantity returned or reversed; always positive (telecom DP437''s name)'
+      sensitivity: internal
+      businessName: Delivered Quantity
+      businessDefinition: The receipt quantity an invoice line is matched against and the GRNI accrual is valued
+        on; set against the order it shows short and over deliveries.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Quantities are positive; returns and reversals are told apart by receipt_type_code, never by a
+          sign
+      labels:
+        example: '24.000'
+        synonyms: received quantity; quantity delivered
+    - name: accepted_quantity
+      type: DECIMAL(18,3)
+      required: false
+      description: Part of delivered_quantity accepted as conforming after inspection or verification; equal to
+        delivered_quantity when NOT_REQUIRED; null while PENDING and on return and reversal lines
+      sensitivity: internal
+      businessName: Accepted Quantity
+      businessDefinition: 'Only accepted goods and services should be paid: an invoice billing more than was accepted
+        is held, and the accepted share is the supplier''s first-time-right quality.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Accepted quantity is part of delivered_quantity and never negative
+      labels:
+        example: '24.000'
+        synonyms: quantity accepted; good quantity
+    - name: rejected_quantity
+      type: DECIMAL(18,3)
+      required: false
+      description: Part of delivered_quantity rejected at inspection or verification, then returned or held for
+        a claim; zero when none; null while PENDING and on return and reversal lines
+      sensitivity: internal
+      businessName: Rejected Quantity
+      businessDefinition: Rejected quantity is credited or replaced by the supplier, so it drives claims, debit
+        notes and supplier quality scoring rather than payment.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Rejected quantity is part of delivered_quantity and never negative
+      labels:
+        example: '0.000'
+        synonyms: quantity rejected; refused quantity
+    - name: rejection_reason_code
+      type: STRING
+      required: false
+      description: 'Why quantity was rejected or returned: NONE, DAMAGED, WRONG_ITEM, QUALITY_FAIL, OVER_DELIVERY
+        or NOT_PERFORMED (service not delivered as entered); null while PENDING and on REVERSAL lines'
+      sensitivity: internal
+      businessName: Rejection Reason Code
+      businessDefinition: Separates supplier faults that justify a claim (damage, wrong item, failed quality, service
+        not performed) from over-delivery, which is simply sent back; telecom DP437's list plus NOT_PERFORMED.
+      validationRules:
+      - type: enum
+        constraint: NONE,DAMAGED,WRONG_ITEM,QUALITY_FAIL,OVER_DELIVERY,NOT_PERFORMED
+        message: 'Value must be one of: NONE, DAMAGED, WRONG_ITEM, QUALITY_FAIL, OVER_DELIVERY, NOT_PERFORMED'
+      tags:
+      - dimension
+      labels:
+        example: NONE
+        synonyms: rejection reason; return reason
+    - name: received_value_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Value posted to the goods received not invoiced (GR/IR) clearing account: quantity at the order''s
+        net price, or the service entry value, in euro at the posting rate; positive for every type'
+      sensitivity: confidential
+      businessName: Received Value Eur
+      businessDefinition: The value the period-end GRNI accrual is built from and the receipt leg of the three-way
+        match is priced at; return and reversal lines take it back out.
+      labels:
+        example: '2052.00'
+        synonyms: receipt value; GR value
+    - name: delivery_date
+      type: DATE
+      required: true
+      description: Date the goods arrived or the service was completed, as on the delivery note or service entry;
+        for returns the date the goods left; may precede posting_date
+      sensitivity: internal
+      businessName: Delivery Date
+      businessDefinition: 'Receipt of the goods or services: a date the late-payment period can run from and the
+        day the 30-day acceptance limit starts; posting well after it is a cut-off risk.'
+      labels:
+        example: '2026-11-24'
+        synonyms: receipt date; goods received date; service date
+    - name: acceptance_status_code
+      type: STRING
+      required: true
+      description: 'Acceptance or verification state: NOT_REQUIRED (no procedure; accepted on receipt, and on returns
+        and reversals), PENDING, ACCEPTED, PARTIALLY_ACCEPTED or REJECTED'
+      sensitivity: internal
+      businessName: Acceptance Status Code
+      businessDefinition: PENDING keeps matching invoices on hold; ACCEPTED and PARTIALLY_ACCEPTED release them
+        for the accepted quantity; REJECTED leads to a return or claim; NOT_REQUIRED needs no approver.
+      validationRules:
+      - type: enum
+        constraint: NOT_REQUIRED,PENDING,ACCEPTED,PARTIALLY_ACCEPTED,REJECTED
+        message: 'Value must be one of: NOT_REQUIRED, PENDING, ACCEPTED, PARTIALLY_ACCEPTED, REJECTED'
+      tags:
+      - dimension
+      labels:
+        example: ACCEPTED
+        synonyms: acceptance status; verification status
+    - name: acceptance_date
+      type: DATE
+      required: false
+      description: Date the acceptance or verification procedure concluded, as the approver recorded it; null while
+        PENDING and when NOT_REQUIRED
+      sensitivity: internal
+      businessName: Acceptance Date
+      businessDefinition: Where a contract or statute sets an acceptance procedure, the payment period can run from
+        this date (Directive 2011/7/EU Arts 3 and 4); the procedure may take at most 30 days unless expressly agreed.
+      labels:
+        example: '2026-11-27'
+        synonyms: acceptance date; verification date
+    - name: posting_date
+      type: DATE
+      required: true
+      description: Date the receipt line posted to the ledger, which sets its accounting period and the GR/IR posting;
+        the as-of date and the partition key
+      sensitivity: internal
+      businessName: Posting Date
+      businessDefinition: 'Decides the period a receipt falls in for the GRNI accrual and cut-off testing: a November
+        delivery posted in December is a cut-off error auditors look for.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-25'
+        synonyms: posting date; GR posting date
+    - name: prepared_by_worker_id
+      type: STRING
+      required: false
+      description: Worker (hr-workforce worker_id, pseudonymous) who posted the goods receipt or entered the service
+        entry; null when the supplier entered it in the supplier portal or an interface posted it
+      sensitivity: pii
+      businessName: Prepared By Worker ID
+      businessDefinition: Shows who claimed the delivery happened; segregation-of-duties tests set it against the
+        order line's buyer and the approver, since buyer-also-receiver is a known fraud path.
+      labels:
+        example: WRK-7F3A9C21
+        synonyms: posted by; receiver
+    - name: approved_by_worker_id
+      type: STRING
+      required: false
+      description: Worker (hr-workforce worker_id, pseudonymous) who accepted the service entry or released the
+        goods from inspection; null while PENDING and when NOT_REQUIRED
+      sensitivity: pii
+      businessName: Approved By Worker ID
+      businessDefinition: The named person who confirmed the goods or services conform, the approval the three-way
+        match relies on; never the worker who posted the line (protection rule D6).
+      labels:
+        example: WRK-2B9E6D04
+        synonyms: accepted by; approver
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: goods_and_service_receipt_lines_key_unique
+        type: uniqueness
+        selector: goods_receipt_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (goods_receipt_line_id) must be unique per record.
+      - id: goods_and_service_receipt_lines_required_complete
+        type: completeness
+        selector: purchase_order_line_id,receipt_type_code,delivered_quantity,received_value_eur,delivery_date,acceptance_status_code,posting_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: goods_and_service_receipt_lines_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: goods_and_service_receipt_lines_goods_receipt_line_id_valid
+        type: valid_values
+        selector: goods_receipt_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$.
+      - id: goods_and_service_receipt_lines_receipt_type_code_valid
+        type: valid_values
+        selector: receipt_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: GOODS_RECEIPT, SERVICE_ENTRY, RETURN_TO_SUPPLIER, REVERSAL.'
+      - id: goods_and_service_receipt_lines_original_goods_receipt_line_id_valid
+        type: valid_values
+        selector: original_goods_receipt_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$.
+      - id: goods_and_service_receipt_lines_rejection_reason_code_valid
+        type: valid_values
+        selector: rejection_reason_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NONE, DAMAGED, WRONG_ITEM, QUALITY_FAIL, OVER_DELIVERY, NOT_PERFORMED.'
+      - id: goods_and_service_receipt_lines_acceptance_status_code_valid
+        type: valid_values
+        selector: acceptance_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NOT_REQUIRED, PENDING, ACCEPTED, PARTIALLY_ACCEPTED, REJECTED.'
+      - id: goods_and_service_receipt_lines_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: goods_and_service_receipt_lines_purchase_order_line_id_ref
+        type: valid_values
+        selector: purchase_order_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null purchase_order_line_id must exist in Purchase Order Lines (DP126).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: fin-procurement
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:fp-accounts-payable-teams
+      - group:fp-procurement-managers
+      - group:fp-accounting-teams
+      - group:fp-internal-control-teams
+      - group:fp-ai-agents
+      - group:fp-data-stewards
+      - group:fp-ai-agent-gateway
+      writers:
+      - group:fp-bronze-procurement-pipeline
+      columnRestrictions:
+      - principal: group:fp-ai-agent-gateway
+        columns:
+        - prepared_by_worker_id
+        - approved_by_worker_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:fp-procurement-managers
+        columns:
+        - prepared_by_worker_id
+        - approved_by_worker_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:fp-accounting-teams
+        columns:
+        - prepared_by_worker_id
+        - approved_by_worker_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:fp-ai-agents
+        columns:
+        - prepared_by_worker_id
+        - approved_by_worker_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Record goods and service receipts and their acceptance against order lines within the Sourcing,
+        Contracts and Purchasing domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: goods_and_service_receipt_lines_semantic_model
+    description: 'Business semantics of Goods and Service Receipt Lines (DP131) for analysts, BI tools and AI agents.
+      Grain: One row per goods receipt, service entry, return or reversal line posted against a purchase order line,
+      at its latest inspection and acceptance state. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: posting_date
+    entities:
+    - name: goods_receipt_line_id
+      type: primary
+      expr: goods_receipt_line_id
+      description: Primary key. One row per goods receipt, service entry, return or reversal line posted against
+        a purchase order line, at its latest inspection and acceptance state.
+    - name: purchase_order_line_id
+      type: foreign
+      expr: purchase_order_line_id
+      description: References Purchase Order Lines (DP126); joins to its primary entity of the same name. Purchase
+        order line received against, from Purchase Order Lines (DP126), which holds the supplier, buying entity,
+        item, net price and order unit
+    dimensions:
+    - name: receipt_type_code
+      type: categorical
+      expr: receipt_type_code
+      description: 'Kind of posting: GOODS_RECEIPT, SERVICE_ENTRY (services confirmed against the order), RETURN_TO_SUPPLIER
+        (goods sent back) or REVERSAL (a receipt cancelled as posted in error)'
+    - name: rejection_reason_code
+      type: categorical
+      expr: rejection_reason_code
+      description: 'Why quantity was rejected or returned: NONE, DAMAGED, WRONG_ITEM, QUALITY_FAIL, OVER_DELIVERY
+        or NOT_PERFORMED (service not delivered as entered); null while PENDING and on REVERSAL lines'
+    - name: acceptance_status_code
+      type: categorical
+      expr: acceptance_status_code
+      description: 'Acceptance or verification state: NOT_REQUIRED (no procedure; accepted on receipt, and on returns
+        and reversals), PENDING, ACCEPTED, PARTIALLY_ACCEPTED or REJECTED'
+    - name: posting_date
+      type: time
+      expr: posting_date
+      description: Date the receipt line posted to the ledger, which sets its accounting period and the GR/IR posting;
+        the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: receipt_line_count
+      description: Count of distinct receipt, service entry, return and reversal lines in the selected rows.
+      agg: count_distinct
+      expr: goods_receipt_line_id
+      createMetric: false
+      aggTimeDimension: posting_date
+    - name: received_value_total_eur
+      description: Received value in euro summed over the selected lines; keep return and reversal lines apart by
+        receipt_type_code, as they take value back out.
+      agg: sum
+      expr: received_value_eur
+      createMetric: false
+      aggTimeDimension: posting_date
+    - name: rejected_quantity_total
+      description: Rejected quantity summed over the selected lines; meaningful only within one order line or item,
+        since order units differ.
+      agg: sum
+      expr: rejected_quantity
+      createMetric: false
+      aggTimeDimension: posting_date
+    metrics:
+    - name: pending_acceptance_line_count
+      description: Receipt and service entry lines still awaiting acceptance; each one holds the invoice lines that
+        bill it.
+      type: simple
+      measure: receipt_line_count
+      filter: acceptance_status_code = 'PENDING'
+      owner: fin-procurement
+    - name: accepted_receipt_line_count
+      description: Receipt and service entry lines whose acceptance or verification procedure concluded with goods
+        or services accepted.
+      type: simple
+      measure: receipt_line_count
+      filter: acceptance_status_code IN ('ACCEPTED', 'PARTIALLY_ACCEPTED')
+      owner: fin-procurement
+    - name: late_acceptance_line_count
+      description: Accepted lines whose acceptance concluded more than 30 days after delivery, the Directive 2011/7/EU
+        limit unless expressly agreed; each needs the agreed term behind it.
+      type: simple
+      measure: receipt_line_count
+      filter: acceptance_status_code IN ('ACCEPTED', 'PARTIALLY_ACCEPTED') AND acceptance_date > date_add(delivery_date,
+        30)
+      owner: fin-procurement
+    - name: late_acceptance_share
+      description: Share of accepted receipt lines accepted more than 30 days after delivery; a ratio of line counts,
+        never an average of shares.
+      type: ratio
+      numerator: late_acceptance_line_count
+      denominator: accepted_receipt_line_count
+      owner: fin-procurement
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per goods receipt, service entry, return or reversal line posted against a purchase order line,
+        at its latest inspection and acceptance state.
+      ai-instructions: 'One row per receipt line at its latest acceptance state; count with count_distinct. RETURN_TO_SUPPLIER
+        and REVERSAL lines hold positive quantities and values that cancel receipts: subtract them by receipt_type_code.
+        Quantities are in each order line''s unit: sum only within one order line or item. Worker ids are personal
+        data. The agent explains and chases; only a named approver accepts.'
+      ai-example-questions: How many service entry lines are still pending acceptance, and what is the oldest delivery
+        date among them? | What share of receipt lines accepted in 2026 were accepted more than 30 days after delivery?
+        | Which purchase order lines had goods returned to the supplier as damaged or failing quality this quarter?
+      ai-synonyms: Goods Receipts; Service Entry Sheets; Receiving Lines; GR Lines; Receipts and Acceptances
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/dp131_goods_and_service_receipt_lines.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/README.md
+builds:
+- id: ingest-goods-and-service-receipt-lines
+  description: Continuously lands fp.p2p.goods-receipt-line.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table fp_bronze.procurement.goods_and_service_receipt_lines on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - goods_and_service_receipt_lines
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - fp.p2p.goods-receipt-line.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/fp_bronze/procurement/dlq/goods_and_service_receipt_lines
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: fp.p2p.goods-receipt-line.v1
+    kafka-cluster: fp-redpanda-events
+    consumer-group: forge-fp-goods-and-service-receipt-lines-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.fp_payables.invoice_match_and_hold_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.fp_payables.goods_received_not_invoiced_accrual_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.fp_payables.supplier_payment_timeliness_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.fp_supplier_management.supplier_risk_and_performance_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.fp_assets_leases.inventory_valuation_and_obsolescence_provision_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.fp_controls_audit.segregation_of_duties_conflict_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: 'ERP materials management and procurement suite: goods receipts, service entry sheets, returns
+      and reversals with their inspection and acceptance status (merged on the line key over Redpanda)'
+    taxonomy-lineage: ERP goods receipts and service entries -> DP131 -> DP103, DP104, DP105, DP144, DP157, DP174
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - fin-procurement
+    - fp-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/dp131_goods_and_service_receipt_lines.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/finance-procurement/bronze/dp131_goods_and_service_receipt_lines.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-accounting-tax-payments-procurement-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:fp-accounts-payable-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-procurement-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-accounting-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-internal-control-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:fp-bronze-procurement-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: goods_and_service_receipt_lines
+    rules:
+    - id: goods_receipt_lines_preparer_not_approver
+      type: accuracy
+      selector: prepared_by_worker_id,approved_by_worker_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: 'Where both are set, the worker who accepted a service entry or released goods from inspection
+        differs from the worker who posted the line (protection rule D6): nobody both claims and approves a receipt
+        that lets an invoice pay.'
+      notRunBecause: 'an accuracy bound over columns that are not numeric: prepared_by_worker_id (STRING), approved_by_worker_id
+        (STRING)'
+    - id: goods_receipt_lines_quantities_reconcile
+      type: accuracy
+      selector: receipt_type_code,acceptance_status_code,delivered_quantity,accepted_quantity,rejected_quantity
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: On GOODS_RECEIPT and SERVICE_ENTRY lines not PENDING, accepted_quantity plus rejected_quantity
+        equals delivered_quantity; while PENDING, and on returns and reversals, both are null. Otherwise invoices
+        are released for quantities nobody accepted.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: receipt_type_code (STRING), acceptance_status_code
+        (STRING)'

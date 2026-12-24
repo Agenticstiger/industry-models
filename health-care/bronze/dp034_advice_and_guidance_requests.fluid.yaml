@@ -1,0 +1,934 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP034 | Patient Access and Flow
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.referral-mgmt.advice-request.v1 -> Databricks Unity Catalog hc_bronze.access.advice_and_guidance_requests (Delta)
+# Lineage   : Referral management system -> DP034 -> no downstream product yet; also read by DP064
+# Grain     : One row per advice request version from a primary care clinician to a specialist service, with its reply, as the referral management system commits it by CDC; current_version_flag marks each request's current values.
+# Standards : HL7 FHIR R5 ServiceRequest; HL7 FHIR R5 Communication; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_access.advice_and_guidance_requests_v1
+name: Advice and Guidance Requests
+description: Register of every request for advice that a primary care clinician sends to a specialist service before
+  or instead of a referral, with the reply. Each version holds the patient, requesting clinician and centre, specialty,
+  question category, sent and reply times, the responding specialist, the recommended outcome and any referral the
+  advice led to (FHIR R5 ServiceRequest and Communication). It shows advice volumes, reply times and how often advice
+  avoids a first appointment.
+domain: Patient Access and Flow
+tags:
+- health-care
+- bronze
+- source-aligned
+- access
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp034
+  taxonomy-domain: access
+  industry: health-care
+  layer: bronze
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-patient-flow
+  business-value: Without one advice log, specialist replies sit in inboxes, primary care cannot see whether advice
+    avoided a referral, and a suspected cancer question can wait for a reply when it should become a referral.
+  grain: One row per advice request version from a primary care clinician to a specialist service, with its reply,
+    as the referral management system commits it by CDC; current_version_flag marks each request's current values.
+  consumers: clinicians, patient-administration, capacity-planners, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 ServiceRequest; HL7 FHIR R5 Communication; Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-patient-flow
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-patient-flow'
+    oncall: hc-patient-flow-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Patient Access and Flow
+    subdomain: Referrals and Demand
+    businessCapability: specialist advice before referral, with reply times and conversion to referral
+    valueStream: Right Care, Right Time
+exposes:
+- exposeId: advice_and_guidance_requests
+  title: Advice and Guidance Requests
+  description: 'Without one advice log, specialist replies sit in inboxes, primary care cannot see whether advice
+    avoided a referral, and a suspected cancer question can wait for a reply when it should become a referral. Grain:
+    One row per advice request version from a primary care clinician to a specialist service, with its reply, as
+    the referral management system commits it by CDC; current_version_flag marks each request''s current values.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - access
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: access
+      table: advice_and_guidance_requests
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: advice_request_id
+      type: STRING
+      required: true
+      description: Advice and guidance request identifier minted by the referral management system when the primary
+        care clinician sends the request; never reused (FHIR ServiceRequest.identifier, category advice)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Advice Request ID
+      businessDefinition: Keys one question and its reply, so a request that is answered, converted to a referral
+        or corrected is counted once from one agreed record.
+      validationRules:
+      - type: regex
+        constraint: ^AR-[0-9]{11}$
+        message: Value must match pattern ^AR-[0-9]{11}$
+      tags:
+      - primary-key
+      labels:
+        example: AR-20261104617
+        synonyms: advice request number; advice key
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient the question concerns (FHIR ServiceRequest.subject)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Ties the question to the patient's record so the specialist reads the history; two requests
+        for one person are a repeat, not two patients.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient number; EMPI id
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: requesting_practitioner_id
+      type: STRING
+      required: true
+      description: Practitioner Register (DP361) key of the clinician who sent the request (FHIR ServiceRequest.requester)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Requesting Practitioner ID
+      businessDefinition: Names the primary care clinician who receives the reply and the feedback on the advice
+        they asked for.
+      validationRules:
+      - type: regex
+        constraint: ^PR-[0-9]{8}$
+        message: Value must match pattern ^PR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: PR-00031477
+        synonyms: requesting clinician; asking GP
+        references: bronze.hc_workforce.practitioner_register_v1.practitioner_id
+    - name: requesting_organisation_id
+      type: STRING
+      required: true
+      description: Organisation Register (DP006) key of the primary care centre that sent the request (FHIR ServiceRequest.requester
+        organisation)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Requesting Organisation ID
+      businessDefinition: Advice demand and reply times are returned per requesting centre, so each centre sees
+        its own use of specialist advice.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: ORG-000312
+        synonyms: requesting practice; primary care centre
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: specialty_id
+      type: STRING
+      required: true
+      description: Service and Specialty Hierarchy (DP008) key of the specialty asked for advice (FHIR ServiceRequest.code)
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Specialty ID
+      businessDefinition: Routes the question to the right specialist inbox and groups advice demand by specialty;
+        on a patient's row it hints at the condition, so agents never read it.
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: SPC-0110
+        synonyms: requested specialty; treatment function
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: question_category
+      type: STRING
+      required: true
+      description: Kind of question the requester asks, selected when the request is sent from the referral management
+        system
+      sensitivity: phi
+      businessName: Question Category
+      businessDefinition: DIAGNOSIS asks the cause, MANAGEMENT asks how to treat in primary care, TEST_INTERPRETATION
+        asks what a result means and REFERRAL_SUITABILITY asks whether a referral is needed.
+      validationRules:
+      - type: enum
+        constraint: DIAGNOSIS,MANAGEMENT,TEST_INTERPRETATION,REFERRAL_SUITABILITY
+        message: 'Value must be one of: DIAGNOSIS, MANAGEMENT, TEST_INTERPRETATION, REFERRAL_SUITABILITY'
+      tags:
+      - dimension
+      labels:
+        example: MANAGEMENT
+        synonyms: question type; advice category
+    - name: requested_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the requester sent the advice request, from the referral management system
+      sensitivity: internal
+      businessName: Requested At
+      businessDefinition: Starts the time to reply, the main measure of advice performance; a later edit to the
+        request does not restart it.
+      labels:
+        example: '2026-10-29T08:12:44Z'
+        synonyms: sent at; request time
+    - name: responded_at
+      type: TIMESTAMP
+      required: false
+      description: Timestamp (UTC) the specialist's reply was committed; null while the request is unanswered
+      sensitivity: internal
+      businessName: Responded At
+      businessDefinition: Ends the time to reply; the gap to requested_at is how long the requester waited for an
+        answer on a question the patient is waiting on.
+      labels:
+        example: '2026-10-30T16:20:09Z'
+        synonyms: reply time; answered at
+    - name: responding_practitioner_id
+      type: STRING
+      required: false
+      description: Practitioner Register (DP361) key of the specialist who answered; null until replied (FHIR Communication.sender)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Responding Practitioner ID
+      businessDefinition: Names the specialist who answered, for clinical governance of replies and for feedback
+        to the requesting clinician.
+      validationRules:
+      - type: regex
+        constraint: ^PR-[0-9]{8}$
+        message: Value must match pattern ^PR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: PR-00047710
+        synonyms: responding specialist; replying clinician
+        references: bronze.hc_workforce.practitioner_register_v1.practitioner_id
+    - name: advice_outcome
+      type: STRING
+      required: false
+      description: Action the specialist recommends in the reply, recorded when the reply is sent; null until replied
+      sensitivity: internal
+      businessName: Advice Outcome
+      businessDefinition: MANAGE_IN_PRIMARY_CARE keeps the patient off an outpatient list, REFER raises a referral,
+        STRAIGHT_TO_TEST orders a test first; a pathway step, not a diagnosis, so the split is reported freely.
+      validationRules:
+      - type: enum
+        constraint: MANAGE_IN_PRIMARY_CARE,STRAIGHT_TO_TEST,REFER,MORE_INFORMATION_REQUESTED
+        message: 'Value must be one of: MANAGE_IN_PRIMARY_CARE, STRAIGHT_TO_TEST, REFER, MORE_INFORMATION_REQUESTED'
+      tags:
+      - dimension
+      labels:
+        example: MANAGE_IN_PRIMARY_CARE
+        synonyms: advice outcome; reply outcome; recommended action
+    - name: converted_referral_id
+      type: STRING
+      required: false
+      description: Referral (DP030) raised from this advice, when the advice ended in a referral; null otherwise
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Converted Referral ID
+      businessDefinition: Links advice that became a referral to the referral's own clock, so advice is judged on
+        whether it avoided a first appointment without double counting demand.
+      validationRules:
+      - type: regex
+        constraint: ^RF-[0-9]{10}$
+        message: Value must match pattern ^RF-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: RF-0002217845
+        synonyms: referral from advice; converted referral
+        references: bronze.hc_access.referral_register_v1.referral_id
+    - name: suspected_cancer_flag
+      type: BOOLEAN
+      required: true
+      description: True when the request concerns suspected cancer, as the requester marked it; the flag is never
+        a substitute for an urgent suspected-cancer referral
+      sensitivity: phi
+      businessName: Suspected Cancer Flag
+      businessDefinition: A true flag must lead to a suspected-cancer referral, not only a reply, so a cancer question
+        cannot wait in an advice queue; agents never read it.
+      labels:
+        example: 'false'
+        synonyms: suspected cancer question; urgent cancer advice
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the referral management system emitted for this version of the advice request
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: A DELETE retracts a request entered in error; answered and converted requests stay as
+        versions and are never deleted.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the change was committed in the referral management system
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders same-day versions so the latest reply or conversion wins; the first version carrying
+        responded_at dates the reply.
+      labels:
+        example: '2026-10-30T16:21:03Z'
+        synonyms: source commit time; change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the source change; the as-of date of the advice request version and the
+        partition key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: 'Answers what the advice log said on a given day: take each request''s latest version
+        on or before it, and never count requests across dates.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-30'
+        synonyms: as of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each advice request that is not a DELETE; the landing job sets
+        it false on every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: Without this filter a request that was sent, answered and converted is counted once per
+        version, inflating advice volumes.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current row flag; latest version flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: advice_and_guidance_requests_key_unique
+        type: uniqueness
+        selector: advice_request_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (advice_request_id, changed_at) must be unique per record.
+      - id: advice_and_guidance_requests_required_complete
+        type: completeness
+        selector: patient_id,requesting_practitioner_id,requesting_organisation_id,specialty_id,question_category,requested_at,suspected_cancer_flag,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: advice_and_guidance_requests_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: advice_and_guidance_requests_advice_request_id_valid
+        type: valid_values
+        selector: advice_request_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AR-[0-9]{11}$.
+      - id: advice_and_guidance_requests_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: advice_and_guidance_requests_requesting_practitioner_id_valid
+        type: valid_values
+        selector: requesting_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PR-[0-9]{8}$.
+      - id: advice_and_guidance_requests_requesting_organisation_id_valid
+        type: valid_values
+        selector: requesting_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: advice_and_guidance_requests_specialty_id_valid
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: advice_and_guidance_requests_question_category_valid
+        type: valid_values
+        selector: question_category
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DIAGNOSIS, MANAGEMENT, TEST_INTERPRETATION, REFERRAL_SUITABILITY.'
+      - id: advice_and_guidance_requests_responding_practitioner_id_valid
+        type: valid_values
+        selector: responding_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PR-[0-9]{8}$.
+      - id: advice_and_guidance_requests_advice_outcome_valid
+        type: valid_values
+        selector: advice_outcome
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MANAGE_IN_PRIMARY_CARE, STRAIGHT_TO_TEST, REFER, MORE_INFORMATION_REQUESTED.'
+      - id: advice_and_guidance_requests_converted_referral_id_valid
+        type: valid_values
+        selector: converted_referral_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RF-[0-9]{10}$.
+      - id: advice_and_guidance_requests_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: advice_and_guidance_requests_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: advice_and_guidance_requests_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: advice_and_guidance_requests_requesting_practitioner_id_ref
+        type: valid_values
+        selector: requesting_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null requesting_practitioner_id must exist in Practitioner Register (DP361).
+      - id: advice_and_guidance_requests_requesting_organisation_id_ref
+        type: valid_values
+        selector: requesting_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null requesting_organisation_id must exist in Organisation Register (DP006).
+      - id: advice_and_guidance_requests_specialty_id_ref
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      - id: advice_and_guidance_requests_responding_practitioner_id_ref
+        type: valid_values
+        selector: responding_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null responding_practitioner_id must exist in Practitioner Register (DP361).
+      - id: advice_and_guidance_requests_converted_referral_id_ref
+        type: valid_values
+        selector: converted_referral_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null converted_referral_id must exist in Referral Register (DP030).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-patient-flow
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-clinicians
+      - group:hc-patient-administration
+      - group:hc-capacity-planners
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-access-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - requesting_practitioner_id
+        - specialty_id
+        - question_category
+        - responding_practitioner_id
+        - suspected_cancer_flag
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-capacity-planners
+        columns:
+        - patient_id
+        - requesting_practitioner_id
+        - specialty_id
+        - question_category
+        - responding_practitioner_id
+        - suspected_cancer_flag
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - requesting_practitioner_id
+        - specialty_id
+        - question_category
+        - responding_practitioner_id
+        - suspected_cancer_flag
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Specialist advice before referral, with reply times and conversion to referral within the
+        Patient Access and Flow domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: advice_and_guidance_requests_semantic_model
+    description: 'Business semantics of Advice and Guidance Requests (DP034) for analysts, BI tools and AI agents.
+      Grain: One row per advice request version from a primary care clinician to a specialist service, with its
+      reply, as the referral management system commits it by CDC; current_version_flag marks each request''s current
+      values. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: advice_request_id
+      type: primary
+      expr: advice_request_id
+      description: Primary key. One row per advice request version from a primary care clinician to a specialist
+        service, with its reply, as the referral management system commits it by CDC; current_version_flag marks
+        each request's current values.
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient the question concerns (FHIR ServiceRequest.subject)
+    - name: requesting_practitioner_id
+      type: foreign
+      expr: requesting_practitioner_id
+      description: References Practitioner Register (DP361); joins to its primary entity of the same name. Practitioner
+        Register (DP361) key of the clinician who sent the request (FHIR ServiceRequest.requester)
+    - name: requesting_organisation_id
+      type: foreign
+      expr: requesting_organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the primary care centre that sent the request (FHIR ServiceRequest.requester organisation)
+    - name: specialty_id
+      type: foreign
+      expr: specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty asked for advice (FHIR ServiceRequest.code)
+    - name: responding_practitioner_id
+      type: foreign
+      expr: responding_practitioner_id
+      description: References Practitioner Register (DP361); joins to its primary entity of the same name. Practitioner
+        Register (DP361) key of the specialist who answered; null until replied (FHIR Communication.sender)
+    - name: converted_referral_id
+      type: foreign
+      expr: converted_referral_id
+      description: References Referral Register (DP030); joins to its primary entity of the same name. Referral
+        (DP030) raised from this advice, when the advice ended in a referral; null otherwise
+    dimensions:
+    - name: question_category
+      type: categorical
+      expr: question_category
+      description: Kind of question the requester asks, selected when the request is sent from the referral management
+        system
+    - name: advice_outcome
+      type: categorical
+      expr: advice_outcome
+      description: Action the specialist recommends in the reply, recorded when the reply is sent; null until replied
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the referral management system emitted for this version of the advice request
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the source change; the as-of date of the advice request version and the
+        partition key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each advice request that is not a DELETE; the landing job sets
+        it false on every earlier version
+    measures:
+    - name: advice_request_count
+      description: Count of distinct advice requests; filter current_version_flag = true so each request counts
+        once.
+      agg: count_distinct
+      expr: advice_request_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: valid_advice_request_count
+      description: 'Advice requests on their current version, each counted once: the advice demand primary care
+        sends to specialists.'
+      type: simple
+      measure: advice_request_count
+      filter: current_version_flag = true
+      owner: hc-patient-flow
+    - name: answered_advice_request_count
+      description: Requests with a reply; the denominator of the conversion share and the base for reply outcomes.
+      type: simple
+      measure: advice_request_count
+      filter: current_version_flag = true AND responded_at IS NOT NULL
+      owner: hc-patient-flow
+    - name: referral_converted_advice_count
+      description: Requests that ended in a referral; advice that led to a referral did not avoid a first appointment.
+      type: simple
+      measure: advice_request_count
+      filter: current_version_flag = true AND converted_referral_id IS NOT NULL
+      owner: hc-patient-flow
+    - name: advice_conversion_share
+      description: Share of answered requests that became a referral; a high share means advice is not keeping patients
+        out of first-appointment queues.
+      type: ratio
+      numerator: referral_converted_advice_count
+      denominator: answered_advice_request_count
+      owner: hc-patient-flow
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per advice request version from a primary care clinician to a specialist service, with its
+        reply, as the referral management system commits it by CDC; current_version_flag marks each request's current
+        values.
+      ai-instructions: 'CDC versions: filter current_version_flag = true; for a past date take each advice_request_id''s
+        latest version on or before it and drop DELETE rows. Count advice by requested_at, not record_date. Patient,
+        specialty, question category and the cancer flag are personal or health data: answer with counts and reply
+        times by requesting centre, advice outcome and month, never by person.'
+      ai-example-questions: What share of advice requests sent in October 2026 were answered with manage-in-primary-care
+        rather than a referral, by requesting centre? | How many advice requests are still unanswered more than
+        seven days after they were sent? | How many answered advice requests ended in a referral in the last quarter,
+        by requesting centre?
+      ai-synonyms: Advice and Guidance Log; Specialist Advice Requests; Pre-Referral Advice Register
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp034_advice_and_guidance_requests.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-advice-and-guidance-requests
+  description: Continuously lands health.referral-mgmt.advice-request.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table hc_bronze.access.advice_and_guidance_requests on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - advice_and_guidance_requests
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.referral-mgmt.advice-request.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/access/dlq/advice_and_guidance_requests
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.referral-mgmt.advice-request.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-advice-and-guidance-requests-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_access.referral_triage_agent_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Referral management system with its advice and guidance workflow, fed by the primary care
+      record and the specialist reply queue (CDC over Redpanda)
+    taxonomy-lineage: Referral management system -> DP034 -> no downstream product yet; also read by DP064
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-patient-flow
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp034_advice_and_guidance_requests.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp034_advice_and_guidance_requests.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-clinicians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-patient-administration
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-capacity-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-access-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: advice_and_guidance_requests
+    rules:
+    - id: advice_request_single_current_version
+      type: accuracy
+      selector: advice_request_id,changed_at,change_type,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each advice_request_id has at most one version with current_version_flag = true, it is the latest
+        by changed_at and it is not a DELETE; otherwise advice demand double counts.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: advice_request_id (STRING), changed_at
+        (TIMESTAMP), change_type (STRING), current_version_flag (BOOLEAN)'
+    - id: advice_request_reply_not_before_request
+      type: accuracy
+      selector: requested_at,responded_at,responding_practitioner_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: responded_at is never earlier than requested_at, and responding_practitioner_id is set only when
+        responded_at is set; otherwise reply times run backwards.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: requested_at (TIMESTAMP), responded_at
+        (TIMESTAMP), responding_practitioner_id (STRING)'

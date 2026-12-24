@@ -1,0 +1,273 @@
+{
+ "ref": "DP188",
+ "name": "Roaming Record Completeness Reconciliation",
+ "layer": "silver",
+ "schema_name": "revenue_assurance",
+ "table": "roaming_record_completeness_reconciliation",
+ "domain": "Revenue Assurance and Fraud",
+ "domain_code": "revenue_assurance",
+ "subdomain": "Usage, Order-to-Bill and Partner Reconciliation",
+ "capability": "roaming record completeness per partner network and settlement month",
+ "value_stream": "Revenue",
+ "owner_team": "tc-revenue-assurance",
+ "grain": "One row per roaming partner network, direction and settlement month, comparing NRTRDE, TAP and rated roaming record counts and the TAP charge",
+ "description": "Silver monthly reconciliation with one row per roaming partner network, direction and settlement month. It sets the near real-time roaming record count against the count in the partner's TAP and BCE billing files and against the operator's own priced roaming usage, counts the near real-time records that no billing file has matched, and carries the TAP charge in the partner's settlement currency. Invoice matching is DP381. Counts and totals only, with no call content.",
+ "business_value": "Without a completeness check per partner and month, late or missing roaming records reach the bill after the window to challenge them has closed, so outbound costs go unrecovered and inbound visitors are under-charged, and the gap is found only at the partner's dispute.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "wholesale-managers",
+  "revenue-assurance-analysts",
+  "roaming-operations"
+ ],
+ "standards": [
+  "GSMA TD.57 TAP",
+  "GSMA TD.35 NRTRDE"
+ ],
+ "upstream_systems": "Roaming exchange platform (NRTRDE, streaming), roaming billing (TAP and BCE, streaming), rated usage events, built daily",
+ "taxonomy_lineage": "Roaming exchange and roaming billing -> DP365, DP375, DP097 -> DP188 -> roaming fraud near-real-time view and wholesale settlement; also read by DP186",
+ "sectors": [
+  "wholesale",
+  "consumer-mobile"
+ ],
+ "derived": true,
+ "build_schedule": "45 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that counts, for each partner network and direction, the NRTRDE records (DP365), the TAP and BCE records (DP375) and the priced usage events (DP097) of the settlement month. It matches each NRTRDE record to a TAP or BCE record on subscription, event start and partner network, counts the unmatched ones, and sums the TAP charge in the settlement currency of the partner's agreement. Each day it rewrites the current and the previous settlement month.",
+ "consumes": [
+  [
+   "DP365",
+   "NRTRDE records of the month, the near real-time count and the records matched against TAP"
+  ],
+  [
+   "DP375",
+   "TAP and BCE records of the month, the billed count, the charge in settlement currency and the match target"
+  ],
+  [
+   "DP097",
+   "Priced roaming usage events of the month, the operator's own rated count"
+  ]
+ ],
+ "partition_by": [
+  "settlement_month"
+ ],
+ "columns": [
+  {
+   "name": "roaming_recon_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^RRR-[0-9]{8}-[0-9]{9}$",
+   "semanticType": "identifier",
+   "desc": "Surrogate key of one partner network, direction and settlement month: RRR, the first day of the month as eight digits and a nine-digit sequence derived from the natural key",
+   "bd": "Gives each partner and month one reconciliation row, so a completeness gap is raised and cleared on one record.",
+   "example": "RRR-20261101-000412877",
+   "syn": "roaming reconciliation id; completeness row"
+  },
+  {
+   "name": "settlement_month",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "First day of the settlement month the counts cover, in the home network's local calendar",
+   "bd": "Sets the period the partner's TAP files and the operator's rated usage cover, so the completeness check compares like periods.",
+   "example": "2026-11-01",
+   "syn": "settlement month; month settled"
+  },
+  {
+   "name": "partner_network_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP370.partner_network_id",
+   "regex": "^[A-Z]{3}[A-Z0-9]{2}$",
+   "semanticType": "identifier",
+   "desc": "Partner Network Register (DP370) key, the TADIG code of the roaming partner's network",
+   "bd": "Identifies the network the records were exchanged with, the unit of the completeness check.",
+   "example": "PRTQ7",
+   "syn": "TADIG code; roaming network"
+  },
+  {
+   "name": "partner_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP359.partner_id",
+   "regex": "^PTN-[0-9]{5}$",
+   "semanticType": "identifier",
+   "desc": "Partner Register (DP359) key of the roaming partner that owns the network",
+   "bd": "Gives the commercial owner of the network, the party to ask when records are missing.",
+   "example": "PTN-00412",
+   "syn": "roaming partner; partner"
+  },
+  {
+   "name": "partner_agreement_id",
+   "type": "STRING",
+   "sens": "internal",
+   "fk": "DP367.partner_agreement_id",
+   "regex": "^PAG-[A-Z0-9]{3,5}-[0-9]{5}$",
+   "semanticType": "identifier",
+   "desc": "Partner Agreement Register (DP367) key of the roaming agreement the records settle under",
+   "bd": "Carries the terms that price the records, so the counts are checked against the agreement that charges them.",
+   "example": "PAG-ROAM-00412",
+   "syn": "roaming agreement; settlement agreement"
+  },
+  {
+   "name": "direction_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INBOUND",
+    "OUTBOUND"
+   ],
+   "desc": "INBOUND for visitors on the operator's network, OUTBOUND for the operator's roamers abroad",
+   "bd": "Splits the gaps: outbound gaps are roaming costs that may not be re-billed to customers, inbound gaps are visitors charged less than their usage.",
+   "example": "OUTBOUND",
+   "syn": "roaming direction; visitor or outbound"
+  },
+  {
+   "name": "nrtrde_event_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative",
+   "desc": "Count of near real-time roaming records (DP365) in the settlement month for the partner network and direction",
+   "bd": "The fastest view of roaming usage, before TAP files arrive, and the baseline against which billing files are judged.",
+   "example": "184213",
+   "syn": "NRTRDE count; near real-time records"
+  },
+  {
+   "name": "tap_event_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative",
+   "desc": "Count of TAP and BCE roaming records (DP375) in the settlement month for the partner network and direction",
+   "bd": "The count the partner bills in its file; a gap against the near real-time count is records not yet or never billed.",
+   "example": "183977",
+   "syn": "TAP count; billed record count"
+  },
+  {
+   "name": "nrtrde_without_tap_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative",
+   "desc": "Count of NRTRDE records in the month with no matching TAP or BCE record on subscription, event start and partner network",
+   "bd": "The completeness gap that goes to the partner's dispute: records the near real-time feed holds that the billing file does not.",
+   "example": "176",
+   "syn": "unmatched NRTRDE records; missing TAP records"
+  },
+  {
+   "name": "rated_usage_event_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative",
+   "desc": "Count of priced usage events on the partner network in the month (DP097), the operator's own rating of the same roaming traffic",
+   "bd": "Shows whether the operator rated the roaming records it received; a gap against the NRTRDE count is a record that was never rated.",
+   "example": "183801",
+   "syn": "rated roaming events; own rating count"
+  },
+  {
+   "name": "settlement_currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "regex": "^[A-Z]{3}$",
+   "semanticType": "currency_code",
+   "desc": "ISO 4217 code of the currency the partner's TAP charges are settled in, XDR for SDR or EUR, one per partner agreement",
+   "bd": "Makes the TAP charge readable in one currency; charges in different settlement currencies are never added together.",
+   "example": "XDR",
+   "syn": "settlement currency; TAP currency"
+  },
+  {
+   "name": "tap_charge_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "a charge is zero or positive",
+   "desc": "Sum of the TAP charges in the month in the settlement currency named in settlement_currency_code, as the partner billed them in DP375",
+   "bd": "The partner's billed roaming charge for the month, which the operator checks against its own records before it pays or re-bills.",
+   "example": "15420.75",
+   "syn": "TAP charges; billed roaming charges"
+  }
+ ],
+ "measures": [
+  {
+   "name": "roaming_recon_count",
+   "agg": "count_distinct",
+   "expr": "roaming_recon_id",
+   "desc": "Count of distinct partner, direction and month rows in the rows selected."
+  },
+  {
+   "name": "nrtrde_event_total",
+   "agg": "sum",
+   "expr": "nrtrde_event_count",
+   "desc": "Sum of near real-time roaming records over the rows selected, in records."
+  },
+  {
+   "name": "tap_event_total",
+   "agg": "sum",
+   "expr": "tap_event_count",
+   "desc": "Sum of TAP and BCE records over the rows selected, in records."
+  },
+  {
+   "name": "rated_usage_event_total",
+   "agg": "sum",
+   "expr": "rated_usage_event_count",
+   "desc": "Sum of priced usage events over the rows selected, in records."
+  },
+  {
+   "name": "nrtrde_without_tap_total",
+   "agg": "sum",
+   "expr": "nrtrde_without_tap_count",
+   "desc": "Sum of NRTRDE records with no billing-file match over the rows selected."
+  },
+  {
+   "name": "tap_charge_total",
+   "agg": "sum",
+   "expr": "tap_charge_amount",
+   "desc": "Sum of TAP charges over the rows selected. Add within one settlement_currency_code only."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "partner_month_with_gap_count",
+   "desc": "Partner networks and months where at least one NRTRDE record has no billing-file match.",
+   "type": "simple",
+   "measure": "roaming_recon_count",
+   "filter": "nrtrde_without_tap_count > 0"
+  },
+  {
+   "name": "outbound_gap_month_count",
+   "desc": "Outbound partner months with at least one unmatched NRTRDE record: roaming costs that may not be re-billed.",
+   "type": "simple",
+   "measure": "roaming_recon_count",
+   "filter": "direction_code = 'OUTBOUND' AND nrtrde_without_tap_count > 0"
+  },
+  {
+   "name": "unmatched_nrtrde_share",
+   "desc": "Share of NRTRDE records with no TAP or BCE match over the rows selected.",
+   "type": "ratio",
+   "numerator": "nrtrde_without_tap_total",
+   "denominator": "nrtrde_event_total"
+  }
+ ],
+ "ai_instructions": "One row per partner network, direction and settlement month. The current month is still open, so use the latest build for each month. Sum record counts freely; sum tap_charge_amount only within one settlement_currency_code. Counts and totals only: roaming traffic is per-line data, so never join this table to lines, and never use it for marketing or churn scores (ePrivacy Art 6, DP021).",
+ "ai_questions": "Which roaming partner networks had NRTRDE records with no TAP or BCE match in October 2026, and how many? | What share of outbound NRTRDE records had no billing-file match in 2026? | What TAP charge did network PRTQ7 report for November 2026, and in which settlement currency?",
+ "ai_synonyms": "Roaming Completeness Reconciliation; Roaming Record Gap Check; NRTRDE to TAP Reconciliation"
+}

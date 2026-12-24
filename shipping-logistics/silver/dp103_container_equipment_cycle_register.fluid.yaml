@@ -1,0 +1,850 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP103 | Liner Network, Booking and Equipment
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.liner-equipment.equipment-cycle.v1 -> Databricks Unity Catalog sl_silver.liner_network.container_equipment_cycle_register (Delta)
+# Lineage   : Equipment control and terminal events, DP084, DP091, DP092, DP399 -> DP103 -> DP093, DP122 (container turn time and fleet sizing); also read by DP124
+# Grain     : One row per container per cycle, from empty release to empty return
+# Standards : DCSA Track and Trace 2.2.0; ISO 6346 (field names only)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_liner_network.container_equipment_cycle_register_v1
+name: Container Equipment Cycle Register
+description: 'Register of each cycle of a group-owned, leased or managed container: from empty release at a depot,
+  through the full gate-in, load, discharge and full gate-out, to empty return. It holds the cycle and haulage type,
+  the release and return locations, the basis moves, the gate and move times, the turn time in hours and the demurrage
+  and detention clock starts. Equipment control sizes the fleet from its turn times; demurrage and detention bills
+  are checked against it.'
+domain: Liner Network, Booking and Equipment
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- liner-network
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp103
+  taxonomy-domain: liner_network
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-liner
+  business-value: Without the full cycle, the line cannot tell how many boxes it really needs or how long each one
+    sits idle, so it leases too many boxes, and detention and demurrage clocks are started from single moves and
+    charged wrongly.
+  grain: One row per container per cycle, from empty release to empty return
+  consumers: equipment-controllers, liner-network-planners, terminal-planners, ai-agents
+  generated-by: industry-models
+  standards: DCSA Track and Trace 2.2.0; ISO 6346 (field names only)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-liner
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-liner'
+    oncall: sl-liner-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Liner Network, Booking and Equipment
+    subdomain: Container Fleet, Moves and Reefer
+    businessCapability: container turn time and cycle tracking from empty release to empty return
+    valueStream: Commercial
+exposes:
+- exposeId: container_equipment_cycle_register
+  title: Container Equipment Cycle Register
+  description: 'Without the full cycle, the line cannot tell how many boxes it really needs or how long each one
+    sits idle, so it leases too many boxes, and detention and demurrage clocks are started from single moves and
+    charged wrongly. Grain: One row per container per cycle, from empty release to empty return'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - liner-network
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: liner_network
+      table: container_equipment_cycle_register
+      region: eu-central-1
+      partitionBy: &id001
+      - empty_release_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: equipment_cycle_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one container cycle, minted at empty release and kept until the cycle
+        is closed by empty return
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Equipment Cycle ID
+      businessDefinition: The key turn-time and fleet-sizing reports count one cycle by; a box that goes out empty
+        again starts a new cycle, so cycles are never added across returns.
+      validationRules:
+      - type: regex
+        constraint: ^ECY-[0-9]{9}$
+        message: Value must match pattern ^ECY-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: ECY-000412771
+        synonyms: cycle key; equipment cycle id
+    - name: equipment_reference
+      type: STRING
+      required: true
+      description: ISO 6346 container number of the group's own, leased or managed container, from the Container
+        Equipment Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Equipment Reference
+      businessDefinition: Names the box whose cycle this is, so turn time and idle days roll up to the fleet lessor
+        and the ownership type.
+      tags:
+      - foreign-key
+      labels:
+        example: SLGU1234563
+        synonyms: container number; box number; equipment reference
+        references: bronze.sl_liner_network.container_equipment_register_v1.equipment_reference
+    - name: booking_id
+      type: STRING
+      required: false
+      description: Booking the cycle serves, from the Booking Register; null for empty repositioning with no customer
+        booking
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Booking ID
+      businessDefinition: Links the cycle to the customer who caused it, so haulage and detention cost can be recovered
+        from the right party.
+      tags:
+      - foreign-key
+      labels:
+        example: BKG-00412771
+        synonyms: booking key; booking id
+        references: silver.sl_liner_network.booking_register_v1.booking_id
+    - name: cycle_type_code
+      type: STRING
+      required: true
+      description: 'Kind of cycle: EXPORT loaded outbound, IMPORT discharged and returned, TRANSHIPMENT moved through
+        a hub port, EMPTY_REPOSITIONING moved empty between depots'
+      sensitivity: internal
+      businessName: Cycle Type Code
+      businessDefinition: Separates customer-driven cycles from the line's own empty moves, which carry cost but
+        no revenue and are planned apart.
+      validationRules:
+      - type: enum
+        constraint: EXPORT,IMPORT,TRANSHIPMENT,EMPTY_REPOSITIONING
+        message: 'Value must be one of: EXPORT, IMPORT, TRANSHIPMENT, EMPTY_REPOSITIONING'
+      tags:
+      - dimension
+      labels:
+        example: EXPORT
+        synonyms: cycle type; movement type
+    - name: haulage_type_code
+      type: STRING
+      required: false
+      description: 'Who arranges the inland leg of the cycle: CARRIER where the line hauls the box, MERCHANT where
+        the customer collects or returns it'
+      sensitivity: internal
+      businessName: Haulage Type Code
+      businessDefinition: Carrier haulage adds haulage cost and drives empty release and return timing; merchant
+        haulage moves the timing risk to the customer.
+      validationRules:
+      - type: enum
+        constraint: CARRIER,MERCHANT
+        message: 'Value must be one of: CARRIER, MERCHANT'
+      tags:
+      - dimension
+      labels:
+        example: CARRIER
+        synonyms: haulage type; carrier or merchant haulage
+    - name: empty_release_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the empty box was released to the customer or the move began; the start of the cycle
+        and the partition key
+      sensitivity: internal
+      businessName: Empty Release At
+      businessDefinition: Starts the turn-time clock, so the cycle is dated to when the box left the depot, which
+        is what fleet utilisation is measured from.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-12T06:30:00Z'
+        synonyms: empty release; cycle start; as of time
+    - name: release_location_id
+      type: STRING
+      required: false
+      description: Facility where the empty box was released, from the Location Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Release Location ID
+      businessDefinition: Shows which depot the cycle started from, so empty stock by depot and the cost of moving
+        boxes to it are planned.
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000412
+        synonyms: release depot; empty release location
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: full_gate_in_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the loaded box was accepted in at the origin terminal, null before gate-in
+      sensitivity: internal
+      businessName: Full Gate In At
+      businessDefinition: The point the line takes responsibility for the box; the detention clock and the cut-off
+        performance are read from it.
+      labels:
+        example: '2026-11-13T09:10:00Z'
+        synonyms: full gate in; gate in time
+    - name: load_container_move_id
+      type: STRING
+      required: false
+      description: Container move that loaded the box onto the vessel, from the Container Move Register; null before
+        loading
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Load Container Move ID
+      businessDefinition: Confirms the box actually sailed and when, which closes the export part of the cycle.
+      tags:
+      - foreign-key
+      labels:
+        example: MOV-000412771
+        synonyms: load move; loading move
+        references: silver.sl_liner_network.container_move_register_v1.container_move_id
+    - name: discharge_container_move_id
+      type: STRING
+      required: false
+      description: Container move that discharged the box from the vessel, from the Container Move Register; null
+        before discharge
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Discharge Container Move ID
+      businessDefinition: Confirms the box reached the destination port and starts the import part of the cycle.
+      tags:
+      - foreign-key
+      labels:
+        example: MOV-000412778
+        synonyms: discharge move; discharging move
+        references: silver.sl_liner_network.container_move_register_v1.container_move_id
+    - name: full_gate_out_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the loaded box left the destination terminal with the customer or its haulier; null
+        while the box is still in the terminal
+      sensitivity: internal
+      businessName: Full Gate Out At
+      businessDefinition: Ends the terminal part of the cycle and starts the empty-return clock, the point where
+        demurrage stops for the customer.
+      labels:
+        example: '2026-11-18T16:40:00Z'
+        synonyms: full gate out; gate out time
+    - name: empty_return_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the empty box was returned to a depot, which closes the cycle; null while the cycle
+        is open
+      sensitivity: internal
+      businessName: Empty Return At
+      businessDefinition: Closes the cycle, so turn time and the box's idle days are fixed, and detention stops
+        for the customer.
+      labels:
+        example: '2026-11-21T11:15:00Z'
+        synonyms: empty return; cycle end
+    - name: return_location_id
+      type: STRING
+      required: false
+      description: Facility where the empty box was returned, from the Location Register; null while the cycle is
+        open
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Return Location ID
+      businessDefinition: Shows where empty stock lands, which tells planners where the next release can come from
+        without repositioning.
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000377
+        synonyms: return depot; empty return location
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: turn_hours
+      type: DECIMAL(10,2)
+      required: false
+      description: Hours from empty release to empty return for a closed cycle, computed from the two event times;
+        null while open
+      sensitivity: internal
+      businessName: Turn Hours
+      businessDefinition: The time the box is out of the line's pool. Fleet size is set so that turn time covers
+        demand; a rising turn tells planners to buy or lease fewer boxes.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: turn time cannot be negative
+      labels:
+        example: '189.25'
+        synonyms: turn time; cycle hours; round-trip hours
+    - name: demurrage_clock_start_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the demurrage clock starts for the cycle, the box's arrival in the terminal at discharge
+        or the start of the export period
+      sensitivity: internal
+      businessName: Demurrage Clock Start At
+      businessDefinition: The moment terminal storage charges can begin; the demurrage charge is counted from it,
+        so the clock is set from the whole cycle and not from one move.
+      labels:
+        example: '2026-11-14T02:00:00Z'
+        synonyms: demurrage start; terminal clock start
+    - name: detention_clock_start_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the detention clock starts for the cycle, when the box leaves the terminal with the
+        customer; null before full gate-out
+      sensitivity: internal
+      businessName: Detention Clock Start At
+      businessDefinition: The moment out-of-terminal holding charges can begin; detention is charged from it, so
+        an early or late start changes the bill.
+      labels:
+        example: '2026-11-18T16:40:00Z'
+        synonyms: detention start; out-of-terminal clock start
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: container_equipment_cycle_register_key_unique
+        type: uniqueness
+        selector: equipment_cycle_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (equipment_cycle_id) must be unique per record.
+      - id: container_equipment_cycle_register_required_complete
+        type: completeness
+        selector: equipment_reference,cycle_type_code,empty_release_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: container_equipment_cycle_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: container_equipment_cycle_register_equipment_cycle_id_valid
+        type: valid_values
+        selector: equipment_cycle_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ECY-[0-9]{9}$.
+      - id: container_equipment_cycle_register_cycle_type_code_valid
+        type: valid_values
+        selector: cycle_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: EXPORT, IMPORT, TRANSHIPMENT, EMPTY_REPOSITIONING.'
+      - id: container_equipment_cycle_register_haulage_type_code_valid
+        type: valid_values
+        selector: haulage_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CARRIER, MERCHANT.'
+      - id: container_equipment_cycle_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: container_equipment_cycle_register_equipment_reference_ref
+        type: valid_values
+        selector: equipment_reference
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null equipment_reference must exist in Container Equipment Register (DP084).
+      - id: container_equipment_cycle_register_booking_id_ref
+        type: valid_values
+        selector: booking_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null booking_id must exist in Booking Register (DP091).
+      - id: container_equipment_cycle_register_release_location_id_ref
+        type: valid_values
+        selector: release_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null release_location_id must exist in Location Register (DP399).
+      - id: container_equipment_cycle_register_load_container_move_id_ref
+        type: valid_values
+        selector: load_container_move_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null load_container_move_id must exist in Container Move Register (DP092).
+      - id: container_equipment_cycle_register_discharge_container_move_id_ref
+        type: valid_values
+        selector: discharge_container_move_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null discharge_container_move_id must exist in Container Move Register (DP092).
+      - id: container_equipment_cycle_register_return_location_id_ref
+        type: valid_values
+        selector: return_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null return_location_id must exist in Location Register (DP399).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-liner
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-equipment-controllers
+      - group:sl-liner-network-planners
+      - group:sl-terminal-planners
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-liner_network-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Container turn time and cycle tracking from empty release to empty return within the Liner
+        Network, Booking and Equipment domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: container_equipment_cycle_register_semantic_model
+    description: 'Business semantics of Container Equipment Cycle Register (DP103) for analysts, BI tools and AI
+      agents. Grain: One row per container per cycle, from empty release to empty return Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: empty_release_at
+    entities:
+    - name: equipment_cycle_id
+      type: primary
+      expr: equipment_cycle_id
+      description: Primary key. One row per container per cycle, from empty release to empty return
+    - name: equipment_reference
+      type: foreign
+      expr: equipment_reference
+      description: References Container Equipment Register (DP084); joins to its primary entity of the same name.
+        ISO 6346 container number of the group's own, leased or managed container, from the Container Equipment
+        Register
+    - name: booking_id
+      type: foreign
+      expr: booking_id
+      description: References Booking Register (DP091); joins to its primary entity of the same name. Booking the
+        cycle serves, from the Booking Register; null for empty repositioning with no customer booking
+    - name: release_location_id
+      type: foreign
+      expr: release_location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Facility
+        where the empty box was released, from the Location Register
+    - name: load_container_move_id
+      type: foreign
+      expr: load_container_move_id
+      description: References Container Move Register (DP092); joins to its primary entity of the same name. Container
+        move that loaded the box onto the vessel, from the Container Move Register; null before loading
+    - name: discharge_container_move_id
+      type: foreign
+      expr: discharge_container_move_id
+      description: References Container Move Register (DP092); joins to its primary entity of the same name. Container
+        move that discharged the box from the vessel, from the Container Move Register; null before discharge
+    - name: return_location_id
+      type: foreign
+      expr: return_location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Facility
+        where the empty box was returned, from the Location Register; null while the cycle is open
+    dimensions:
+    - name: cycle_type_code
+      type: categorical
+      expr: cycle_type_code
+      description: 'Kind of cycle: EXPORT loaded outbound, IMPORT discharged and returned, TRANSHIPMENT moved through
+        a hub port, EMPTY_REPOSITIONING moved empty between depots'
+    - name: haulage_type_code
+      type: categorical
+      expr: haulage_type_code
+      description: 'Who arranges the inland leg of the cycle: CARRIER where the line hauls the box, MERCHANT where
+        the customer collects or returns it'
+    - name: empty_release_at
+      type: time
+      expr: empty_release_at
+      description: Time (UTC) the empty box was released to the customer or the move began; the start of the cycle
+        and the partition key
+      typeParams:
+        timeGranularity: hour
+    measures:
+    - name: cycle_count
+      description: Count of distinct container cycles in the selection.
+      agg: count_distinct
+      expr: equipment_cycle_id
+      createMetric: false
+      aggTimeDimension: empty_release_at
+    - name: equipment_count
+      description: Count of distinct containers with a cycle in the selection.
+      agg: count_distinct
+      expr: equipment_reference
+      createMetric: false
+      aggTimeDimension: empty_release_at
+    - name: turn_hours_avg
+      description: Average turn time in hours across closed cycles in the selection; an average, never a total.
+      agg: avg
+      expr: turn_hours
+      createMetric: false
+      aggTimeDimension: empty_release_at
+    metrics:
+    - name: closed_cycle_turn_hours
+      description: 'Average hours from empty release to empty return over closed cycles: the turn time that sets
+        how many boxes the fleet needs; never summed.'
+      type: simple
+      measure: turn_hours_avg
+      filter: empty_return_at IS NOT NULL
+      owner: sl-liner
+    - name: open_cycle_count
+      description: Cycles still open, boxes the line has not yet got back empty and so cannot count as available
+        fleet.
+      type: simple
+      measure: cycle_count
+      filter: empty_return_at IS NULL
+      owner: sl-liner
+    - name: export_cycle_count
+      description: Export cycles in the selection, the outbound demand that drives empty release.
+      type: simple
+      measure: cycle_count
+      filter: cycle_type_code = 'EXPORT'
+      owner: sl-liner
+    - name: carrier_haulage_cycle_count
+      description: Cycles where the line arranges the inland leg, the cycles that carry haulage cost to the line.
+      type: simple
+      measure: cycle_count
+      filter: haulage_type_code = 'CARRIER'
+      owner: sl-liner
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per container per cycle, from empty release to empty return
+      ai-instructions: 'One row per container cycle from empty release to empty return. Only closed cycles have
+        empty_return_at and turn_hours, so average turn time over closed cycles and never sum it. A box appears
+        in many cycles: count distinct equipment_cycle_id. Join on equipment_cycle_id or equipment_reference; booking_id
+        where one exists. No personal fields are held.'
+      ai-example-questions: What is the average turn time in hours for export cycles released in November 2026,
+        by release depot? | How many containers are still out on an open cycle with a carrier haulage leg? | Which
+        cycles on booking BKG-00412771 are still open with a detention clock running?
+      ai-synonyms: container turn time register; box cycle register; equipment cycle register
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp103_container_equipment_cycle_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-container-equipment-cycle-register
+  description: Continuously lands sl.liner-equipment.equipment-cycle.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table sl_silver.liner_network.container_equipment_cycle_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - container_equipment_cycle_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.liner-equipment.equipment-cycle.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/liner_network/dlq/container_equipment_cycle_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.liner-equipment.equipment-cycle.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-container-equipment-cycle-register-v1
+consumes:
+- productId: bronze.sl_liner_network.container_equipment_register_v1
+  exposeId: container_equipment_register
+  versionConstraint: ^1.0.0
+  purpose: Column equipment_reference is a foreign key into DP084, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: silver.sl_liner_network.booking_register_v1
+  exposeId: booking_register
+  versionConstraint: ^1.0.0
+  purpose: Column booking_id is a foreign key into DP091, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: Column return_location_id is a foreign key into DP399, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: silver.sl_liner_network.container_move_register_v1
+  exposeId: container_move_register
+  versionConstraint: ^1.0.0
+  purpose: Column discharge_container_move_id is a foreign key into DP092, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_liner_network.demurrage_and_detention_charge_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_liner_network.booking_contribution_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_liner_network.equipment_imbalance_forecast_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_liner_network.container_equipment_register_v1
+    exposeId: container_equipment_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_liner_network.booking_register_v1
+    exposeId: booking_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_liner_network.container_move_register_v1
+    exposeId: container_move_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Container equipment events from the terminal and equipment control systems (incremental merge
+      over Redpanda), joined to the container and booking masters
+    taxonomy-lineage: Equipment control and terminal events, DP084, DP091, DP092, DP399 -> DP103 -> DP093, DP122
+      (container turn time and fleet sizing); also read by DP124
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-liner
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp103_container_equipment_cycle_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp103_container_equipment_cycle_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-equipment-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-liner-network-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-terminal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-liner_network-pipeline
+    permissions:
+    - write
+    - insert
+    - update

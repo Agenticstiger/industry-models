@@ -1,0 +1,301 @@
+{
+ "ref": "DP300",
+ "name": "Payer Remittance Advice Feed",
+ "layer": "bronze",
+ "schema_name": "revenue",
+ "table": "payer_remittance_advice_feed",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Charging, Billing and Claims",
+ "capability": "receiving and allocating payers' payment advices line by line",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per remittance line in a payer's payment advice (a claim settled, a budget instalment or advance, a recovery offset or an interest amount), as received by the patient accounting system; a resent advice merges onto the same lines and a correction arrives as a new advice.",
+ "description": "Every line of the payment advices that statutory funds, private insurers and other debtors send the health system: payer, receiving legal entity, advice and bank references, value date, line type, the payer's claim reference and the invoice number it quotes, and amounts claimed, paid and withheld with the payer's reason code. Received as national remittance messages (for example the German Section 301 SGB V exchange) or FHIR PaymentReconciliation; cash is allocated from it and short payments become denials.",
+ "business_value": "Without line-level remittances, a payment is posted as one sum, short payments and audit offsets hide inside it, denials are found months later when debts are aged, and cash cannot be matched to the invoices it settles or the bank statement it arrived on.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-cycle-teams",
+  "finance-teams",
+  "ai-agents"
+ ],
+ "restricted_readers": [
+  "revenue-cycle-teams",
+  "finance-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 PaymentReconciliation",
+  "ISO 20022 camt.053 and camt.054 cash management messages",
+  "ISO 4217 currency codes"
+ ],
+ "topic": "health.billing.remittance-line.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Patient accounting and billing engine: payment advices received from payers (national remittance messages, FHIR PaymentReconciliation, portal files), split into lines and merged on the line key over Redpanda",
+ "taxonomy_lineage": "Payer payment advices via the patient accounting system -> DP300 -> DP302; also read by DP308",
+ "sectors": [
+  "hospitals",
+  "outpatient",
+  "primary-care",
+  "long-term-care"
+ ],
+ "partition_by": [
+  "payment_date"
+ ],
+ "columns": [
+  {
+   "name": "remittance_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RAL-[0-9]{12}$",
+   "desc": "Identifier of one line of a payment advice, assigned at landing from the payer, the advice reference and the line number, so a resent advice maps to the same keys",
+   "bd": "Keeps each settled claim, instalment, offset or interest amount on its own row, so cash is allocated to the invoice it pays and a short payment can be worked as a denial.",
+   "example": "RAL-000041877231",
+   "syn": "remittance line id; payment advice line; allocation line"
+  },
+  {
+   "name": "payment_advice_reference",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "The payer's reference of the payment advice the line belongs to (FHIR PaymentReconciliation.identifier), as printed on the advice",
+   "bd": "Groups the lines of one advice so their total can be agreed to the payment received, and is the reference quoted when a payer is asked about a payment.",
+   "example": "ZA-2026-1104-000871",
+   "syn": "payment advice number; remittance advice number"
+  },
+  {
+   "name": "payer_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the payer that issued the advice and the payment (FHIR PaymentReconciliation.paymentIssuer)",
+   "bd": "Says who paid, short-paid or offset, the cut every payer review, receivables ageing and denial trend starts from.",
+   "example": "ORG-000158",
+   "syn": "payer; funder; paying organisation"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP005.legal_entity_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LE-[0-9]{4}$",
+   "desc": "Legal Entity Register (DP005) key of the health system entity the payment is made to (the payee), as resolved from the advice's provider number",
+   "bd": "Posts the cash to the books of the entity that billed the care, so receivables, income and bank reconciliation agree per legal entity.",
+   "example": "LE-0003",
+   "syn": "payee entity; receiving legal entity"
+  },
+  {
+   "name": "payment_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Value date of the payment the advice announces, as the payer states it; the time dimension and the partition key",
+   "bd": "Dates cash for the bank reconciliation and for days-to-payment, and is the date payment terms and statutory payment deadlines are tested against.",
+   "example": "2026-11-04",
+   "syn": "value date; payment date"
+  },
+  {
+   "name": "received_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the patient accounting system received the payment advice",
+   "bd": "An advice that arrives after its cash leaves money unallocated on the bank account; the gap shows which payers send advices late.",
+   "example": "2026-11-04T05:12:44Z",
+   "syn": "advice received at; receipt time"
+  },
+  {
+   "name": "remittance_line_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CLAIM_SETTLEMENT",
+    "BUDGET_INSTALMENT",
+    "ADVANCE",
+    "RECOVERY_OFFSET",
+    "INTEREST"
+   ],
+   "desc": "What the line pays: a CLAIM_SETTLEMENT, a BUDGET_INSTALMENT (global budget or capitation), an ADVANCE on account, a RECOVERY_OFFSET of an earlier payment, or INTEREST for late payment",
+   "bd": "Only CLAIM_SETTLEMENT lines settle invoices and can be short-paid; offsets claw back money already booked (often after an audit), and instalments and advances settle against contracts.",
+   "example": "CLAIM_SETTLEMENT",
+   "syn": "line type; allocation type"
+  },
+  {
+   "name": "payer_claim_reference",
+   "type": "STRING",
+   "sens": "restricted",
+   "desc": "The payer's own reference of the claim the line settles or offsets, as the advice quotes it; a plain attribute, never a key of the payer's claims register",
+   "bd": "Matches the line to the claim submission and its response (DP314) and is quoted in any query or appeal to the payer; null on instalments and advances.",
+   "example": "KV-26-0047711893",
+   "syn": "payer claim number; insurer case reference"
+  },
+  {
+   "name": "quoted_invoice_number",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "The health system's invoice number as the payer quotes it on the line, unvalidated; matched to the invoice register (DP311) downstream",
+   "bd": "The allocation key: a line whose quoted number matches no invoice is unallocated cash, and a mistyped number is the first thing finance corrects before ageing debts.",
+   "example": "INV-2026-00418772",
+   "syn": "invoice reference; invoice number quoted"
+  },
+  {
+   "name": "claimed_amount",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Amount the payer records as claimed for the line, in currency_code; null on lines that settle no claim",
+   "bd": "Set against the paid amount it shows what the payer withheld; a claimed amount that differs from the invoice points to a claim the payer received wrongly.",
+   "example": "4318.60",
+   "syn": "billed amount; invoiced amount"
+  },
+  {
+   "name": "paid_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Net amount of the line in the payment, in currency_code: positive when paid, negative for a RECOVERY_OFFSET",
+   "bd": "The cash the line contributes: lines of one advice add up to the payment received, and negative offsets show money clawed back from earlier settlements.",
+   "example": "3986.40",
+   "syn": "amount paid; net paid; payment amount"
+  },
+  {
+   "name": "adjustment_amount",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Amount withheld on a CLAIM_SETTLEMENT line (claimed minus paid), in currency_code; zero when paid in full, null on other line types",
+   "bd": "The short payment to be explained: each positive amount is a full or partial denial or reduction that the denial register (DP302) must root-cause and work before its deadline.",
+   "example": "332.20",
+   "syn": "short payment; reduction; amount withheld"
+  },
+  {
+   "name": "payer_reason_code",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "The payer's coded reason for a reduction, denial or offset, in the payer's or the national exchange's code list as received; null when paid in full",
+   "bd": "Says why money was withheld, such as a missing authorisation or a disputed code, and is mapped to a denial category in DP302 so recurring causes are fixed upstream.",
+   "example": "RC-114",
+   "syn": "adjustment reason code; denial reason code; reduction reason"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of the line's amounts, as the advice states it",
+   "bd": "Amounts are added only within one currency; a payer outside the euro area pays in its own currency, converted when the cash is posted.",
+   "example": "EUR",
+   "syn": "currency; ISO 4217 code"
+  },
+  {
+   "name": "bank_transaction_reference",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Reference of the bank transfer that carries the payment (FHIR PaymentReconciliation.paymentIdentifier; the ISO 20022 end-to-end id where the payer sends one)",
+   "bd": "Matches the advice to the credit on the bank statement, so cash received without an advice, and advices with no cash, are found the day they occur.",
+   "example": "E2E-20261104-ZA000871",
+   "syn": "payment reference; end-to-end id; bank reference"
+  }
+ ],
+ "measures": [
+  {
+   "name": "remittance_line_count",
+   "agg": "count_distinct",
+   "expr": "remittance_line_id",
+   "desc": "Count of distinct remittance lines in the selection."
+  },
+  {
+   "name": "payment_advice_count",
+   "agg": "count_distinct",
+   "expr": "payment_advice_reference",
+   "desc": "Count of distinct payment advice references in the selection; filter one payer, since references are unique only per payer."
+  },
+  {
+   "name": "claimed_amount_total",
+   "agg": "sum",
+   "expr": "claimed_amount",
+   "desc": "Amount claimed on the selected lines, in one currency_code at a time."
+  },
+  {
+   "name": "paid_amount_total",
+   "agg": "sum",
+   "expr": "paid_amount",
+   "desc": "Net amount paid on the selected lines, offsets negative, in one currency_code at a time."
+  },
+  {
+   "name": "adjustment_amount_total",
+   "agg": "sum",
+   "expr": "adjustment_amount",
+   "desc": "Amount withheld on the selected claim settlement lines, in one currency_code at a time."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "settled_claim_amount",
+   "type": "simple",
+   "measure": "claimed_amount_total",
+   "filter": "remittance_line_type = 'CLAIM_SETTLEMENT'",
+   "desc": "Value claimed on claim settlement lines in the period, the base against which short payments are measured."
+  },
+  {
+   "name": "short_paid_amount",
+   "type": "simple",
+   "measure": "adjustment_amount_total",
+   "filter": "remittance_line_type = 'CLAIM_SETTLEMENT' AND adjustment_amount > 0",
+   "desc": "Value payers withheld on claim settlement lines: the denials and reductions the revenue cycle must explain and rework."
+  },
+  {
+   "name": "short_paid_share",
+   "type": "ratio",
+   "numerator": "short_paid_amount",
+   "denominator": "settled_claim_amount",
+   "desc": "Share of claimed value settled that payers withheld, by payer and month; read per currency."
+  },
+  {
+   "name": "recovery_offset_amount",
+   "type": "simple",
+   "measure": "paid_amount_total",
+   "filter": "remittance_line_type = 'RECOVERY_OFFSET'",
+   "desc": "Money clawed back against earlier settlements (a negative figure), mostly after payer audits; by payer it shows how much booked income is later lost."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "payer_remittance_advice_feed_line_balances",
+   "type": "accuracy",
+   "selector": "remittance_line_type,claimed_amount,paid_amount,adjustment_amount,payer_reason_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On CLAIM_SETTLEMENT lines claimed_amount minus paid_amount equals adjustment_amount to the cent, paid_amount is not negative, and payer_reason_code is set whenever adjustment_amount is above zero; RECOVERY_OFFSET lines are negative."
+  },
+  {
+   "id": "payer_remittance_advice_feed_settlement_referenced",
+   "type": "completeness",
+   "selector": "remittance_line_type,payer_claim_reference,quoted_invoice_number",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "At least 99% of CLAIM_SETTLEMENT and RECOVERY_OFFSET lines carry a payer_claim_reference or a quoted_invoice_number; a line with neither is cash that cannot be allocated to any invoice."
+  }
+ ],
+ "ai_instructions": "One row per advice line, merged on the line key, so a resent advice never doubles. Sum amounts within one currency_code only; paid_amount is signed (offsets negative) and adjustment_amount applies to CLAIM_SETTLEMENT lines alone. Lines settle claims about patients: answer with totals by payer, line type, reason code and month, and never quote payer_claim_reference.",
+ "ai_questions": "How much did each payer withhold on claim settlement lines paid in October 2026, and what share of the claimed value was that? | Which payer reason codes account for the most withheld value this quarter? | How much was recovered by offsets against earlier payments in 2026, by payer?",
+ "ai_synonyms": "Remittance Advice; Payment Advice Lines; Payer Payment Allocations; Remittance Feed"
+}

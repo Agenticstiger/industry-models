@@ -1,0 +1,290 @@
+{
+ "ref": "DP095",
+ "name": "Receivables Sub-ledger Documents",
+ "layer": "bronze",
+ "schema_name": "finance",
+ "table": "receivables_documents",
+ "domain": "Finance and Expansion",
+ "domain_code": "finance",
+ "subdomain": "Receivables",
+ "capability": "tenant receivables, cash application and aging for collections and credit loss",
+ "value_stream": "Portfolio Economics",
+ "owner_team": "tm-finance",
+ "grain": "One row per receivable document version (invoice, credit note, debit note, payment, offset or write-off) by tenant and legal entity, as committed in the ERP accounts-receivable sub-ledger, with due date and open amount.",
+ "description": "Change feed of the ERP accounts-receivable sub-ledger: every invoice, credit note, debit note, payment, payment on account, offset and write-off posted against a tenant by a group legal entity, with document and due dates, signed and open amounts in the document currency, clearing date and dispute flag, one row per committed version. Collections, debtor days and IFRS 9 expected credit losses for Anchor A, Anchor B and other tenants are built on it, as are IAS 24 related-party balances.",
+ "business_value": "Tenant Billing stops at invoice status, so without the sub-ledger partial payments, offsets and write-offs stay in ERP screens, aging is rebuilt by hand at quarter end, and a deteriorating anchor tenant shows up only when the provision moves.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "finance-analysts",
+  "credit-controllers",
+  "revenue-assurance",
+  "ai-agents"
+ ],
+ "standards": [
+  "IFRS 9 Financial Instruments (expected credit losses)",
+  "IAS 24 Related Party Disclosures",
+  "ISO 4217 currency codes"
+ ],
+ "topic": "towerco.erp.receivables-documents.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "ERP accounts-receivable sub-ledger (CDC over Redpanda)",
+ "taxonomy_lineage": "ERP AR -> DP095 -> DP106",
+ "columns": [
+  {
+   "name": "ar_document_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "ERP-unique identifier of the receivable document (invoice, credit or debit note, payment, offset or write-off) in the accounts-receivable sub-ledger",
+   "bd": "Key the collections team, auditors and the credit-loss model use for one item; its versions share the key, so the current open amount comes from the latest version.",
+   "example": "AR-IE01-2026-1800031274",
+   "syn": "AR document number; open item id; receivable reference",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "ar_document_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "INVOICE",
+    "CREDIT_NOTE",
+    "DEBIT_NOTE",
+    "PAYMENT",
+    "PAYMENT_ON_ACCOUNT",
+    "OFFSET",
+    "WRITE_OFF"
+   ],
+   "desc": "Kind of receivable document: invoice, credit note, debit note, payment applied to items, unapplied payment on account, offset against a payable, or write-off",
+   "bd": "Separates what the tenant was billed from how it settled: in cash, by credit note, by netting against what the TowerCo owes the same operator, or by write-off as a realised credit loss.",
+   "example": "INVOICE",
+   "syn": "AR document type; receivable document type"
+  },
+  {
+   "name": "tenant_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP020.tenant_id",
+   "sens": "internal",
+   "desc": "Tenant legal entity that owes or paid the amount, from the Tenant and Operator Master (DP020)",
+   "bd": "Exposure is managed per tenant entity, so each legal entity of a tenant such as Anchor A is seen on its own; concentration views add the group code held in DP020.",
+   "example": "TNT-IE-00001",
+   "syn": "customer; debtor; tenant entity",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP023.legal_entity_id",
+   "sens": "internal",
+   "desc": "TowerCo legal entity holding the receivable in its sub-ledger, from the Legal Entity Master (DP023)",
+   "bd": "Receivables, provisions and cash are booked per entity in its functional currency, so collections are run and reported entity by entity.",
+   "example": "LE-IE-01",
+   "syn": "company code; creditor entity",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "sens": "confidential",
+   "desc": "Billing invoice the document is or settles, matching invoice_id in Tenant Billing (DP016); null for payments on account",
+   "bd": "Joins a receivable to the invoice lines and dispute reason behind it, and a payment, credit or write-off to the invoice it settled, so a short payment can be traced to the charges contested.",
+   "example": "INV-ANCHOR_A-IE-202609-0117",
+   "syn": "invoice number; billing document"
+  },
+  {
+   "name": "document_date",
+   "type": "DATE",
+   "req": true,
+   "desc": "Date the document was issued, or the date a payment was received",
+   "bd": "Starts the clock for days to pay and dates each cash receipt, so collections can be measured month by month and tenant by tenant.",
+   "example": "2026-09-01",
+   "syn": "issue date; receipt date"
+  },
+  {
+   "name": "due_date",
+   "type": "DATE",
+   "desc": "Contractual due date of the item under the agreement's payment terms; null for payments and offsets",
+   "bd": "Drives aging: an item still open past it is overdue, and the days beyond it set the aging bucket that collections chase and the IFRS 9 provision matrix applies to.",
+   "example": "2026-10-31",
+   "syn": "payment due date; net due date"
+  },
+  {
+   "name": "document_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Signed document amount in currency_code: invoices and debit notes positive; credit notes, payments, offsets and write-offs negative",
+   "bd": "Billed or settled value of the item; it does not change after posting, so it is summed over the first (INSERT) version of each document only.",
+   "example": "184500.00",
+   "syn": "document value; gross amount"
+  },
+  {
+   "name": "open_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Signed amount of the document still uncleared after this version, in currency_code; zero once fully cleared, negative for unapplied cash",
+   "bd": "The receivable still owed, read at each document's latest version on a date: it sums into a tenant's balance across documents but never across versions or dates.",
+   "example": "0.00",
+   "syn": "outstanding amount; uncleared balance; residual"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of the document amounts, as invoiced or received",
+   "bd": "Needed to read amounts correctly; items are added within one currency and converted at DP025 group rates for tenant or group totals, and US dollar or sterling items held by a euro entity carry FX risk.",
+   "example": "EUR",
+   "syn": "document currency",
+   "semanticType": "currency_code"
+  },
+  {
+   "name": "cleared_date",
+   "type": "DATE",
+   "desc": "Posting date of the clearing that closed the item; null while any amount is open",
+   "bd": "Lets aging be rebuilt for any past month end, as the sub-ledger shows it at a key date, and measures days to collect; it is the business date of settlement, which can differ from the change date.",
+   "example": "2026-11-12",
+   "syn": "settlement date; clearing date"
+  },
+  {
+   "name": "dispute_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True while the tenant formally disputes the item, as set by the dispute process in the ERP",
+   "bd": "Disputed items are held out of dunning and reported apart in aging; a large disputed balance with one tenant is an early sign of a billing or SLA conflict.",
+   "example": "false",
+   "syn": "in dispute"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest version of a receivable document that has not been deleted; the landing job sets it false on earlier versions and on DELETE rows",
+   "bd": "Filter for today's receivables: open amounts are added on current versions only, or an invoice paid in three instalments is counted once for every version.",
+   "example": "true",
+   "syn": "current version; latest record"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation emitted by the ERP sub-ledger for this document version",
+   "bd": "Rebuilds current state: take each document's latest version and drop DELETE rows, which retract a record; INSERT rows count each document once for billed and collected totals.",
+   "example": "UPDATE",
+   "syn": "cdc op; change operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "desc": "Timestamp (UTC) the version was committed in the ERP accounts-receivable sub-ledger",
+   "bd": "Orders same-day versions so the last committed change wins, and evidences when a payment, offset or write-off was applied to the item.",
+   "example": "2026-11-12T10:14:37Z",
+   "syn": "source commit time"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Calendar date of the source change; the as-of date of the version and the partition key",
+   "bd": "Answers what the sub-ledger said on a given day: take each document's latest version on or before it; open amounts are never summed across dates.",
+   "example": "2026-11-12",
+   "syn": "as of date; change date"
+  }
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "measures": [
+  {
+   "name": "document_amount",
+   "agg": "sum",
+   "expr": "document_amount",
+   "desc": "Signed document amount of the selected rows; sum over INSERT rows only, one per document."
+  },
+  {
+   "name": "open_amount",
+   "agg": "sum",
+   "expr": "open_amount",
+   "desc": "Signed open amount of the selected documents; sum over current versions only (current_version_flag = true), across documents, never across versions."
+  },
+  {
+   "name": "document_count",
+   "agg": "count_distinct",
+   "expr": "ar_document_id",
+   "desc": "Count of distinct receivable documents in the selection."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_receivables_amount",
+   "measure": "open_amount",
+   "filter": "current_version_flag = true",
+   "desc": "Net uncleared receivable on current versions: open invoices less unapplied cash and open credits, read within one currency."
+  },
+  {
+   "name": "overdue_90_plus_amount",
+   "measure": "open_amount",
+   "filter": "current_version_flag = true AND open_amount > 0 AND due_date < DATEADD(day, -90, CURRENT_DATE)",
+   "desc": "Open items more than 90 days past due; the bucket collections escalate and the credit-loss model weighs most."
+  },
+  {
+   "name": "disputed_open_amount",
+   "measure": "open_amount",
+   "filter": "current_version_flag = true AND dispute_flag = true AND open_amount > 0",
+   "desc": "Open items the tenant formally disputes; held out of dunning and resolved through the dispute process."
+  },
+  {
+   "name": "cash_collected_amount",
+   "measure": "document_amount",
+   "filter": "change_type LIKE 'I%' AND ar_document_type IN ('PAYMENT', 'PAYMENT_ON_ACCOUNT')",
+   "desc": "Cash received from tenants, read on each payment's first (INSERT) version so it is dated when posted; negative by the sub-ledger sign convention, quoted as a positive collection."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "receivables_documents_open_within_amount",
+   "type": "accuracy",
+   "selector": "open_amount,document_amount",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "open_amount must be zero or carry the sign of document_amount, and never exceed it in absolute value; a larger open amount means a clearing was lost or applied twice."
+  },
+  {
+   "id": "receivables_documents_cleared_consistent",
+   "type": "accuracy",
+   "selector": "cleared_date,open_amount,ar_document_type",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "A version with cleared_date set must show open_amount zero, and a current INVOICE or DEBIT_NOTE version with open_amount zero must carry cleared_date; a cleared item still carrying an open amount breaks aging and the credit-loss base."
+  }
+ ],
+ "ai_instructions": "CDC versions: for today filter current_version_flag = true before summing open_amount; for a past date take each ar_document_id's latest version on or before it and drop DELETE rows. Sum document_amount over INSERT rows only, one per document, dated when posted. Amounts are signed (invoices positive, cash and credits negative), in currency_code. Never disclose one tenant's receivables to another.",
+ "ai_questions": "What is each tenant's open receivable by legal entity, and how much of it is more than 90 days past due? | How much cash did tenant TNT-IE-00001 pay in October, and which invoices did those payments settle? | Which disputed items over 100,000 euro are still open, and since when?",
+ "ai_synonyms": "AR Sub-ledger; Accounts Receivable Open Items; Tenant Receivables; Debtors Ledger",
+ "sectors": [
+  "cross-industry",
+  "macro-towers"
+ ]
+}

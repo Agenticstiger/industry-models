@@ -1,0 +1,306 @@
+{
+ "ref": "DP306",
+ "name": "Costing Ledger Reconciliation",
+ "layer": "silver",
+ "schema_name": "revenue",
+ "table": "costing_ledger_reconciliation",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Patient-Level Costing",
+ "capability": "reconciling patient-level costing to the ledger before cost weights use it",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per costing year, cost centre and general-ledger account: ledger cost, costing adjustments, cost pool, allocation method and share allocated to patients, as at the year-end close.",
+ "description": "The costing year's tie-out between the health system's patient-level costs and its books. For each cost centre and general-ledger account it holds the posted ledger cost, the costing adjustments made outside the ledger, the costed pool after those adjustments, the cost pool and allocation method, the share allocated to patient-level activity and the difference that remains open. Costing teams and finance controllers work it at each year-end close, and DRG cost weights are set only from costs that reconcile here.",
+ "business_value": "Without the tie-out, cost weights are built from figures nobody has checked against the ledger, so a weight can drift from what the health system actually spent and the costing cannot be defended to the funder.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "costing-teams",
+  "finance-controllers",
+  "revenue-cycle-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5",
+  "Commission Decision 2012/21/EU Article 5(9)",
+  "System of Health Accounts 2011 (ICHA-HC)",
+  "System of Health Accounts 2011 (ICHA-FP)"
+ ],
+ "upstream_systems": "Cost accounting model (cost pools, allocation methods and costing adjustments, approved at each close), reconciled to the ERP general ledger and the management accounts (DP389, DP394)",
+ "taxonomy_lineage": "DP384, DP385, DP389, DP394 -> DP306 -> (no written reader yet); also read by DP312, DP320",
+ "consumes": [
+  [
+   "DP389",
+   "Posted general-ledger lines summed per cost centre and account for the costing year into ledger_cost_eur."
+  ],
+  [
+   "DP394",
+   "Monthly management-accounts actuals checked against the year's ledger total before the reconciliation is signed off."
+  ]
+ ],
+ "sectors": [
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "0 7 8 * *",
+ "build_desc": "Monthly dbt model on Databricks, run on the 8th for the costing year to date: sums posted DP389 lines per cost centre and account, adds the approved costing adjustments, derives the costed pool and the patient share from the allocation method, and sets reconciliation_status where the difference is zero.",
+ "partition_by": [
+  "costing_year_end_date"
+ ],
+ "columns": [
+  {
+   "name": "costing_reconciliation_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^CRL-[0-9]{4}-[0-9]{6}-[0-9]{6}$",
+   "desc": "Key built from the costing year and the cost centre and account numbers: 'CRL-', the year, the six-digit cost centre and the six-digit account",
+   "bd": "Holds one tie-out per cost centre and account for each costing year, so a cost weight traces back to the exact books it was reconciled to.",
+   "example": "CRL-2026-410220-612100",
+   "syn": "costing reconciliation key; reconciliation id"
+  },
+  {
+   "name": "costing_year",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "desc": "Costing year of the reconciliation as the fiscal year number, YYYY, the same numbering as the cost centre budget product",
+   "bd": "Keeps each year's costing apart so cost weights for one year are never built from another year's costs.",
+   "example": "2026",
+   "syn": "cost year; costing period year"
+  },
+  {
+   "name": "costing_year_end_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Last calendar day of the costing year; the time dimension and the partition key of the product",
+   "bd": "Dates the tie-out at the year end, when the ledger is closed and the cost collection is signed off.",
+   "example": "2026-12-31",
+   "syn": "costing year end; year-end date; as-at date"
+  },
+  {
+   "name": "cost_centre_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CC-[0-9]{6}$",
+   "fk": "DP384.cost_centre_id",
+   "desc": "Cost Centre Register (DP384) key of the cost centre whose cost is reconciled in the year",
+   "bd": "Places each reconciled cost with the cost centre that incurred it, which is where allocation to patient activity starts.",
+   "example": "CC-410220",
+   "syn": "cost centre; cost centre key; cost centre code"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GL-[0-9]{6}$",
+   "fk": "DP385.gl_account_id",
+   "desc": "General Ledger Account Register (DP385) key of the expense account whose posted cost is reconciled",
+   "bd": "Ties the costing to one ledger account, so each euro costed can be traced to the chart of accounts and the financial statements.",
+   "example": "GL-612100",
+   "syn": "ledger account; GL account; account code"
+  },
+  {
+   "name": "cost_pool",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "DIRECT_PATIENT_CARE",
+    "CLINICAL_SUPPORT",
+    "OVERHEAD",
+    "EDUCATION_AND_RESEARCH"
+   ],
+   "desc": "Cost pool the amount is costed into, from this product's list: DIRECT_PATIENT_CARE, CLINICAL_SUPPORT, OVERHEAD or EDUCATION_AND_RESEARCH",
+   "bd": "Stops shared overhead and clinical support being charged as if they were direct patient care, because each pool is spread by its own rule.",
+   "example": "CLINICAL_SUPPORT",
+   "syn": "cost pool; costing pool; pool type"
+  },
+  {
+   "name": "allocation_method",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "DIRECT",
+    "STEP_DOWN",
+    "ACTIVITY_DRIVEN"
+   ],
+   "desc": "How the pool's cost reaches patient activity: DIRECT is charged to the activity that used it, STEP_DOWN is spread through a cascade of support costs, ACTIVITY_DRIVEN is spread by a volume driver",
+   "bd": "Shows which rule set the patient share, so a change in the share traces to a change of method rather than to a change in activity.",
+   "example": "ACTIVITY_DRIVEN",
+   "syn": "allocation basis; spreading method; costing method"
+  },
+  {
+   "name": "ledger_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Sum in EUR of posted General Ledger Journal Line (DP389) amounts for the cost centre and account in the costing year, in ledger sign",
+   "bd": "The books' cost, the figure the costing must reproduce: a costing that does not tie to it cannot support a cost weight.",
+   "example": "1284530.75",
+   "syn": "ledger cost; posted cost; book cost"
+  },
+  {
+   "name": "costing_adjustment_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Signed EUR amount of the costing adjustments made outside the ledger, such as capital charges or accrual corrections, approved in the costing model",
+   "bd": "Shows how far the costing departs from the books; large adjustments are checked first because they move cost without a posting.",
+   "example": "-18420.00",
+   "syn": "costing adjustment; costing correction; non-ledger adjustment"
+  },
+  {
+   "name": "costed_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Total EUR cost in the pool after the ledger cost and the costing adjustments, before any share is allocated to patients",
+   "bd": "The amount shared out to activity. It must equal ledger cost plus adjustments, or the gap is shown as an open difference.",
+   "example": "1266110.75",
+   "syn": "costed total; costed amount; pool total"
+  },
+  {
+   "name": "allocated_to_patients_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Part of the costed cost allocated to patient-level activity in EUR, by the allocation method named on the row",
+   "bd": "The patient-level cost handed on to cost weights and patient cost reports; anything not allocated stays with the pool.",
+   "example": "1005512.40",
+   "syn": "patient cost; allocated cost; patient-level cost"
+  },
+  {
+   "name": "patient_share_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Patient share is a percentage from 0 to 100",
+   "desc": "Percentage of the costed cost allocated to patient-level activity: allocated_to_patients_eur divided by costed_cost_eur times 100; null when costed cost is zero",
+   "bd": "Shows how much of a pool reaches patients. A sharp change needs a method or activity explanation before the cost weights are used.",
+   "example": "79.38",
+   "syn": "patient share; patient allocation percentage; allocation share"
+  },
+  {
+   "name": "unreconciled_difference_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "EUR ledger cost plus costing adjustments minus costed cost; zero when the costing ties to the books, in ledger sign",
+   "bd": "The open gap between the costing and the accounts. A non-zero value stops the costing being used for cost weights until it is explained.",
+   "example": "0.00",
+   "syn": "reconciliation difference; tie-out difference; ledger gap"
+  },
+  {
+   "name": "reconciliation_status",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "RECONCILED",
+    "DIFFERENCE_OPEN"
+   ],
+   "desc": "RECONCILED when unreconciled_difference_eur is zero, DIFFERENCE_OPEN while it is not; set by the monthly build",
+   "bd": "Only RECONCILED costs may support a DRG cost weight, so this flag says whether the costing can be used at all.",
+   "example": "RECONCILED",
+   "syn": "reconciliation state; tie-out status"
+  },
+  {
+   "name": "last_reconciled_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the costing was last reconciled to the ledger and its status set",
+   "bd": "Shows whether a year's costing is current with the latest postings, which the cost weight review checks before use.",
+   "example": "2027-01-18T09:30:00Z",
+   "syn": "reconciled at; reconciliation time"
+  }
+ ],
+ "measures": [
+  {
+   "name": "ledger_cost_total_eur",
+   "agg": "sum",
+   "expr": "ledger_cost_eur",
+   "desc": "Ledger cost in EUR on the selected rows, for the costing year(s) selected."
+  },
+  {
+   "name": "costed_cost_total_eur",
+   "agg": "sum",
+   "expr": "costed_cost_eur",
+   "desc": "Costed cost in EUR on the selected rows, after costing adjustments and before patient allocation."
+  },
+  {
+   "name": "allocated_to_patients_total_eur",
+   "agg": "sum",
+   "expr": "allocated_to_patients_eur",
+   "desc": "Cost in EUR allocated to patient-level activity on the selected rows."
+  },
+  {
+   "name": "unreconciled_difference_total_eur",
+   "agg": "sum",
+   "expr": "unreconciled_difference_eur",
+   "desc": "Signed sum of open differences in EUR on the selected rows; zero means the costing ties to the books."
+  },
+  {
+   "name": "cost_centre_count",
+   "agg": "count_distinct",
+   "expr": "cost_centre_id",
+   "desc": "Count of distinct cost centres in the selection."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "patient_allocation_ratio",
+   "type": "ratio",
+   "numerator": "allocated_to_patients_total_eur",
+   "denominator": "costed_cost_total_eur",
+   "desc": "Share of costed cost allocated to patient-level activity across the selected rows, as a ratio; never sum patient_share_pct."
+  },
+  {
+   "name": "open_difference_eur",
+   "type": "simple",
+   "measure": "unreconciled_difference_total_eur",
+   "filter": "reconciliation_status = 'DIFFERENCE_OPEN'",
+   "desc": "Net EUR difference still open between the costing and the ledger, for cost centres and accounts not yet tied out."
+  },
+  {
+   "name": "open_difference_cost_centre_count",
+   "type": "simple",
+   "measure": "cost_centre_count",
+   "filter": "reconciliation_status = 'DIFFERENCE_OPEN'",
+   "desc": "Number of cost centre and account pairs whose costing does not yet tie to the ledger."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "costing_ledger_reconciliation_ties_to_ledger",
+   "type": "accuracy",
+   "selector": "ledger_cost_eur,costing_adjustment_eur,costed_cost_eur,unreconciled_difference_eur,reconciliation_status",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "unreconciled_difference_eur equals ledger_cost_eur plus costing_adjustment_eur minus costed_cost_eur, and reconciliation_status is RECONCILED only when that difference is zero."
+  }
+ ],
+ "ai_instructions": "One row per cost centre, account and costing year: sum money across rows of one costing year only. Never sum patient_share_pct or patient_allocation_ratio. Money is EUR in ledger sign. Only RECONCILED rows support a cost weight claim. Answer by cost pool, allocation method and year, never by patient.",
+ "ai_questions": "Which cost pools carry the largest open difference in costing year 2026? | What share of costed cost was allocated to patient-level activity in 2026, by cost pool? | How many cost centres still have an open reconciliation difference at the year end?",
+ "ai_synonyms": "Costing Reconciliation; Cost-to-Ledger Tie-Out; Patient Costing Reconciliation"
+}

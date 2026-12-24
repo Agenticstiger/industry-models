@@ -1,0 +1,930 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP351 | Parcel, Express and Last Mile
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.parcel_last_mile.delivery_point_profile (Delta)
+# Lineage   : Address validation, recipient preference store, DP339, DP340, DP344, DP348, DP349, DP408 -> DP351 -> DP460 (R2 delivery outcome prediction); address repair use case
+# Grain     : One row per delivery point (one validated delivery address, residential or business, that received a parcel in the last two years) as at its latest daily rebuild
+# Standards : Regulation (EU) 2016/679 (GDPR); ISO 3166-1
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_parcel_last_mile.delivery_point_profile_v1
+name: Delivery Point Profile
+description: 'Current profile of each place the parcel network delivers to, keyed on a parcel-owned delivery point:
+  postcode, serving depot, last address validation, pointers to the driver-corrected location, access notes and
+  a standing safe-place consent kept in the restricted personal-data port, and its parcels, failed attempts and
+  missorts over 90 days. Business points link to the Postal Address Register; residential addresses never do. GDPR
+  basis: delivery contract or legitimate interest. Parcel operations only, never CVM.'
+domain: Parcel, Express and Last Mile
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- parcel-last-mile
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp351
+  taxonomy-domain: parcel_last_mile
+  industry: shipping-logistics
+  layer: silver
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P2Y
+  owner-team: sl-parcel
+  business-value: Without a profile per delivery point, an address that sent parcels to the wrong depot or failed
+    at the door is never repaired, the next parcel repeats the missort, and what drivers learnt about the entrance
+    is lost with the shift.
+  grain: One row per delivery point (one validated delivery address, residential or business, that received a parcel
+    in the last two years) as at its latest daily rebuild
+  consumers: last-mile-dispatchers, parcel-network-managers, data-stewards, data-protection-officers
+  generated-by: industry-models
+  standards: Regulation (EU) 2016/679 (GDPR); ISO 3166-1
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-parcel
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-parcel'
+    oncall: sl-parcel-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Parcel, Express and Last Mile
+    subdomain: Delivery Outcome, Returns and Claims
+    businessCapability: what the network knows about each delivery address, kept for the next parcel
+    valueStream: Customer
+exposes:
+- exposeId: delivery_point_profile
+  title: Delivery Point Profile
+  description: 'Without a profile per delivery point, an address that sent parcels to the wrong depot or failed
+    at the door is never repaired, the next parcel repeats the missort, and what drivers learnt about the entrance
+    is lost with the shift. Grain: One row per delivery point (one validated delivery address, residential or business,
+    that received a parcel in the last two years) as at its latest daily rebuild'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - parcel-last-mile
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P2Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: parcel_last_mile
+      table: delivery_point_profile
+      region: eu-central-1
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: delivery_point_id
+      type: STRING
+      required: true
+      description: 'Group surrogate for one delivery point: DPT- plus 9 digits, minted when the address validation
+        service first matches a parcel to a new address; never reused'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Delivery Point ID
+      businessDefinition: The parcel network's own key for a place it delivers to, so a repair or a driver's note
+        follows every later parcel without holding the address in analytics.
+      validationRules:
+      - type: regex
+        constraint: ^DPT-[0-9]{9}$
+        message: Value must match pattern ^DPT-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: DPT-000412771
+        synonyms: delivery point id; delivery address key
+    - name: delivery_point_type_code
+      type: STRING
+      required: true
+      description: Whether the point is a private household or a business address, the same two values as DP347
+        delivery_stop_type_code
+      sensitivity: internal
+      businessName: Delivery Point Type Code
+      businessDefinition: RESIDENTIAL points are personal data and have the most failed attempts; BUSINESS points
+        link to the Postal Address Register and fail mostly on opening hours.
+      validationRules:
+      - type: enum
+        constraint: RESIDENTIAL,BUSINESS
+        message: 'Value must be one of: RESIDENTIAL, BUSINESS'
+      tags:
+      - dimension
+      labels:
+        example: RESIDENTIAL
+        synonyms: point type; address type
+    - name: address_id
+      type: STRING
+      required: false
+      description: Postal Address Register (DP408) key of a BUSINESS point's validated address; always null for
+        RESIDENTIAL points, whose addresses never enter DP408
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Address ID
+      businessDefinition: Lets a business point share the one checked address the Location Register and documents
+        use, so a correction made by stewards reaches the parcel network too.
+      validationRules:
+      - type: regex
+        constraint: ^ADR-[0-9]{9}$
+        message: Value must match pattern ^ADR-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: ADR-000412771
+        synonyms: address key; business address
+        references: bronze.sl_reference.postal_address_register_v1.address_id
+    - name: address_ref
+      type: STRING
+      required: false
+      description: Pseudonymous reference to a RESIDENTIAL point's address in the restricted personal-data port;
+        never the address itself; null for BUSINESS points
+      sensitivity: pii
+      businessName: Address Ref
+      businessDefinition: Lets dispatchers and address stewards open the household's address to repair it, while
+        analytics see only the point key.
+      labels:
+        example: RAD-5E2B7A90
+        synonyms: residential address reference; address pointer
+    - name: destination_postcode
+      type: STRING
+      required: false
+      description: Validated postal code of the point, without street or house number, as in DP347 and DP348; null
+        where the country has no postcodes
+      sensitivity: pii
+      businessName: Destination Postcode
+      businessDefinition: Sets the sort rule and depot that serve the point and shows where address defects cluster;
+        personal data in combination, so readers are limited.
+      labels:
+        example: 1011 AB
+        synonyms: postcode; postal code; ZIP code
+    - name: country_code
+      type: STRING
+      required: true
+      description: ISO 3166-1 alpha-2 country of the delivery point
+      sensitivity: none
+      semanticType: country_code
+      businessName: Country Code
+      businessDefinition: Sets the national postal reference the point is checked against and splits address quality
+        by delivering market.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}$
+        message: Value must match pattern ^[A-Z]{2}$
+      tags:
+      - dimension
+      labels:
+        example: NL
+        synonyms: country; delivery country
+    - name: delivery_network_node_id
+      type: STRING
+      required: false
+      description: Depot that serves the point under the sort plan in force (DP344 rule for its postcode); null
+        when no rule covers the postcode
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Delivery Network Node ID
+      businessDefinition: Assigns each point's repair work and failed attempts to the depot that delivers there;
+        a null depot is a postcode the sort plan misses.
+      validationRules:
+      - type: regex
+        constraint: ^NODE-[0-9]{4}$
+        message: Value must match pattern ^NODE-[0-9]{4}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: NODE-0388
+        synonyms: serving depot; delivery depot
+        references: bronze.sl_parcel_last_mile.parcel_network_node_register_v1.network_node_id
+    - name: validation_status
+      type: STRING
+      required: true
+      description: Result of the last check of the point's address against national postal reference data, the DP408
+        list
+      sensitivity: none
+      businessName: Validation Status
+      businessDefinition: MATCHED as entered, CORRECTED fixed by the check, AMBIGUOUS several candidates, UNMATCHED
+        not found; AMBIGUOUS and UNMATCHED points form the repair queue before the next parcel is sorted.
+      validationRules:
+      - type: enum
+        constraint: MATCHED,CORRECTED,AMBIGUOUS,UNMATCHED
+        message: 'Value must be one of: MATCHED, CORRECTED, AMBIGUOUS, UNMATCHED'
+      tags:
+      - dimension
+      labels:
+        example: CORRECTED
+        synonyms: address validation result; check status
+    - name: verified_date
+      type: DATE
+      required: false
+      description: Date the point's address was last checked against the postal reference data or confirmed at the
+        door; null if never checked
+      sensitivity: none
+      businessName: Verified Date
+      businessDefinition: Shows how fresh the check is; points not checked since new streets or renumbering are
+        re-run before the peak season.
+      labels:
+        example: '2026-11-18'
+        synonyms: last verified; validation date
+    - name: corrected_geocode_ref
+      type: STRING
+      required: false
+      description: Pointer to a corrected delivery location (the real entrance) set by a driver or the validation
+        service and held in the restricted port; null when none was needed
+      sensitivity: pii
+      businessName: Corrected Geocode Ref
+      businessDefinition: Sends the next driver to the door that works rather than the map pin, the commonest fix
+        for a point that keeps failing.
+      labels:
+        example: GEO-3D91B6E2
+        synonyms: corrected location; entrance pin
+    - name: access_note_ref
+      type: STRING
+      required: false
+      description: Pointer to the point's access notes (gate or door codes, which entrance, where to ring) held
+        in the restricted port; null when there are none
+      sensitivity: restricted
+      businessName: Access Note Ref
+      businessDefinition: Door codes are security detail as well as personal data, so only dispatchers open them,
+        and only for delivery to this point.
+      labels:
+        example: ACN-0F4C2A77
+        synonyms: access note; delivery instructions
+    - name: safe_place_consent_flag
+      type: BOOLEAN
+      required: true
+      description: True while a recipient's standing consent to leave parcels in a safe place at this point is in
+        force (the standing preference behind DP350 SAFE_PLACE rows)
+      sensitivity: pii
+      businessName: Safe Place Consent Flag
+      businessDefinition: Allows a delivery without anyone at home instead of a failed attempt; it ends the day
+        the consent is withdrawn.
+      labels:
+        example: 'false'
+        synonyms: safe place consent; leave-safe permission
+    - name: parcel_count_90d
+      type: INTEGER
+      required: true
+      description: Parcels addressed to the point and created in the 90 days to profile_date, from the Parcel Register
+      sensitivity: internal
+      businessName: Parcel Count 90D
+      businessDefinition: The volume that depends on the address being right; it ranks the repair queue so the busiest
+        broken points are fixed first.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Count cannot be negative
+      labels:
+        example: '14'
+        synonyms: parcels last 90 days; parcel volume
+    - name: failed_attempt_count_90d
+      type: INTEGER
+      required: true
+      description: Delivery attempts at the point with outcome FAILED in the 90 days to profile_date, from the Proof
+        of Delivery Register
+      sensitivity: internal
+      businessName: Failed Attempt Count 90D
+      businessDefinition: Repeated failures at one point signal a wrong pin, a missing access note or an absent
+        recipient, each with its own fix.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Count cannot be negative
+      labels:
+        example: '3'
+        synonyms: failed attempts last 90 days; failed deliveries
+    - name: missorted_parcel_count_90d
+      type: INTEGER
+      required: true
+      description: Parcels to the point in the 90 days to profile_date that arrived at a depot other than the serving
+        one and were sent on (DP340 HUB_ARRIVED against DP344)
+      sensitivity: internal
+      businessName: Missorted Parcel Count 90D
+      businessDefinition: An address that keeps sending parcels to the wrong depot costs a re-sort and usually the
+        promised day; it is the first fix the address repair makes.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Count cannot be negative
+      labels:
+        example: '1'
+        synonyms: missorts last 90 days; re-sorted parcels
+    - name: profile_date
+      type: DATE
+      required: true
+      description: Date of the daily rebuild the row comes from; the end of the 90-day window of every count on
+        the row
+      sensitivity: none
+      businessName: Profile Date
+      businessDefinition: Dates the profile; the table holds the latest rebuild only, so a point is counted once
+        and its 90-day counts are never added across days.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-13'
+        synonyms: as of date; profile date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: delivery_point_profile_key_unique
+        type: uniqueness
+        selector: delivery_point_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (delivery_point_id) must be unique per record.
+      - id: delivery_point_profile_required_complete
+        type: completeness
+        selector: delivery_point_type_code,country_code,validation_status,safe_place_consent_flag,parcel_count_90d,failed_attempt_count_90d,missorted_parcel_count_90d,profile_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: delivery_point_profile_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: delivery_point_profile_delivery_point_id_valid
+        type: valid_values
+        selector: delivery_point_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^DPT-[0-9]{9}$.
+      - id: delivery_point_profile_delivery_point_type_code_valid
+        type: valid_values
+        selector: delivery_point_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: RESIDENTIAL, BUSINESS.'
+      - id: delivery_point_profile_address_id_valid
+        type: valid_values
+        selector: address_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ADR-[0-9]{9}$.
+      - id: delivery_point_profile_country_code_valid
+        type: valid_values
+        selector: country_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}$.
+      - id: delivery_point_profile_delivery_network_node_id_valid
+        type: valid_values
+        selector: delivery_network_node_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^NODE-[0-9]{4}$.
+      - id: delivery_point_profile_validation_status_valid
+        type: valid_values
+        selector: validation_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MATCHED, CORRECTED, AMBIGUOUS, UNMATCHED.'
+      - id: delivery_point_profile_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: delivery_point_profile_address_id_ref
+        type: valid_values
+        selector: address_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null address_id must exist in Postal Address Register (DP408).
+      - id: delivery_point_profile_delivery_network_node_id_ref
+        type: valid_values
+        selector: delivery_network_node_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null delivery_network_node_id must exist in Parcel Network Node Register (DP339).
+      - id: delivery_point_missorts_within_parcels
+        type: accuracy
+        selector: missorted_parcel_count_90d,parcel_count_90d
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: missorted_parcel_count_90d never exceeds parcel_count_90d; more missorts than parcels means
+          a parcel was matched to two points.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-parcel
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-last-mile-dispatchers
+      - group:sl-parcel-network-managers
+      - group:sl-data-stewards
+      - group:sl-data-protection-officers
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-parcel_last_mile-pipeline
+      columnRestrictions:
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - destination_postcode
+        - corrected_geocode_ref
+        - safe_place_consent_flag
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - access_note_ref
+        access: deny
+        tags:
+        - restricted
+        - ai-agents
+      - principal: group:sl-parcel-network-managers
+        columns:
+        - destination_postcode
+        - corrected_geocode_ref
+        - safe_place_consent_flag
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-data-protection-officers
+        columns:
+        - destination_postcode
+        - corrected_geocode_ref
+        - safe_place_consent_flag
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-parcel-network-managers
+        columns:
+        - access_note_ref
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-data-protection-officers
+        columns:
+        - access_note_ref
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-last-mile-dispatchers
+        columns:
+        - address_ref
+        access: mask
+        mask: nullify
+        tags:
+        - pii
+        - masked
+      - principal: group:sl-parcel-network-managers
+        columns:
+        - address_ref
+        access: mask
+        mask: nullify
+        tags:
+        - pii
+        - masked
+      - principal: group:sl-data-stewards
+        columns:
+        - address_ref
+        access: mask
+        mask: nullify
+        tags:
+        - pii
+        - masked
+      - principal: group:sl-data-protection-officers
+        columns:
+        - address_ref
+        access: mask
+        mask: nullify
+        tags:
+        - pii
+        - masked
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - address_ref
+        access: deny
+        tags:
+        - pii
+        - masked
+        - ai-agents
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: What the network knows about each delivery address, kept for the next parcel within the
+        Parcel, Express and Last Mile domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: delivery_point_profile_semantic_model
+    description: 'Business semantics of Delivery Point Profile (DP351) for analysts, BI tools and AI agents. Grain:
+      One row per delivery point (one validated delivery address, residential or business, that received a parcel
+      in the last two years) as at its latest daily rebuild Exports to an Open Semantic Interchange (Apache Ossie
+      0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: profile_date
+    entities:
+    - name: delivery_point_id
+      type: primary
+      expr: delivery_point_id
+      description: Primary key. One row per delivery point (one validated delivery address, residential or business,
+        that received a parcel in the last two years) as at its latest daily rebuild
+    - name: address_id
+      type: foreign
+      expr: address_id
+      description: References Postal Address Register (DP408); joins to its primary entity of the same name. Postal
+        Address Register (DP408) key of a BUSINESS point's validated address; always null for RESIDENTIAL points,
+        whose addresses never enter DP408
+    - name: delivery_network_node_id
+      type: foreign
+      expr: delivery_network_node_id
+      description: References Parcel Network Node Register (DP339); joins to its primary entity of the same name.
+        Depot that serves the point under the sort plan in force (DP344 rule for its postcode); null when no rule
+        covers the postcode
+    dimensions:
+    - name: delivery_point_type_code
+      type: categorical
+      expr: delivery_point_type_code
+      description: Whether the point is a private household or a business address, the same two values as DP347
+        delivery_stop_type_code
+    - name: country_code
+      type: categorical
+      expr: country_code
+      description: ISO 3166-1 alpha-2 country of the delivery point
+    - name: validation_status
+      type: categorical
+      expr: validation_status
+      description: Result of the last check of the point's address against national postal reference data, the DP408
+        list
+    - name: profile_date
+      type: time
+      expr: profile_date
+      description: Date of the daily rebuild the row comes from; the end of the 90-day window of every count on
+        the row
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: delivery_point_count
+      description: Count of distinct delivery points in the selection.
+      agg: count_distinct
+      expr: delivery_point_id
+      createMetric: false
+      aggTimeDimension: profile_date
+    - name: parcels_90d_total
+      description: Parcels to the selected points in the 90 days to the profile date.
+      agg: sum
+      expr: parcel_count_90d
+      createMetric: false
+      aggTimeDimension: profile_date
+    - name: failed_attempts_90d_total
+      description: Failed delivery attempts at the selected points in the 90 days to the profile date.
+      agg: sum
+      expr: failed_attempt_count_90d
+      createMetric: false
+      aggTimeDimension: profile_date
+    - name: missorted_parcels_90d_total
+      description: Missorted parcels to the selected points in the 90 days to the profile date.
+      agg: sum
+      expr: missorted_parcel_count_90d
+      createMetric: false
+      aggTimeDimension: profile_date
+    metrics:
+    - name: repair_queue_point_count
+      description: Delivery points whose address failed validation and waits for a steward or a driver's fix; the
+        address repair backlog.
+      type: simple
+      measure: delivery_point_count
+      filter: validation_status IN ('AMBIGUOUS', 'UNMATCHED')
+      owner: sl-parcel
+    - name: points_with_missort_count
+      description: Delivery points with at least one missorted parcel in the last 90 days; the worklist that address
+        repair before sorting targets.
+      type: simple
+      measure: delivery_point_count
+      filter: missorted_parcel_count_90d > 0
+      owner: sl-parcel
+    - name: missorted_parcel_share
+      description: Share of parcels to the selected points that were missorted in the last 90 days, by depot or
+        point type; a rate, never summed.
+      type: ratio
+      numerator: missorted_parcels_90d_total
+      denominator: parcels_90d_total
+      owner: sl-parcel
+    - name: failed_attempts_per_parcel
+      description: Failed attempts per parcel at the selected points over the last 90 days, by depot or point type;
+        a rate, never summed.
+      type: ratio
+      numerator: failed_attempts_90d_total
+      denominator: parcels_90d_total
+      owner: sl-parcel
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per delivery point (one validated delivery address, residential or business, that received
+        a parcel in the last two years) as at its latest daily rebuild
+      ai-instructions: One row per delivery point from the latest daily rebuild; counts cover the 90 days to profile_date.
+        Sum counts across points only. Never output address_ref, destination_postcode, corrected_geocode_ref, access_note_ref
+        or the safe-place flag, never rank or profile households, and never use the profile for CVM, marketing,
+        pricing or credit. Residential points have no address_id.
+      ai-example-questions: How many delivery points served by depot NODE-0388 wait in the address repair queue?
+        | What share of parcels to residential points was missorted in the last 90 days, by depot? | How many business
+        delivery points had at least one missorted parcel in the last 90 days?
+      ai-synonyms: Delivery Address Profile; Delivery Point Register; Address Knowledge Base; Doorstep Profile
+  lifecycle:
+    state: preview
+    retention: P2Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp351_delivery_point_profile.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: silver.sl_parcel_last_mile.parcel_register_v1
+  exposeId: parcel_register
+  versionConstraint: ^1.0.0
+  purpose: Parcels addressed to each point in the last 90 days, with their delivery depot, the base of every per-point
+    rate.
+  tags:
+  - derivation-input
+- productId: silver.sl_parcel_last_mile.proof_of_delivery_register_v1
+  exposeId: proof_of_delivery_register
+  versionConstraint: ^1.0.0
+  purpose: Delivery attempts on those parcels, counted as failed attempts at the point when the outcome is FAILED.
+  tags:
+  - derivation-input
+- productId: bronze.sl_parcel_last_mile.parcel_event_stream_v1
+  exposeId: parcel_event_stream
+  versionConstraint: ^1.0.0
+  purpose: HUB_ARRIVED scans of those parcels, read to find parcels that reached a depot other than the one serving
+    the point.
+  tags:
+  - derivation-input
+- productId: bronze.sl_parcel_last_mile.parcel_sort_plan_register_v1
+  exposeId: parcel_sort_plan_register
+  versionConstraint: ^1.0.0
+  purpose: Sort rules in force, which assign the point's postcode to its serving depot and show postcodes no rule
+    covers.
+  tags:
+  - derivation-input
+- productId: bronze.sl_reference.postal_address_register_v1
+  exposeId: postal_address_register
+  versionConstraint: ^1.0.0
+  purpose: Column address_id is a foreign key into DP408, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_parcel_last_mile.parcel_network_node_register_v1
+  exposeId: parcel_network_node_register
+  versionConstraint: ^1.0.0
+  purpose: Column delivery_network_node_id is a foreign key into DP339, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_parcel_last_mile.parcel_delivery_outcome_prediction_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.sl_parcel_last_mile.parcel_register_v1
+    exposeId: parcel_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_parcel_last_mile.proof_of_delivery_register_v1
+    exposeId: proof_of_delivery_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_parcel_last_mile.parcel_event_stream_v1
+    exposeId: parcel_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_parcel_last_mile.parcel_sort_plan_register_v1
+    exposeId: parcel_sort_plan_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_reference.postal_address_register_v1
+    exposeId: postal_address_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_parcel_last_mile.parcel_network_node_register_v1
+    exposeId: parcel_network_node_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: dbt build over the parcel and attempt registers, the scan stream and the sort plan, with the
+      address validation service's parcel matches and the recipient preference store landed in the restricted personal-data
+      port
+    taxonomy-lineage: Address validation, recipient preference store, DP339, DP340, DP344, DP348, DP349, DP408 ->
+      DP351 -> DP460 (R2 delivery outcome prediction); address repair use case
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-parcel
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P2Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp351_delivery_point_profile.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp351_delivery_point_profile.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-last-mile-dispatchers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-parcel-network-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-protection-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-parcel_last_mile-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: delivery_point_profile
+    rules:
+    - id: delivery_point_address_link_by_type
+      type: accuracy
+      selector: delivery_point_type_code,address_id,address_ref
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: BUSINESS points carry address_id and RESIDENTIAL points carry address_ref with a null address_id,
+        so no household address ever reaches the Postal Address Register.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: delivery_point_type_code (STRING), address_id
+        (STRING), address_ref (STRING)'

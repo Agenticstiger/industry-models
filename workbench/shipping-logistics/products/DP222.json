@@ -1,0 +1,348 @@
+{
+ "ref": "DP222",
+ "name": "Customs Hold Rate KPI",
+ "layer": "gold",
+ "schema_name": "customs_trade",
+ "table": "customs_hold_rate_kpi",
+ "domain": "Customs and Trade Compliance",
+ "domain_code": "customs_trade",
+ "subdomain": "Holds, Transit and Temporary Storage",
+ "capability": "measuring entry hold rates by source per lane group, customs place and month",
+ "value_stream": "Risk",
+ "owner_team": "sl-customs",
+ "grain": "One row per commercial lane group per customs place (the UN/LOCODE of the office or border post) per calendar month, keyed on customs_kpi_id: accepted import declarations lodged and holds placed on goods entering the Union in the month, holds split by source; months are rebuilt daily until final",
+ "description": "Monthly hold rates on goods entering the Union per commercial lane group and customs place (UN/LOCODE): accepted import declarations lodged, declarations held, and holds placed split by source (customs control, ICS2 referral, other border agency), with customs document holds and the hours to lift. Built from the Customs Hold Register and the Customs Declaration Register under the Union Customs Code; customs and compliance use it as the baseline that proves each hold-reduction fix.",
+ "business_value": "Without a measured rate per lane and place, the group cannot tell whether holds rise because volume grew or because its own paperwork got worse, nor prove that a fix on one lane cut customs document holds, so hold reduction stays anecdote.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "customs-brokers",
+  "trade-compliance-officers",
+  "control-tower-analysts",
+  "executives",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EU) No 952/2013 (Union Customs Code)",
+  "Implementing Regulation (EU) 2021/414 (ICS2 technical arrangements)",
+  "UN/LOCODE"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, daily dbt) from the Customs Hold Register (DP205) and the Customs Declaration Register (DP204), with lanes from the Shipment Master (DP179) and places from the Location Register (DP399)",
+ "taxonomy_lineage": "DP179, DP204, DP205, DP399 -> DP222 (no reader yet; the customs-hold-reduction use case reads it)",
+ "sectors": [
+  "forwarding-customs"
+ ],
+ "derived": true,
+ "build_schedule": "15 5 * * *",
+ "build_desc": "Daily dbt model on Databricks. Declarations: DP204 IMPORT declarations in status ACCEPTED, UNDER_CONTROL or RELEASED, by month of lodged_at and the UN/LOCODE (DP399) of customs_office_location_id; held when any DP205 hold links to them. Holds: DP205 holds by month of hold_opened_at and the UN/LOCODE of authority_location_id, left out when linked to an EXPORT or RE_EXPORT declaration. Lane group: origin and destination UN/LOCODE of the job (DP179, DP399; a hold takes its own job, else its declaration's) in the pricing team's mapping DP245 uses; UNMAPPED with no job or no match. Months not final are rebuilt daily; a month turns final when all its holds are lifted or six months after it ends.",
+ "consumes": [
+  [
+   "DP205",
+   "Holds on containers, units and consignments: source, reason, placing office or post, job, linked declaration, placement and lift times; the base of every hold count and of the hours on hold."
+  ],
+  [
+   "DP204",
+   "Import declarations: direction, status, office of lodgement, job and lodgement time; the base of the declaration counts, and the direction that keeps export holds out."
+  ],
+  [
+   "DP179",
+   "Origin and destination of the job behind a declaration or hold, mapped to its commercial lane group."
+  ],
+  [
+   "DP399",
+   "UN/LOCODE of the customs office or border post, the place of the row, and of the job's origin and destination for the lane-group mapping."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "customs_kpi_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^CKP-[0-9]{6}-[0-9]{8}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate of one lane group, customs place and month row: CKP, the year and month, and an eight-digit sequence; kept on rebuild by merging on the unique key",
+   "bd": "Reference a hold review or an action plan cites for one lane at one place in one month, so the baseline a fix is measured against stays the same row.",
+   "example": "CKP-202611-00004127",
+   "syn": "customs KPI row id; hold rate key"
+  },
+  {
+   "name": "month_start",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "First day of the calendar month (UTC) the declarations were lodged in (DP204 lodged_at) and the holds placed in (DP205 hold_opened_at); the period and partition key",
+   "bd": "Months are compared to see whether a fix on a lane or at a place held; a month still moves daily until month_final_flag is true.",
+   "example": "2026-11-01",
+   "syn": "hold month; reporting month; period"
+  },
+  {
+   "name": "lane_group_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Commercial lane group the job's origin and destination (DP179, DP399 UN/LOCODE) map to in the pricing team's mapping (DP245's name; no governed list yet); UNMAPPED with no job or no match",
+   "bd": "Reads hold rates on the lanes the group sells, so a lane with many document holds is fixed with its origin offices and shippers; a large UNMAPPED row means the mapping needs extending.",
+   "example": "EU-ASIA-NORTH",
+   "syn": "lane group; trade lane"
+  },
+  {
+   "name": "customs_place_unlocode",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "none",
+   "regex": "^[A-Z]{2}[A-Z2-9]{3}$",
+   "desc": "UN/LOCODE (DP399) of the customs office where the declarations were lodged and of the office or post that placed the holds; null where the location has none, kept as its own row",
+   "bd": "The port, airport, border crossing or inland clearance place the rate belongs to, so the offices and border posts of one port are read together and places compared.",
+   "example": "NLRTM",
+   "syn": "customs place; port of entry; port"
+  },
+  {
+   "name": "import_declaration_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Accepted import declarations (DP204 IMPORT, status ACCEPTED, UNDER_CONTROL or RELEASED) lodged in the month at the place for jobs of the lane group",
+   "bd": "The volume holds are measured against: holds rising on flat volume is a quality problem, on rising volume it may not be. The group's brokerage volume, so confidential.",
+   "example": "2140",
+   "syn": "import declarations; declarations lodged; clearance volume"
+  },
+  {
+   "name": "held_declaration_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Import declarations of the row with at least one DP205 hold of any source linked to them by customs_declaration_id",
+   "bd": "The share of declarations held, the classic control rate, divides this by the declaration count; it differs from the hold counts, which include holds placed before any declaration.",
+   "example": "96",
+   "syn": "held declarations; controlled declarations"
+  },
+  {
+   "name": "entry_hold_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Holds (DP205) placed in the month at the place on goods of the lane group entering the Union, any source; holds linked to an export or re-export declaration are left out",
+   "bd": "Every hold the row's goods met at entry, the total the three source counts split; with the declaration count it gives holds per 1,000 declarations.",
+   "example": "131",
+   "syn": "entry holds; holds placed; total holds"
+  },
+  {
+   "name": "customs_control_hold_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Entry holds of the row placed by customs itself (DP205 hold_source_code CUSTOMS): document requests, physical examinations, risk and security selections",
+   "bd": "Customs' own controls, where the group's declarations and documents are judged; the rate the brokerage desks can move most by lodging complete, correct data.",
+   "example": "74",
+   "syn": "customs control holds; customs holds"
+  },
+  {
+   "name": "ics2_referral_hold_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Entry holds of the row raised as ICS2 referrals (DP205 hold_source_code ICS2_REFERRAL), whatever the risk-analysis outcome; the outcomes stay restricted in DP205",
+   "bd": "Holds that start from entry summary data before or at loading or arrival; a high rate on a lane points at ENS filing quality (DP220), not at the import declaration.",
+   "example": "41",
+   "syn": "ICS2 referrals; ICS2 risk holds"
+  },
+  {
+   "name": "other_agency_hold_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Entry holds of the row placed by a non-customs border agency (DP205 hold_source_code OTHER_BORDER_AGENCY), such as a sanitary and phytosanitary border control post",
+   "bd": "Holds the customs desk cannot lift alone; a high rate on a lane calls for earlier notifications and certificates from shippers, not better declarations.",
+   "example": "16",
+   "syn": "border agency holds; other agency holds"
+  },
+  {
+   "name": "customs_document_hold_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Customs control holds of the row with DP205 hold_reason_code DOCUMENT, where customs asked for documents: the filter of DP205's customs_import_hold_count",
+   "bd": "The holds the group's own paperwork can prevent, the lever of hold reduction; their share of all entry holds is the own-document cause share the use case values.",
+   "example": "38",
+   "syn": "document holds; customs document requests"
+  },
+  {
+   "name": "closed_hold_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Entry holds of the row lifted by the build time (DP205 hold_closed_at set); a hold still open counts here only once lifted",
+   "bd": "The base of the mean time to lift; read against entry_hold_count, a gap that stays open late in a month's life means holds that drag on and build demurrage.",
+   "example": "124",
+   "syn": "lifted holds; closed holds"
+  },
+  {
+   "name": "closed_hold_hours",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Hours on hold cannot be negative",
+   "desc": "Sum over the row's lifted holds of hold_closed_at minus hold_opened_at (DP205), in hours",
+   "bd": "Total time goods sat on hold; divided by closed_hold_count it gives the mean hours to lift, the driver of desk effort and of box-days beyond free time.",
+   "example": "3906.50",
+   "syn": "hours on hold; hold hours; time to lift"
+  },
+  {
+   "name": "month_final_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "none",
+   "desc": "True once the month has ended and every hold opened in it is lifted, or six months after the month ended; false while figures can still move",
+   "bd": "Only final months serve as baselines for a hold-reduction case; an open month is month-to-date and is never ranked against final ones.",
+   "example": "true",
+   "syn": "final month flag; month closed"
+  }
+ ],
+ "partition_by": [
+  "month_start"
+ ],
+ "unique": [
+  "customs_kpi_id",
+  "lane_group_code",
+  "customs_place_unlocode",
+  "month_start"
+ ],
+ "measures": [
+  {
+   "name": "import_declarations",
+   "agg": "sum",
+   "expr": "import_declaration_count",
+   "desc": "Accepted import declarations lodged; a flow, additive across lane groups, places and months."
+  },
+  {
+   "name": "held_declarations",
+   "agg": "sum",
+   "expr": "held_declaration_count",
+   "desc": "Import declarations with at least one hold linked to them."
+  },
+  {
+   "name": "entry_holds",
+   "agg": "sum",
+   "expr": "entry_hold_count",
+   "desc": "Holds placed on goods entering the Union, all sources."
+  },
+  {
+   "name": "customs_control_holds",
+   "agg": "sum",
+   "expr": "customs_control_hold_count",
+   "desc": "Holds placed by customs itself."
+  },
+  {
+   "name": "ics2_referral_holds",
+   "agg": "sum",
+   "expr": "ics2_referral_hold_count",
+   "desc": "Holds raised as ICS2 referrals."
+  },
+  {
+   "name": "other_agency_holds",
+   "agg": "sum",
+   "expr": "other_agency_hold_count",
+   "desc": "Holds placed by non-customs border agencies."
+  },
+  {
+   "name": "customs_document_holds",
+   "agg": "sum",
+   "expr": "customs_document_hold_count",
+   "desc": "Customs holds where customs asked for documents."
+  },
+  {
+   "name": "closed_holds",
+   "agg": "sum",
+   "expr": "closed_hold_count",
+   "desc": "Entry holds lifted by the build time, the base of the mean hours to lift."
+  },
+  {
+   "name": "hours_on_hold",
+   "agg": "sum",
+   "expr": "closed_hold_hours",
+   "desc": "Hours the lifted holds lasted, summed; divide by closed_holds for the mean, never average row means."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "customs_control_hold_rate",
+   "type": "ratio",
+   "numerator": "customs_control_holds",
+   "denominator": "import_declarations",
+   "desc": "Customs control holds per accepted import declaration lodged at the same places and lanes (x 1,000 for the rate per 1,000 declarations); an exposure rate, not a share, never summed."
+  },
+  {
+   "name": "ics2_referral_hold_rate",
+   "type": "ratio",
+   "numerator": "ics2_referral_holds",
+   "denominator": "import_declarations",
+   "desc": "ICS2 referral holds per accepted import declaration (x 1,000 per 1,000); referrals also fall on goods the group does not declare, so read it per lane beside DP220."
+  },
+  {
+   "name": "other_agency_hold_rate",
+   "type": "ratio",
+   "numerator": "other_agency_holds",
+   "denominator": "import_declarations",
+   "desc": "Holds by non-customs border agencies per accepted import declaration (x 1,000 per 1,000); an exposure rate, never summed."
+  },
+  {
+   "name": "customs_document_hold_share",
+   "type": "ratio",
+   "numerator": "customs_document_holds",
+   "denominator": "entry_holds",
+   "desc": "Share of entry holds that are customs document requests, the holds the group's own paperwork can prevent: the own-document cause share of hold reduction."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "customs_hold_rate_counts_nested",
+   "type": "accuracy",
+   "selector": "import_declaration_count,held_declaration_count,entry_hold_count,customs_control_hold_count,ics2_referral_hold_count,other_agency_hold_count,customs_document_hold_count,closed_hold_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "held_declaration_count <= import_declaration_count; the three source counts add up to entry_hold_count; customs_document_hold_count <= customs_control_hold_count; closed_hold_count <= entry_hold_count. A breach counts a hold or a declaration twice."
+  },
+  {
+   "id": "customs_hold_rate_reconciles_to_register",
+   "type": "accuracy",
+   "selector": "month_start,entry_hold_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "The sum of entry_hold_count per month equals the distinct DP205 customs_hold_id opened in that month and not linked to an export or re-export declaration; a gap means holds fell outside every lane and place row.",
+   "tags": [
+    "reconciliation"
+   ]
+  }
+ ],
+ "ai_instructions": "One row per lane group, customs place and month. Sum counts and hours across rows first, then divide; never average or sum rates. Mean hours to lift = sum of closed_hold_hours / sum of closed_hold_count. Hold rates are per accepted import declaration at the same place, exposure rates; held over import declarations is the share held. Rows with month_final_flag false are provisional.",
+ "ai_questions": "Which lane groups had the highest customs control hold rate per 1,000 import declarations at NLRTM in November 2026? | What share of entry holds were customs document requests last month, by customs place? | What was the mean time to lift a hold on the EU-ASIA-NORTH lane group over the last three final months?",
+ "ai_synonyms": "Hold Rate Scorecard; Customs Hold KPI; Entry Hold Rates; Border Hold Rate by Lane"
+}

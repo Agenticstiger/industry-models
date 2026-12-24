@@ -1,0 +1,359 @@
+{
+ "ref": "DP261",
+ "name": "Primary Care Case-Finding Worklist",
+ "layer": "gold",
+ "schema_name": "population",
+ "table": "primary_care_case_finding_worklist",
+ "domain": "Population and Public Health",
+ "domain_code": "population",
+ "subdomain": "Population Health Management",
+ "capability": "finding registered patients with likely undiagnosed cardiometabolic conditions",
+ "value_stream": "Keep People Well",
+ "owner_team": "hc-population-health",
+ "grain": "One row per registered patient, case-finding rule and weekly run date on which the patient met the rule, with the triggering evidence, the date the flag episode opened and its current action status; a patient still meeting the rule is flagged again on each run.",
+ "description": "Weekly worklist for primary care centres of registered patients whose results or readings suggest an undiagnosed condition: raised blood pressure without hypertension, HbA1c in the diabetic range without diabetes, or reduced eGFR twice without kidney disease. Each row holds the rule and its version, the latest evidence, the named GP and the action status (invited, diagnosed, ruled out). Practice teams and the case-finding programme work from it.",
+ "business_value": "Without it, raised readings sit unread in records, so people with treatable hypertension, diabetes or kidney disease are found only after a stroke, heart attack or kidney failure, and no one can show what case finding yields.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "clinicians",
+  "nursing-teams",
+  "public-health-teams",
+  "population-health-analysts",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinicians",
+  "nursing-teams"
+ ],
+ "standards": [
+  "LOINC",
+  "SNOMED CT",
+  "2024 ESC Guidelines for the management of elevated blood pressure and hypertension",
+  "KDIGO 2024 Clinical Practice Guideline for the Evaluation and Management of Chronic Kidney Disease"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from laboratory results, care-process records, the problem list, outreach contacts and GP registrations)",
+ "taxonomy_lineage": "DP010, DP013, DP022, DP103, DP118, DP124, DP185, DP189, DP239 -> DP261 -> DP401",
+ "sectors": [
+  "primary-care",
+  "public-health"
+ ],
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Daily dbt model on Databricks. On the weekly run date (Monday, a parameter) it tests every registered patient against the rule set as known at the start of the day: thresholds and look-back windows on laboratory results and care-process values, excluding patients with the condition already listed or evidence in a restricted segment, and inserts a row per patient and rule met. Each day it refreshes action_status of open episodes.",
+ "consumes": [
+  [
+   "DP189",
+   "Laboratory result values (HbA1c, creatinine-based eGFR) with LOINC code, unit and collection time: the evidence for the diabetes and kidney rules."
+  ],
+  [
+   "DP185",
+   "Laboratory report status, so only results on a released report (FINAL, AMENDED, CORRECTED or APPENDED) raise a flag, never preliminary, cancelled or entered-in-error ones."
+  ],
+  [
+   "DP124",
+   "Care-process values of patients already on another register, such as a diabetic patient's blood pressure (clinic or home readings as DP124 holds them), for the blood pressure rule."
+  ],
+  [
+   "DP103",
+   "Home blood pressure readings (DEVICE and PATIENT_ENTERED) for the home-average arm of the blood pressure rule, where DP124 does not hold them; the reading's home_observation_id is the evidence_record_ref of a HOME_MONITORING row."
+  ],
+  [
+   "DP118",
+   "Current conditions, to exclude patients already diagnosed, and later confirmed or refuted entries that close an episode as diagnosed or ruled out."
+  ],
+  [
+   "DP239",
+   "CARE_GAP outreach contacts the registered practice sent the patient on or after the episode opened, delivered and not bounced, which set the invited status."
+  ],
+  [
+   "DP013",
+   "GP registration events: the practice and named GP at the run date, and deregistrations that close an episode."
+  ],
+  [
+   "DP010",
+   "Deceased status and merges, so flags follow the surviving identity and deceased patients leave the list."
+  ],
+  [
+   "DP022",
+   "Restricted-segment labels, so evidence held in a segment the practice team may not read never raises or shows on a flag."
+  ]
+ ],
+ "unique": [
+  "case_finding_flag_id",
+  "patient_id",
+  "case_finding_rule",
+  "run_date"
+ ],
+ "partition_by": [
+  "run_date"
+ ],
+ "columns": [
+  {
+   "name": "case_finding_flag_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CFF-[0-9]{10}$",
+   "desc": "Key of one patient's flag under one rule on one run: CFF- plus 10 digits minted by the build's key map from patient_id, case_finding_rule and run_date; owned by this product",
+   "bd": "The reference a practice records against a call, invitation or review, so each action traces to the run and rule that raised it; a rebuild never re-keys a flag.",
+   "example": "CFF-0000418772",
+   "syn": "flag id; worklist item id"
+  },
+  {
+   "name": "run_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date of the weekly case-finding run that raised the row; evidence is taken as known at the start of that day; the partition key",
+   "bd": "Groups flags into the weekly list a practice works through, and dates every flag so yield and time to action are measured per run.",
+   "example": "2026-11-23",
+   "syn": "run date; worklist date"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the flagged patient, the surviving identity after merges at the run date",
+   "bd": "Who the practice must review or invite; a patient flagged under two rules is reviewed once, in one consultation.",
+   "example": "PT-0004823117",
+   "syn": "patient number; EMPI id"
+  },
+  {
+   "name": "registered_practice_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the primary care centre the patient is registered with at the run date (DP013), as DP124 names it",
+   "bd": "The practice whose worklist the flag lands on and who answers for acting on it; yields and backlogs are compared across the 70 centres.",
+   "example": "ORG-000312",
+   "syn": "registered practice; primary care centre"
+  },
+  {
+   "name": "registered_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the patient's named GP at the run date, from the latest DP013 event, as DP250 names it; null where the centre keeps no named lists",
+   "bd": "Routes the flag to the clinician who knows the patient; personal data of the staff member, never used to rank individual clinicians.",
+   "example": "PR-00031477",
+   "syn": "named GP; responsible clinician"
+  },
+  {
+   "name": "case_finding_rule",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "enum": [
+    "RAISED_BP_NO_HYPERTENSION",
+    "HBA1C_DIABETIC_RANGE_NO_DIABETES",
+    "REDUCED_EGFR_NO_CKD"
+   ],
+   "desc": "Rule met: raised blood pressure with no hypertension diagnosis, HbA1c in the diabetic range with no diabetes, or reduced eGFR twice with no CKD",
+   "bd": "Each sets the next step: home or ambulatory BP, a repeat HbA1c, or a kidney review (KDIGO: eGFR below 60 for over 3 months). Thresholds sit in the rule set that rule_version names.",
+   "example": "RAISED_BP_NO_HYPERTENSION",
+   "syn": "case-finding rule; suspected condition"
+  },
+  {
+   "name": "rule_version",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Version of the rule set that raised the flag: thresholds (such as clinic 140/90 or home 135/85 mmHg, HbA1c 48 mmol/mol), look-back windows and exclusion value sets",
+   "bd": "Shows which thresholds a flag followed, so a change of guideline shows in the yield, and flags of different versions are compared rather than pooled.",
+   "example": "CF-2026.2",
+   "syn": "rule set version; algorithm version"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "fk": "DP383.ai_system_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AI-[0-9]{4}$",
+   "desc": "AI System Inventory (DP383) key of the AI model that raised the flag, where a model rather than a fixed rule does; null for fixed rules",
+   "bd": "Puts model-raised flags under AI Act deployer oversight: DP401 monitors each model's yield and use, and a suspended model's flags are withdrawn.",
+   "example": "AI-0068",
+   "syn": "AI system; model inventory id"
+  },
+  {
+   "name": "ai_model_version",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Release of the AI model that raised the flag, named as in DP075 and DP077; null for fixed rules",
+   "bd": "Ties each model-raised flag to the release that produced it, so post-deployment monitoring compares releases and a faulty release's flags can be found.",
+   "example": "1.2.0",
+   "syn": "model version; model release"
+  },
+  {
+   "name": "first_flagged_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Run date on which the patient first met this rule in the current episode; an episode ends when it is diagnosed, ruled out or the patient leaves the list",
+   "bd": "Shows how long a patient has waited on the list; it equals run_date on new flags, and old unactioned flags are the practice's first calls.",
+   "example": "2026-10-12",
+   "syn": "first flagged; episode start"
+  },
+  {
+   "name": "evidence_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "LABORATORY",
+    "PRIMARY_CARE",
+    "HOME_MONITORING",
+    "HOSPITAL",
+    "SCREENING_PROGRAMME"
+   ],
+   "desc": "Origin of the latest triggering evidence, with DP124's list: a laboratory result, primary care record, home monitoring reading, hospital record or screening programme health check",
+   "bd": "Tells the clinician how far to trust the evidence: a home reading is confirmed in clinic or by ambulatory BP, a laboratory value by a repeat test where the rule asks for one.",
+   "example": "PRIMARY_CARE",
+   "syn": "evidence source; reading origin"
+  },
+  {
+   "name": "evidence_record_ref",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Key of the latest triggering record in its source, as DP124 holds it: lab_result_id for LABORATORY, home_observation_id for HOME_MONITORING, otherwise the source record key",
+   "bd": "The audit trail of a flag: the reviewing clinician opens the exact result or reading, and model-raised flags are checked against the evidence they cite.",
+   "example": "PCC-00418723315",
+   "syn": "evidence record; source record"
+  },
+  {
+   "name": "latest_value",
+   "type": "DECIMAL(18,6)",
+   "sens": "phi",
+   "desc": "Value of the latest triggering reading in result_unit_ucum, as DP124 holds values: systolic pressure for the blood pressure rule (a home average where the rule uses one)",
+   "bd": "Lets the clinician order the list, so a systolic of 180 mmHg is seen before one of 142; values are health data and stay with the clinical team.",
+   "example": "152.000000",
+   "syn": "latest value; triggering value"
+  },
+  {
+   "name": "result_unit_ucum",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "UCUM unit of latest_value, such as mm[Hg], mmol/mol or mL/min/{1.73_m2}; null when latest_value is null",
+   "bd": "Keeps values comparable across laboratories and devices, so an HbA1c in percent is never read against a threshold in mmol/mol.",
+   "example": "mm[Hg]",
+   "syn": "unit; UCUM unit"
+  },
+  {
+   "name": "latest_evidence_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Date the latest triggering reading was taken (specimen collection or measurement date), within the rule's look-back window",
+   "bd": "Shows how current the evidence is: a raised reading from two years ago calls for a new measurement before any diagnosis is made.",
+   "example": "2026-11-09",
+   "syn": "evidence date; reading date"
+  },
+  {
+   "name": "action_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NEW",
+    "INVITED",
+    "DIAGNOSED",
+    "RULED_OUT",
+    "LEFT_LIST"
+   ],
+   "desc": "State of the flag episode at the latest build, refreshed daily on every row of the episode from outreach contacts (DP239), the problem list (DP118) and registrations (DP010, DP013)",
+   "bd": "NEW: no action yet; INVITED: a check was offered; DIAGNOSED: the condition is now listed; RULED_OUT: recorded as refuted; LEFT_LIST: died or deregistered. The last three close the episode.",
+   "example": "INVITED",
+   "syn": "action status; flag status"
+  }
+ ],
+ "measures": [
+  {
+   "name": "flag_count",
+   "agg": "count_distinct",
+   "expr": "case_finding_flag_id",
+   "desc": "Distinct flags in the selection; read one run_date at a time, since a patient still meeting a rule is flagged on every run."
+  },
+  {
+   "name": "flagged_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Distinct patients flagged in the selection; a patient flagged under two rules or on several runs counts once."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "new_flag_episodes",
+   "type": "simple",
+   "measure": "flag_count",
+   "filter": "first_flagged_date = run_date",
+   "desc": "Flags raised for the first time on their run, one row per episode: the new case-finding workload per practice and run."
+  },
+  {
+   "name": "diagnosed_episodes",
+   "type": "simple",
+   "measure": "flag_count",
+   "filter": "first_flagged_date = run_date AND action_status = 'DIAGNOSED'",
+   "desc": "Flag episodes that ended with the suspected condition on the problem list: the people case finding found."
+  },
+  {
+   "name": "reviewed_episodes",
+   "type": "simple",
+   "measure": "flag_count",
+   "filter": "first_flagged_date = run_date AND action_status IN ('DIAGNOSED', 'RULED_OUT')",
+   "desc": "Flag episodes a clinician has settled, either diagnosed or ruled out; the base of the confirmation share."
+  },
+  {
+   "name": "confirmation_share",
+   "type": "ratio",
+   "numerator": "diagnosed_episodes",
+   "denominator": "reviewed_episodes",
+   "desc": "Share of reviewed flag episodes that ended in a diagnosis: the yield of a rule version or model, by practice and period, which DP401 also monitors for AI-raised flags."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "case_finding_worklist_one_flag_per_run",
+   "type": "accuracy",
+   "selector": "patient_id,case_finding_rule,run_date,first_flagged_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "No two rows share patient_id, case_finding_rule and run_date, and first_flagged_date is never after run_date, so each flag is counted and worked once per run."
+  },
+  {
+   "id": "case_finding_worklist_model_and_value_fields",
+   "type": "accuracy",
+   "selector": "ai_system_id,ai_model_version,latest_value,result_unit_ucum,case_finding_rule",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "ai_model_version is set exactly when ai_system_id is set, and latest_value is always set with its result_unit_ucum, so model flags stay monitorable and values readable."
+  }
+ ],
+ "ai_instructions": "A patient still meeting a rule is flagged on every weekly run: read one run_date for the current list, or rows with first_flagged_date = run_date to count each episode once. action_status refreshes daily on every row of an episode. Patient, rule and values are health data: answer with counts and shares by practice, run, status and rule version, suppress cells under small_cell_threshold (default 10), never list a patient.",
+ "ai_questions": "How many patients did the latest case-finding run flag at each primary care centre, and how many of those flags were new? | What share of the flag episodes opened in October 2026 are still NEW, by primary care centre? | What share of reviewed flag episodes opened in 2026 ended in a diagnosis, by rule version?",
+ "ai_synonyms": "Case-Finding Worklist; Undiagnosed Conditions List; Missing Diagnoses Worklist; Cardiometabolic Case Finding; Detection Gap Worklist"
+}

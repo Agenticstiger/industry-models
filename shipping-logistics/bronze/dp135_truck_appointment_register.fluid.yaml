@@ -1,0 +1,712 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP135 | Ports and Terminals
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.terminal-gate.truck-appointment.v1 -> Databricks Unity Catalog sl_bronze.ports_terminals.truck_appointment_register (Delta)
+# Lineage   : Terminal appointment system -> DP135 -> DP130; also read by DP432
+# Grain     : One row per truck appointment at one terminal gate, in its current state, with its slot window, container or carrier booking reference and haulier
+# Standards : ISO 6346 (field names only); DCSA Booking 2.0.5
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_ports_terminals.truck_appointment_register_v1
+name: Truck Appointment Register
+description: 'Every truck appointment the group''s terminals accept at their gates: one bookable pick-up, drop-off
+  or empty-return slot at one terminal, with its time window, the container or carrier booking it serves, the haulier
+  that booked it and whether a truck used it. The appointment system holds slot capacity; this register keeps each
+  booking against it. Gate congestion, truck turn time and just-in-time pick-up plans read it. The terminal code
+  is the SMDG code on the Terminal Register.'
+domain: Ports and Terminals
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- ports-terminals
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp135
+  taxonomy-domain: ports_terminals
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-ports
+  business-value: Without one appointment record per truck, gate queues cannot be matched to the slots that were
+    sold, missed pick-ups go unexplained, and a haulier's no-show is argued by phone at the gate, one truck at a
+    time.
+  grain: One row per truck appointment at one terminal gate, in its current state, with its slot window, container
+    or carrier booking reference and haulier
+  consumers: terminal-planners, port-operations-managers, port-agents, control-tower-analysts, ai-agents
+  generated-by: industry-models
+  standards: ISO 6346 (field names only); DCSA Booking 2.0.5
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-ports
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-ports'
+    oncall: sl-ports-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Ports and Terminals
+    subdomain: Gates and Cargo Release
+    businessCapability: truck slot bookings at a terminal gate, the haulier and the box each one serves
+    valueStream: Operations
+exposes:
+- exposeId: truck_appointment_register
+  title: Truck Appointment Register
+  description: 'Without one appointment record per truck, gate queues cannot be matched to the slots that were sold,
+    missed pick-ups go unexplained, and a haulier''s no-show is argued by phone at the gate, one truck at a time.
+    Grain: One row per truck appointment at one terminal gate, in its current state, with its slot window, container
+    or carrier booking reference and haulier'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - ports-terminals
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: ports_terminals
+      table: truck_appointment_register
+      region: eu-central-1
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: truck_appointment_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one truck appointment at one terminal gate, minted when the appointment
+        system confirms the booking and never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Truck Appointment ID
+      businessDefinition: The key a gate transaction joins to when a truck turns up for a slot; a rebooked slot
+        gets a new key, so a haulier's no-show history never mixes two bookings.
+      validationRules:
+      - type: regex
+        constraint: ^TAP-[0-9]{9}$
+        message: Value must match pattern ^TAP-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: TAP-000412771
+        synonyms: appointment key; slot booking id
+    - name: terminal_id
+      type: STRING
+      required: true
+      description: Terminal Register (DP127) key of the terminal whose gate the appointment is for; the SMDG terminal
+        code is held on that register, not here
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Terminal ID
+      businessDefinition: Places the slot in one terminal's gate capacity, so congestion is read per terminal and
+        a haulier with slots at two terminals holds two appointments.
+      tags:
+      - foreign-key
+      labels:
+        example: TRM-0012
+        synonyms: terminal; terminal key
+        references: bronze.sl_ports_terminals.terminal_register_v1.terminal_id
+    - name: haulier_party_id
+      type: STRING
+      required: true
+      description: Party Register (DP398) key of the haulier or forwarder that booked the slot
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Haulier Party ID
+      businessDefinition: Names the party the terminal calls when a slot is missed, and shows which hauliers book
+        far ahead and which book at the last moment.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000418830
+        synonyms: haulier; booking party; forwarder
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: slot_date
+      type: DATE
+      required: true
+      description: Calendar date of the slot in the terminal's local time zone, the business date the appointment
+        belongs to
+      sensitivity: internal
+      businessName: Slot Date
+      businessDefinition: The day a gate planner reads capacity for; a slot that starts after midnight local time
+        still belongs to the day it was booked for.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-08'
+        synonyms: slot day; appointment date
+    - name: slot_start_at
+      type: TIMESTAMP
+      required: true
+      description: Start of the appointed slot, UTC, converted from the terminal's local time
+      sensitivity: internal
+      businessName: Slot Start At
+      businessDefinition: When the truck may arrive; a gate visit before it is early and a visit after slot_end_at
+        is late in turn-time reports.
+      labels:
+        example: '2026-12-08T05:00:00Z'
+        synonyms: slot start; appointment start
+    - name: slot_end_at
+      type: TIMESTAMP
+      required: true
+      description: End of the appointed slot, UTC, converted from the terminal's local time
+      sensitivity: internal
+      businessName: Slot End At
+      businessDefinition: The latest time the appointed truck is expected at the gate under this slot; it is the
+        line between an on-slot and a late arrival.
+      labels:
+        example: '2026-12-08T07:00:00Z'
+        synonyms: slot end; appointment end
+    - name: gate_move_type_code
+      type: STRING
+      required: true
+      description: 'Kind of container move the slot serves: IMPORT_PICK_UP collects an import box, EXPORT_DROP_OFF
+        delivers an export box, EMPTY_RETURN returns an empty box'
+      sensitivity: none
+      businessName: Gate Move Type Code
+      businessDefinition: Separates the three gate flows, which need different yard space and document checks, so
+        congestion is read for each flow rather than for all trucks together.
+      validationRules:
+      - type: enum
+        constraint: IMPORT_PICK_UP,EXPORT_DROP_OFF,EMPTY_RETURN
+        message: 'Value must be one of: IMPORT_PICK_UP, EXPORT_DROP_OFF, EMPTY_RETURN'
+      tags:
+      - dimension
+      labels:
+        example: IMPORT_PICK_UP
+        synonyms: move type; gate move
+    - name: container_number
+      type: STRING
+      required: false
+      description: ISO 6346 container number the slot serves, as booked; blank when the slot was booked before the
+        box was known
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Container Number
+      businessDefinition: Ties the slot to one box so the gate visit and the yard move can be matched; a blank booking
+        cannot be matched until the number is added.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{3}U[0-9]{7}$
+        message: Value must match pattern ^[A-Z]{3}U[0-9]{7}$
+      labels:
+        example: SLGU1234563
+        synonyms: box number; equipment number
+    - name: carrier_booking_reference
+      type: STRING
+      required: false
+      description: Carrier booking reference an export drop-off slot serves, as the carrier issued it (DCSA Booking
+        2.0.5 attribute); unique per carrier only
+      sensitivity: internal
+      businessName: Carrier Booking Reference
+      businessDefinition: Lets a drop-off slot be linked to the carrier booking when no container number is yet
+        known; never join on it alone, as carriers reuse the format.
+      labels:
+        example: CBR-0041277
+        synonyms: carrier booking ref; booking reference
+    - name: appointment_status_code
+      type: STRING
+      required: true
+      description: 'Where the slot stands: BOOKED not yet used, USED a truck came in the slot, MISSED the slot passed
+        with no truck, CANCELLED withdrawn before use'
+      sensitivity: none
+      businessName: Appointment Status Code
+      businessDefinition: Only USED and MISSED resolve a slot, so the missed-slot share is read on resolved slots;
+        a BOOKED slot is not yet a no-show and a CANCELLED slot is never a miss.
+      validationRules:
+      - type: enum
+        constraint: BOOKED,USED,MISSED,CANCELLED
+        message: 'Value must be one of: BOOKED, USED, MISSED, CANCELLED'
+      tags:
+      - dimension
+      labels:
+        example: USED
+        synonyms: slot status; appointment state
+    - name: booked_at
+      type: TIMESTAMP
+      required: true
+      description: Time the appointment was confirmed in the appointment system, UTC
+      sensitivity: internal
+      businessName: Booked At
+      businessDefinition: The lead time from booking to slot shows how far ahead gate capacity can be planned and
+        which hauliers book late.
+      labels:
+        example: '2026-12-06T14:22:10Z'
+        synonyms: booking time; confirmed at
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation of the last change the appointment system emitted for this appointment
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: A DELETE is a tombstone for an appointment created in error and is left out of every count.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: TIMESTAMP (UTC) of the last change to the appointment, as the appointment system stamped it
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders the current state of an appointment when the system resends it, so the latest status
+        is the one counted.
+      labels:
+        example: '2026-12-07T09:02:44Z'
+        synonyms: last change time
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: truck_appointment_register_key_unique
+        type: uniqueness
+        selector: truck_appointment_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (truck_appointment_id) must be unique per record.
+      - id: truck_appointment_register_required_complete
+        type: completeness
+        selector: terminal_id,haulier_party_id,slot_date,slot_start_at,slot_end_at,gate_move_type_code,appointment_status_code,booked_at,change_type,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: truck_appointment_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: truck_appointment_register_truck_appointment_id_valid
+        type: valid_values
+        selector: truck_appointment_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TAP-[0-9]{9}$.
+      - id: truck_appointment_register_gate_move_type_code_valid
+        type: valid_values
+        selector: gate_move_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: IMPORT_PICK_UP, EXPORT_DROP_OFF, EMPTY_RETURN.'
+      - id: truck_appointment_register_container_number_valid
+        type: valid_values
+        selector: container_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{3}U[0-9]{7}$.
+      - id: truck_appointment_register_appointment_status_code_valid
+        type: valid_values
+        selector: appointment_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: BOOKED, USED, MISSED, CANCELLED.'
+      - id: truck_appointment_register_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: truck_appointment_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: truck_appointment_register_terminal_id_ref
+        type: valid_values
+        selector: terminal_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null terminal_id must exist in Terminal Register (DP127).
+      - id: truck_appointment_register_haulier_party_id_ref
+        type: valid_values
+        selector: haulier_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null haulier_party_id must exist in Party Register (DP398).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-ports
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-terminal-planners
+      - group:sl-port-operations-managers
+      - group:sl-port-agents
+      - group:sl-control-tower-analysts
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-ports_terminals-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Truck slot bookings at a terminal gate, the haulier and the box each one serves within
+        the Ports and Terminals domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: truck_appointment_register_semantic_model
+    description: 'Business semantics of Truck Appointment Register (DP135) for analysts, BI tools and AI agents.
+      Grain: One row per truck appointment at one terminal gate, in its current state, with its slot window, container
+      or carrier booking reference and haulier Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: slot_date
+    entities:
+    - name: truck_appointment_id
+      type: primary
+      expr: truck_appointment_id
+      description: Primary key. One row per truck appointment at one terminal gate, in its current state, with its
+        slot window, container or carrier booking reference and haulier
+    - name: terminal_id
+      type: foreign
+      expr: terminal_id
+      description: References Terminal Register (DP127); joins to its primary entity of the same name. Terminal
+        Register (DP127) key of the terminal whose gate the appointment is for; the SMDG terminal code is held on
+        that register, not here
+    - name: haulier_party_id
+      type: foreign
+      expr: haulier_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the haulier or forwarder that booked the slot
+    dimensions:
+    - name: slot_date
+      type: time
+      expr: slot_date
+      description: Calendar date of the slot in the terminal's local time zone, the business date the appointment
+        belongs to
+      typeParams:
+        timeGranularity: day
+    - name: gate_move_type_code
+      type: categorical
+      expr: gate_move_type_code
+      description: 'Kind of container move the slot serves: IMPORT_PICK_UP collects an import box, EXPORT_DROP_OFF
+        delivers an export box, EMPTY_RETURN returns an empty box'
+    - name: appointment_status_code
+      type: categorical
+      expr: appointment_status_code
+      description: 'Where the slot stands: BOOKED not yet used, USED a truck came in the slot, MISSED the slot passed
+        with no truck, CANCELLED withdrawn before use'
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation of the last change the appointment system emitted for this appointment
+    measures:
+    - name: appointment_count
+      description: Count of distinct truck appointments; filter appointment_status_code and change_type for the
+        population wanted.
+      agg: count_distinct
+      expr: truck_appointment_id
+      createMetric: false
+      aggTimeDimension: slot_date
+    metrics:
+    - name: used_appointment_count
+      description: Slots a truck actually used at the gate, the base for gate utilisation.
+      type: simple
+      measure: appointment_count
+      filter: appointment_status_code = 'USED' AND change_type <> concat('DEL', 'ETE')
+      owner: sl-ports
+    - name: missed_appointment_count
+      description: Slots that passed with no truck, the no-shows the terminal chases with the haulier.
+      type: simple
+      measure: appointment_count
+      filter: appointment_status_code = 'MISSED' AND change_type <> concat('DEL', 'ETE')
+      owner: sl-ports
+    - name: resolved_appointment_count
+      description: Slots that have ended, either used or missed; the population a missed-slot share is read on.
+      type: simple
+      measure: appointment_count
+      filter: appointment_status_code IN ('USED', 'MISSED') AND change_type <> concat('DEL', 'ETE')
+      owner: sl-ports
+    - name: missed_appointment_share
+      description: Share of resolved slots that were missed; a haulier or terminal with a rising share is a gate
+        planning risk.
+      type: ratio
+      numerator: missed_appointment_count
+      denominator: resolved_appointment_count
+      owner: sl-ports
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per truck appointment at one terminal gate, in its current state, with its slot window, container
+        or carrier booking reference and haulier
+      ai-instructions: 'Current view: one row per appointment; drop change_type = ''DELETE'' rows. Count appointments
+        on truck_appointment_id and never sum them. Read missed-slot rates only on resolved slots (USED or MISSED):
+        a BOOKED slot is not yet a no-show. Join gate transactions on truck_appointment_id, not on container_number,
+        which repeats across visits.'
+      ai-example-questions: Which hauliers missed the largest share of resolved slots at terminal TRM-0012 last
+        week? | How many export drop-off slots were booked for a day but never used? | What share of container pick-up
+        slots for December 2026 were cancelled before use?
+      ai-synonyms: Truck Slot Bookings; Gate Appointments; Haulier Slot Register
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp135_truck_appointment_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-truck-appointment-register
+  description: Continuously lands sl.terminal-gate.truck-appointment.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table sl_bronze.ports_terminals.truck_appointment_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - truck_appointment_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.terminal-gate.truck-appointment.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/ports_terminals/dlq/truck_appointment_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.terminal-gate.truck-appointment.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-truck-appointment-register-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: bronze.sl_ports_terminals.gate_transaction_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_ports_terminals.terminal_yard_and_gate_performance_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Terminal appointment system (CDC over Redpanda)
+    taxonomy-lineage: Terminal appointment system -> DP135 -> DP130; also read by DP432
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-ports
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp135_truck_appointment_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp135_truck_appointment_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-terminal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-port-operations-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-port-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-control-tower-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-ports_terminals-pipeline
+    permissions:
+    - write
+    - insert
+    - update

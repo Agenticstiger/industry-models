@@ -1,0 +1,212 @@
+{
+ "ref": "DP200",
+ "name": "Appointment Change Events",
+ "layer": "bronze",
+ "schema_name": "service",
+ "table": "appointment_change_events",
+ "domain": "Service Fulfilment, Inventory and Field Work",
+ "domain_code": "service",
+ "subdomain": "Field Work and Appointments",
+ "capability": "keep the history of every field appointment change and who made it",
+ "value_stream": "Service",
+ "owner_team": "tc-service",
+ "grain": "One row per booking, confirmation, move, cancellation or closure event on an appointment",
+ "description": "Every change made to a field appointment: booked, confirmed, moved, cancelled, completed, failed or no access. Each row records who made the change (customer, operator or partner), the reason from the fulfilment code list, the window before and after a move, the hours of notice given and the channel used. The rows are the appointment's history, so a visit moved twice is two rows. Missed-visit root cause and contested moves read this stream; the register keeps only the current booking.",
+ "business_value": "Without the change history the operator cannot tell who moved a visit or how much notice was given, so late-move remedies cannot be calculated and missed-visit disputes are settled from memory rather than from dated records.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "field-operations",
+  "service-operations",
+  "customer-operations"
+ ],
+ "standards": [
+  "TM Forum TMF646 Appointment"
+ ],
+ "topic": "telco.fsm.appointment-change.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Field scheduling and appointment system (streaming over Redpanda)",
+ "taxonomy_lineage": "Field scheduling system -> DP200 -> DP220, DP225, DP229",
+ "sectors": [
+  "consumer-fixed",
+  "business"
+ ],
+ "columns": [
+  {
+   "name": "appointment_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^APE-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$",
+   "desc": "Appointment change key minted by the scheduling system for each booking, confirmation, move, cancellation, completion or failure: APE-, year and month, then a seven-digit sequence",
+   "bd": "One reference per change, so a dispute can quote the exact step in a visit's history rather than the visit as a whole.",
+   "example": "APE-2026-12-0004821",
+   "syn": "appointment change id; reschedule event id"
+  },
+  {
+   "name": "appointment_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP202.appointment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Field Appointment Register (DP202) key of the appointment this change belongs to",
+   "bd": "Links each change to the visit it moved, so the visit's booked, moved and kept windows can be rebuilt on any date.",
+   "example": "APT-2026-12-0004821",
+   "syn": "appointment id; visit booking key"
+  },
+  {
+   "name": "appointment_event_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BOOKED",
+    "CONFIRMED",
+    "MOVED",
+    "CANCELLED",
+    "COMPLETED",
+    "FAILED",
+    "NO_ACCESS"
+   ],
+   "desc": "Change recorded: BOOKED, CONFIRMED, MOVED, CANCELLED, COMPLETED, FAILED or NO_ACCESS, as committed by the scheduling system",
+   "bd": "A MOVED row with the provider as initiator is the change a customer can contest; NO_ACCESS shows a visit that failed for want of entry.",
+   "example": "MOVED",
+   "syn": "appointment event; change type; event type"
+  },
+  {
+   "name": "initiated_by_party_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CUSTOMER",
+    "PROVIDER",
+    "PARTNER"
+   ],
+   "desc": "Party that made the change: CUSTOMER, PROVIDER (the operator) or PARTNER (a wholesale or contracted party)",
+   "bd": "Decides who carries a late or moved visit, so it is the field that separates operator-caused misses from customer-caused ones.",
+   "example": "PROVIDER",
+   "syn": "changed by; initiator"
+  },
+  {
+   "name": "reason_fulfilment_code_id",
+   "type": "STRING",
+   "fk": "DP207.fulfilment_code_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Fulfilment Code List (DP207) key of the reason for the change, such as a customer request or a crew shortfall; null when no reason was recorded",
+   "bd": "Gives every move a governed reason, so a rise in provider moves for one reason is visible and can be fixed.",
+   "example": "FC-000412",
+   "syn": "change reason; reason code"
+  },
+  {
+   "name": "previous_window_start_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the window started before a MOVED event; null for other event types",
+   "bd": "The window the customer was first promised, the baseline for how far a visit moved.",
+   "example": "2026-12-03T08:00:00Z",
+   "syn": "old window start; prior slot"
+  },
+  {
+   "name": "new_window_start_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the window starts after a BOOKED or MOVED event; null for cancellations, completions and failures",
+   "bd": "The window now promised, against which the notice given and the customer's new slot are judged.",
+   "example": "2026-12-05T13:00:00Z",
+   "syn": "new window start; new slot"
+  },
+  {
+   "name": "notice_hours",
+   "type": "DECIMAL(7,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "notice_hours is never negative",
+   "desc": "Hours between the moment the change was committed and the start of the window it affects, computed by the scheduling system",
+   "bd": "Short notice is the evidence that a move was made too late; the hours feed late-move remedies and the complaint file.",
+   "example": "36.50",
+   "syn": "notice period; lead time"
+  },
+  {
+   "name": "event_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the change was committed in the scheduling system",
+   "bd": "Dates each change for weekly visit-stability and missed-visit reports, and orders an appointment's history.",
+   "example": "2026-11-28T16:20:05Z",
+   "syn": "change time; event date"
+  },
+  {
+   "name": "change_channel_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WEB",
+    "APP",
+    "AGENT",
+    "FIELD",
+    "WHOLESALE_PARTNER"
+   ],
+   "desc": "Channel the change came through: WEB, APP, AGENT, FIELD or WHOLESALE_PARTNER, the same list the Field Appointment Register uses for bookings",
+   "bd": "Shows whether moves come from customers online, from the contact centre or from the field, which decides where the process needs fixing.",
+   "example": "AGENT",
+   "syn": "change channel; booking channel"
+  }
+ ],
+ "partition_by": [
+  "event_at"
+ ],
+ "measures": [
+  {
+   "name": "appointment_event_count",
+   "agg": "count_distinct",
+   "expr": "appointment_event_id",
+   "desc": "Count of appointment change events; each row is one change, so counts are of changes and not of visits"
+  },
+  {
+   "name": "change_notice_hours",
+   "agg": "avg",
+   "expr": "notice_hours",
+   "desc": "Average hours of notice across the changes in scope; a mean, never summed"
+  }
+ ],
+ "metrics": [
+  {
+   "name": "moved_visit_event_count",
+   "type": "simple",
+   "measure": "appointment_event_count",
+   "filter": "appointment_event_type_code = 'MOVED'",
+   "desc": "Moves of a booked visit to a new window: the base for missed-appointment and rebooking figures"
+  },
+  {
+   "name": "provider_moved_event_count",
+   "type": "simple",
+   "measure": "appointment_event_count",
+   "filter": "appointment_event_type_code = 'MOVED' AND initiated_by_party_code = 'PROVIDER'",
+   "desc": "Moves the operator initiated: the moves a customer can contest and the operator may owe a remedy for"
+  },
+  {
+   "name": "provider_move_share",
+   "type": "ratio",
+   "numerator": "provider_moved_event_count",
+   "denominator": "moved_visit_event_count",
+   "desc": "Share of visit moves the operator initiated; a rate, read by region and period"
+  }
+ ],
+ "ai_instructions": "One row per change in an appointment's history: count changes, and read a visit's current state from its latest event or from the appointment register. Never sum notice hours or shares. The product holds no personal data; reach a customer only through the appointment, and take the reason from DP207 rather than free text.",
+ "ai_questions": "How many visit moves were initiated by the operator last month, by reason? | What was the average notice given for provider-initiated moves in November 2026? | Which change channel moves a booked appointment most often?",
+ "ai_synonyms": "Appointment History; Visit Change Log; Appointment Events"
+}

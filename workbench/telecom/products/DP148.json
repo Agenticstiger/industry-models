@@ -1,0 +1,330 @@
+{
+ "ref": "DP148",
+ "name": "Payment Register",
+ "layer": "bronze",
+ "schema_name": "billing_revenue",
+ "table": "payment_register",
+ "domain": "Billing, Revenue and Collections",
+ "domain_code": "billing_revenue",
+ "subdomain": "Payments and Receivables",
+ "capability": "cash receipts and refunds: every customer payment, its state and its return",
+ "value_stream": "Revenue",
+ "owner_team": "tc-billing",
+ "grain": "One row per payment or refund version on a customer account in any channel (direct debit, card, bank transfer, store cash, wallet or payment agency), as committed by CDC from the payments platform; current_version_flag marks each payment's latest state.",
+ "description": "The book of record of cash received from and repaid to customer accounts: every payment or refund in any channel, card payments funding prepaid top-ups included, with the receiving legal entity, stored method, amount in euro, unapplied part, settlement batch, status and any return or chargeback reason, versioned by CDC from the payments platform (TMF676). Cash application, receivables, DSO, reconnection after payment and the billing-to-ledger close read it.",
+ "business_value": "Without one payment record, returned direct debits surface weeks late, barred lines stay barred after the customer has paid, unapplied cash triggers dunning on accounts that are not in arrears, and payment batches cannot be tied to the ledger at close.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "billing-operations",
+  "collections-operations",
+  "customer-operations",
+  "finance-controllers",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "billing-operations",
+  "collections-operations",
+  "customer-operations"
+ ],
+ "standards": [
+  "TM Forum TMF676 Payment Management",
+  "Directive (EU) 2015/2366 (PSD2)"
+ ],
+ "topic": "telco.payments.payment.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "Payments platform (SEPA direct debit collections, card and wallet acquiring, store and agency receipts, bank statement imports) with the billing receivables subledger, CDC over Redpanda",
+ "taxonomy_lineage": "Payments platform and receivables -> DP148 -> DP109, DP150, DP159, DP164, DP382; also read by DP151, DP515",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "unique": [
+  "payment_id",
+  "changed_at"
+ ],
+ "columns": [
+  {
+   "name": "payment_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PAY-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{8}$",
+   "desc": "Payment or refund identifier minted by the payments platform when the payment is received or the refund ordered (TMF676 Payment or Refund id): PAY-, year, month and an eight-digit sequence",
+   "bd": "The key cash application, receivables, refunds and the ledger close carry; a direct debit returned later keeps its payment_id, so the return reverses the original collection instead of adding a row.",
+   "example": "PAY-2026-11-00048821",
+   "syn": "payment reference; payment number; refund id"
+  },
+  {
+   "name": "customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.customer_account_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Account Register (DP001) key of the account the payment is credited to or the refund is paid from",
+   "bd": "Links cash to the account the customer is billed through, so dunning, barring and reconnection act on what the account has paid; it identifies a person on consumer accounts.",
+   "example": "TEL-ACC-00081234",
+   "syn": "billing account; customer account; account number"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP008.legal_entity_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Legal Entity Register (DP008) key of the operator company that receives the payment or pays the refund; the creditor on direct debits",
+   "bd": "Splits cash by operating company and member state, as each entity's bank accounts, ledger and DSO are reported apart; cash never moves between entities' receivables.",
+   "example": "LE-ES-01",
+   "syn": "receiving entity; creditor company; operating company"
+  },
+  {
+   "name": "payment_method_id",
+   "type": "STRING",
+   "fk": "DP147.payment_method_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Payment Method and Mandate Register (DP147) key of the stored method used (SEPA mandate, card token or wallet); null for one-off transfers, store cash and agency payments",
+   "bd": "Ties direct debit returns and card chargebacks to the mandate or card behind them, so collections can replace a failing method and repeated returns on one mandate are caught early.",
+   "example": "PM-0004823117",
+   "syn": "payment method; mandate; stored card"
+  },
+  {
+   "name": "payment_direction",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PAYMENT",
+    "REFUND"
+   ],
+   "desc": "Whether the row is money in from the customer (PAYMENT, a TMF676 Payment) or money out to the customer (REFUND, a TMF676 Refund), such as a credit balance or deposit repaid",
+   "bd": "Keeps cash received and cash repaid apart: amounts are positive, so net cash is PAYMENT minus REFUND, never their sum; a payer's direct debit refund claim is a RETURNED payment, not a REFUND.",
+   "example": "PAYMENT",
+   "syn": "payment type; flow direction"
+  },
+  {
+   "name": "payment_channel",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "DIRECT_DEBIT",
+    "CARD",
+    "BANK_TRANSFER",
+    "CASH_IN_STORE",
+    "WALLET",
+    "AGENCY"
+   ],
+   "desc": "Channel the money moved through: DIRECT_DEBIT (SEPA collection), CARD, BANK_TRANSFER, CASH_IN_STORE, WALLET (digital wallet) or AGENCY (payment point or collection agency remittance)",
+   "bd": "Sets how final and fast cash is: core direct debits can be refunded on request for 8 weeks, cards charged back, transfers arrive without a usable reference, and agency cash lands days later in bulk.",
+   "example": "DIRECT_DEBIT",
+   "syn": "payment channel; collection method; means of payment"
+  },
+  {
+   "name": "payment_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PENDING",
+    "CLEARED",
+    "REJECTED",
+    "RETURNED",
+    "REVERSED"
+   ],
+   "desc": "State in this version: PENDING (presented or initiated), CLEARED (settled), REJECTED (failed before settlement), RETURNED (returned by the bank or payer, or charged back) or REVERSED (cancelled by the operator)",
+   "bd": "Only CLEARED rows are cash; a RETURNED direct debit reopens the bills it paid and restarts dunning, and repeated REJECTED or RETURNED rows on one mandate call for a change of method.",
+   "example": "CLEARED",
+   "syn": "payment state; settlement status"
+  },
+  {
+   "name": "amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": "> 0",
+   "range_msg": "Payment and refund amounts are positive; payment_direction gives the sign",
+   "desc": "Amount of the payment or refund in euro, positive in both directions, as collected, received or paid out by the payments platform",
+   "bd": "The cash figure DSO, collections and the ledger close add up, on one version per payment; summing every version would count a direct debit once per state change.",
+   "example": "54.90",
+   "syn": "payment amount; cash amount; refund amount"
+  },
+  {
+   "name": "unapplied_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Unapplied cash cannot be negative",
+   "desc": "Part of a cleared payment in euro not yet allocated to a bill, instalment or deposit, as held by the receivables subledger in this version; 0 when fully applied, null on refunds",
+   "bd": "Unapplied cash: money received that sits on no bill, so the account looks in arrears and may be dunned or barred; the cash application team works it down every day.",
+   "example": "0.00",
+   "syn": "unallocated cash; cash on account; unapplied cash"
+  },
+  {
+   "name": "payment_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Date the payment was collected or received (direct debit collection date, card capture, bank booking or store receipt), or the refund paid out (TMF676 paymentDate)",
+   "bd": "Dates cash for DSO, ageing and dunning: a payment counts in the period of this date; the exact moment a barred line's reconnection clock starts is the CLEARED version's changed_at.",
+   "example": "2026-11-02",
+   "syn": "receipt date; collection date; payment received date"
+  },
+  {
+   "name": "return_reason_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "ISO 20022 reason code of a SEPA reject or return (AM04 insufficient funds, MD06 refund requested by the payer, MD01 no mandate) or the card scheme's chargeback reason; null otherwise",
+   "bd": "Separates affordability from disputes and mandate errors, so collections treat a customer short of funds differently from a broken mandate or a contested charge.",
+   "example": "AM04",
+   "syn": "R-transaction reason; return reason; chargeback reason"
+  },
+  {
+   "name": "payment_batch_ref",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Reference of the batch the payment settled in: the SEPA direct debit collection file, the acquirer settlement batch, the bank statement or the store's daily cash deposit",
+   "bd": "Lets finance tie each batch's payments to the bank statement and to its ledger posting at close; a batch whose payments and posting differ is a billing-to-ledger break.",
+   "example": "SDD-ES01-20261102-003",
+   "syn": "settlement batch; collection file; payment batch"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation the payments platform emitted for this version of the payment or refund: INSERT, UPDATE or DELETE",
+   "bd": "Rebuilds each payment's history; returns and reversals are statuses, so a payment is never deleted once presented and a DELETE only retracts a duplicate or test load.",
+   "example": "UPDATE",
+   "syn": "cdc op; change operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the change was committed in the payments platform",
+   "bd": "Times each state change: the CLEARED version starts the reconnection clock for a barred line, and the RETURNED version dates the reopening of the bills the payment had settled.",
+   "example": "2026-11-02T06:14:38Z",
+   "syn": "source commit time; status time"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the source change; the as-of date of the payment version and the partition key",
+   "bd": "Answers what the register said on a given day: take each payment's latest version on or before it. Rows are versions, so amounts are never summed across them; period cash uses payment_date.",
+   "example": "2026-11-02",
+   "syn": "as of date; change date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest version of each payment or refund that is not a DELETE; the landing job sets it false on every earlier version",
+   "bd": "Filter for each payment's latest state: without it a direct debit that went PENDING, CLEARED and then RETURNED counts three times in cash and in return rates.",
+   "example": "true",
+   "syn": "current version; latest record"
+  }
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "measures": [
+  {
+   "name": "payment_count",
+   "agg": "count_distinct",
+   "expr": "payment_id",
+   "desc": "Count of distinct payments and refunds; filter current_version_flag = true so each counts once at its latest state."
+  },
+  {
+   "name": "payment_amount_eur",
+   "agg": "sum",
+   "expr": "amount_eur",
+   "desc": "Sum of payment or refund amounts in euro; filter current_version_flag = true and one payment_direction, and CLEARED rows for cash."
+  },
+  {
+   "name": "unapplied_amount_total_eur",
+   "agg": "sum",
+   "expr": "unapplied_amount_eur",
+   "desc": "Sum of cleared cash in euro not yet allocated to any bill, instalment or deposit; on current versions only."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "direct_debit_presented_count",
+   "type": "simple",
+   "measure": "payment_count",
+   "filter": "current_version_flag = true AND payment_direction = 'PAYMENT' AND payment_channel = 'DIRECT_DEBIT'",
+   "desc": "Direct debit collections presented, by collection month and legal entity; the denominator of the direct debit return share."
+  },
+  {
+   "name": "direct_debit_returned_count",
+   "type": "simple",
+   "measure": "payment_count",
+   "filter": "current_version_flag = true AND payment_direction = 'PAYMENT' AND payment_channel = 'DIRECT_DEBIT' AND payment_status IN ('REJECTED', 'RETURNED')",
+   "desc": "Direct debits rejected before settlement or returned after it, by reason code; each reopens bills and is the first arrears signal on the account."
+  },
+  {
+   "name": "direct_debit_return_share",
+   "type": "ratio",
+   "numerator": "direct_debit_returned_count",
+   "denominator": "direct_debit_presented_count",
+   "desc": "Share of presented direct debits rejected or returned, by collection month; recent months rise for 8 weeks as refund claims arrive, so compare settled months."
+  },
+  {
+   "name": "unapplied_cash_eur",
+   "type": "simple",
+   "measure": "unapplied_amount_total_eur",
+   "filter": "current_version_flag = true AND payment_direction = 'PAYMENT' AND payment_status = 'CLEARED'",
+   "desc": "Cleared customer cash not yet applied to any bill, by legal entity and channel; the cash application backlog that inflates DSO and drives wrong dunning."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "payment_register_single_current_version",
+   "type": "accuracy",
+   "selector": "payment_id,changed_at,change_type,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each payment_id has at most one version with current_version_flag = true, it is the latest by changed_at and it is not a DELETE; otherwise cash is counted twice or a payment vanishes."
+  },
+  {
+   "id": "payment_register_unapplied_within_amount",
+   "type": "accuracy",
+   "selector": "unapplied_amount_eur,amount_eur,payment_status,payment_direction,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On current versions unapplied_amount_eur lies between 0 and amount_eur and is above 0 only on CLEARED PAYMENT rows; otherwise unapplied cash is overstated and accounts that paid look in arrears."
+  }
+ ],
+ "ai_instructions": "CDC versions: filter current_version_flag = true for each payment's latest state and drop DELETE rows; never sum amounts across versions. Keep PAYMENT and REFUND apart (amounts are positive), count cash only on CLEARED rows and date it by payment_date. Core direct debits stay refundable for 8 weeks, so recent return shares rise. Account-level rows are personal payment data: give aggregates only.",
+ "ai_questions": "What share of direct debits collected in October 2026 were rejected or returned, by legal entity? | How much cleared customer cash is still unapplied to any bill, by payment channel? | How much was refunded to customers in November 2026, by payment channel?",
+ "ai_synonyms": "Payments Ledger; Cash Receipts Register; Customer Payments; Payment and Refund Register"
+}

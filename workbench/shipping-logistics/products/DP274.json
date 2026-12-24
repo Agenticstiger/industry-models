@@ -1,0 +1,384 @@
+{
+  "ref": "DP274",
+  "name": "Road Trip Contribution Margin",
+  "layer": "gold",
+  "schema_name": "road_freight",
+  "table": "road_trip_contribution_margin",
+  "domain": "Road Freight and Fleet",
+  "domain_code": "road_freight",
+  "subdomain": "Dispatch and Trip Execution",
+  "capability": "contribution of each completed road trip after fuel, toll, driver and buy cost",
+  "value_stream": "Operations",
+  "owner_team": "sl-road",
+  "grain": "One row per completed road trip (natural key trip_id, a foreign key to the Road Trip Register), restated when late costs arrive until its costs are final",
+  "description": "Contribution of each completed road trip in EUR: the revenue of the transport orders it served, spread over their trips by loaded kilometres, less its fuel or energy, toll, driver and subcontract cost, with its distance, empty distance, main customer, country-pair lane and whether a subcontractor ran it. Rows are restated as toll statements and carrier invoices arrive until costs are final. Contribution is before vehicle ownership, maintenance, ferry and overheads. Road executives steer lanes and spot buys on it.",
+  "business_value": "Without contribution per trip, road margin is known only by depot at month end, so loss-making lanes, customers priced below cost and spot buys dearer than an idle own truck go unseen for months.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P5Y",
+  "refresh": "daily",
+  "consumers": [
+    "executives",
+    "finance-controllers",
+    "road-fleet-managers",
+    "carrier-procurement-managers",
+    "ai-agents"
+  ],
+  "standards": [
+    "ECB euro foreign exchange reference rates",
+    "Directive 1999/62/EC as amended by Directive (EU) 2022/362 (Eurovignette)"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived daily from the road trip, stop, transport order, subcontract, toll, vehicle fuel and card records)",
+  "taxonomy_lineage": "DP448, DP258, DP259, DP257, DP267, DP370, DP446, DP250, DP398, DP399, DP407 -> DP274 -> road lane, customer and spot-buy margin reviews",
+  "sectors": [
+    "road-freight"
+  ],
+  "partition_by": [
+    "trip_date"
+  ],
+  "derived": true,
+  "build_schedule": "15 6 * * *",
+  "build_desc": "Daily dbt model on Databricks: takes COMPLETED trips from the Road Trip Register, spreads each served order's agreed price over its trips by loaded kilometres and converts it to EUR at the ECB rate of the trip date, adds fuel and energy (the DP370 rows with emissions_basis_flag = true, so a card line and its telematics record are counted once) priced from card lines, tolls charged to the trip, driver hours at finance's standard hourly rate per operating country and the buy price of bought-in trips, and restates the last 90 days until each trip's costs are final.",
+  "consumes": [
+    [
+      "DP448",
+      "Completed trips with vehicle, start and end times, origin and destination, distance and empty distance: the rows priced and the hours the driver cost is set on."
+    ],
+    [
+      "DP258",
+      "Stops of each trip with the transport order served and the laden kilometres per leg, which spread each order's revenue and buy price over the trips that carried it."
+    ],
+    [
+      "DP259",
+      "Agreed price, surcharges included, currency and customer of each transport order served, the revenue side of the trip."
+    ],
+    [
+      "DP257",
+      "Buy price, status and transport order of each bought-in trip, the cost of trips run by subcontractors."
+    ],
+    [
+      "DP267",
+      "Toll and road charges allocated to each trip, external-cost component included, in EUR excluding VAT."
+    ],
+    [
+      "DP370",
+      "Litres and kilowatt-hours used per vehicle per trip, read on emissions_basis_flag = true (the telematics record where one exists, else the card line), the quantity the fuel cost is priced on, counted once."
+    ],
+    [
+      "DP446",
+      "Diesel, LNG, CNG and charging card lines with net amount, currency and quantity, which give the price paid and the vehicle's weekly average price for telematics-only records; TOLL_CARD lines are left out, as tolls come from DP267."
+    ],
+    [
+      "DP399",
+      "Country of the trip's origin and destination locations, which form the lane."
+    ],
+    [
+      "DP407",
+      "ECB euro reference rates that convert order prices and card amounts in other currencies to EUR at the trip date."
+    ]
+  ],
+  "columns": [
+    {
+      "name": "trip_contribution_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "desc": "Group surrogate for one trip's contribution row: TCM and the year and sequence of the trip key, so it maps one to one to trip_id and survives restatement",
+      "bd": "The line a margin review cites when it questions a trip's revenue or cost, so a restated trip keeps the same reference.",
+      "example": "TCM-2026-0041277",
+      "syn": "trip contribution id; trip margin key; contribution row",
+      "regex": "^TCM-[0-9]{4}-[0-9]{7}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "trip_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP448.trip_id",
+      "sens": "internal",
+      "desc": "Road trip the row prices (TRP-yyyy-nnnnnnn), from the Road Trip Register; unique in this product, one row per trip",
+      "bd": "Ties revenue and cost to the journey that earned and spent them, so stops, tolls and fuel are added up once per trip.",
+      "example": "TRP-2026-0041277",
+      "syn": "trip key; journey id; road trip",
+      "regex": "^TRP-[0-9]{4}-[0-9]{7}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "vehicle_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP250.vehicle_id",
+      "sens": "internal",
+      "desc": "Tractor unit or rigid truck that ran the trip (VEH-nnnnnn), from the Vehicle Register through the trip",
+      "bd": "Rolls contribution up by vehicle, so an own truck earning less than a bought-in trip on the same lane is seen when planning and renewing.",
+      "example": "VEH-004127",
+      "syn": "truck; tractor; power unit",
+      "regex": "^VEH-[0-9]{6}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "customer_party_id",
+      "type": "STRING",
+      "req": false,
+      "fk": "DP398.party_id",
+      "sens": "confidential",
+      "desc": "Customer of the order carrying the largest share of the trip's revenue (PTY-nnnnnnnnn), from the Transport Order Register; null for an empty repositioning trip",
+      "bd": "Puts each trip's contribution on an account, so customers priced below cost are found trip by trip rather than at contract renewal.",
+      "example": "PTY-000412771",
+      "syn": "customer; account party; main customer",
+      "regex": "^PTY-[0-9]{9}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "lane_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "Lane of the trip: the ISO 3166-1 alpha-2 countries of its origin and destination locations joined by a hyphen, from the Location Register",
+      "bd": "The unit road pricing and capacity are planned on; contribution per km by lane shows which lanes to grow, reprice or leave to subcontractors.",
+      "example": "NL-DE",
+      "syn": "lane; country pair; trade lane",
+      "regex": "^[A-Z]{2}-[A-Z]{2}$"
+    },
+    {
+      "name": "trip_date",
+      "type": "DATE",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "UTC date the trip started, as the Road Trip Register holds it; the partition key",
+      "bd": "Places the trip's revenue and cost in the day and month the road margin is reported in.",
+      "example": "2026-12-03",
+      "syn": "trip date; start date; operating day"
+    },
+    {
+      "name": "subcontracted_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "True when a subcontractor's vehicle ran the trip (Vehicle Register ownership mode SUBCONTRACTED), so its cost is the carrier's buy price, not fuel and driver time",
+      "bd": "Separates own-fleet trips from bought-in ones, so the margin of a spot buy is compared with what an own truck earns on the same lane.",
+      "example": "false",
+      "syn": "bought-in trip; subcontracted trip; third-party trip"
+    },
+    {
+      "name": "revenue_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Agreed price, surcharges included, of the orders the trip served, each order spread over its trips by loaded km, in EUR at the ECB reference rate of the trip date",
+      "bd": "The income side of the trip: an order carried over several trips is split, so no revenue is counted twice or left on the collection leg.",
+      "example": "1850.00",
+      "syn": "trip revenue; allocated revenue; sales",
+      "range": ">= 0",
+      "range_msg": "Revenue cannot be negative"
+    },
+    {
+      "name": "fuel_energy_cost_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Fuel and electricity used on the trip, priced at the card price paid or the vehicle's average card price that week for telematics-only records, in EUR; zero on subcontracted trips",
+      "bd": "A main own-fleet running cost; a trip burning more than its lane norm points at the route, the load or the vehicle.",
+      "example": "512.40",
+      "syn": "fuel cost; energy cost; diesel cost",
+      "range": ">= 0",
+      "range_msg": "Fuel cost cannot be negative"
+    },
+    {
+      "name": "toll_cost_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Road tolls and charges billed for the trip's passages, external-cost component included, from the Road Toll Charge Ledger, in EUR excluding VAT",
+      "bd": "Tolls differ by road, country and CO2 class, so a lane priced without them loses money on every trip.",
+      "example": "186.30",
+      "syn": "toll cost; road charges; motorway tolls",
+      "range": ">= 0",
+      "range_msg": "Toll cost cannot be negative"
+    },
+    {
+      "name": "driver_cost_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Driver time on the trip, start to end in the Road Trip Register, at finance's standard hourly driver cost for the operating country, in EUR; zero on subcontracted trips",
+      "bd": "A standard rate, never the driver's own pay or tachograph hours, so trips compare on the time they took without using personal data.",
+      "example": "402.00",
+      "syn": "driver cost; labour cost; crew cost",
+      "range": ">= 0",
+      "range_msg": "Driver cost cannot be negative"
+    },
+    {
+      "name": "subcontract_cost_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Buy price of the subcontract orders for the orders the trip served, spread by loaded km, from the Road Subcontract Order Register, in EUR; zero on own-fleet trips",
+      "bd": "The cost of a bought-in trip; set against its revenue it shows whether the spot or contract buy left any margin.",
+      "example": "0.00",
+      "syn": "buy cost; carrier cost; subcontract cost",
+      "range": ">= 0",
+      "range_msg": "Buy cost cannot be negative"
+    },
+    {
+      "name": "contribution_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Revenue less fuel and energy, toll, driver and subcontract cost, in EUR; before vehicle ownership, maintenance, ferry and overhead costs",
+      "bd": "The figure lanes, customers and spot buys are steered by; a negative value marks a laden trip that cost more to run than it earned.",
+      "example": "749.30",
+      "syn": "trip contribution; trip margin; contribution"
+    },
+    {
+      "name": "distance_km",
+      "type": "DECIMAL(10,1)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Distance driven on the trip in kilometres, from the Road Trip Register (telematics odometer between start and end)",
+      "bd": "The denominator of contribution per kilometre, the measure haulage prices and margins are compared on between lanes and vehicles.",
+      "example": "612.4",
+      "syn": "trip distance; kilometres driven",
+      "range": ">= 0",
+      "range_msg": "Distance cannot be negative"
+    },
+    {
+      "name": "empty_distance_km",
+      "type": "DECIMAL(10,1)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Kilometres of the trip driven with no goods on board, from the Road Trip Register",
+      "bd": "Empty kilometres cost fuel, tolls and driver time with no revenue, so lanes with long empty legs show where a backhaul would lift margin.",
+      "example": "88.0",
+      "syn": "empty km; unladen distance",
+      "range": ">= 0",
+      "range_msg": "Distance cannot be negative"
+    },
+    {
+      "name": "contribution_final_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "True once the trip's accounting month is closed, no toll charge for its vehicle and date is unallocated and no subcontract buy for it is disputed; false while provisional",
+      "bd": "Separates final trips, which reviews and pricing use, from provisional ones whose costs may still rise when toll statements and carrier invoices arrive.",
+      "example": "true",
+      "syn": "final flag; costs final; margin final"
+    }
+  ],
+  "measures": [
+    {
+      "name": "trip_count",
+      "agg": "count_distinct",
+      "expr": "trip_id",
+      "desc": "Count of distinct completed road trips in the selection."
+    },
+    {
+      "name": "revenue_total_eur",
+      "agg": "sum",
+      "expr": "revenue_eur",
+      "desc": "Revenue in EUR across the selected trips."
+    },
+    {
+      "name": "fuel_energy_cost_total_eur",
+      "agg": "sum",
+      "expr": "fuel_energy_cost_eur",
+      "desc": "Fuel and energy cost in EUR across the selected trips."
+    },
+    {
+      "name": "toll_cost_total_eur",
+      "agg": "sum",
+      "expr": "toll_cost_eur",
+      "desc": "Toll and road charge cost in EUR across the selected trips, excluding VAT."
+    },
+    {
+      "name": "driver_cost_total_eur",
+      "agg": "sum",
+      "expr": "driver_cost_eur",
+      "desc": "Standard driver cost in EUR across the selected trips."
+    },
+    {
+      "name": "subcontract_cost_total_eur",
+      "agg": "sum",
+      "expr": "subcontract_cost_eur",
+      "desc": "Buy cost in EUR of the selected bought-in trips."
+    },
+    {
+      "name": "contribution_total_eur",
+      "agg": "sum",
+      "expr": "contribution_eur",
+      "desc": "Contribution in EUR across the selected trips."
+    },
+    {
+      "name": "distance_total_km",
+      "agg": "sum",
+      "expr": "distance_km",
+      "desc": "Kilometres driven across the selected trips."
+    },
+    {
+      "name": "empty_distance_total_km",
+      "agg": "sum",
+      "expr": "empty_distance_km",
+      "desc": "Kilometres driven with no goods on board across the selected trips."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "final_trip_contribution_eur",
+      "type": "simple",
+      "measure": "contribution_total_eur",
+      "filter": "contribution_final_flag = true",
+      "desc": "Contribution in EUR of trips whose costs are final, the figure lane and customer reviews use."
+    },
+    {
+      "name": "final_trip_distance_km",
+      "type": "simple",
+      "measure": "distance_total_km",
+      "filter": "contribution_final_flag = true",
+      "desc": "Kilometres driven on trips whose costs are final, the base of contribution per kilometre."
+    },
+    {
+      "name": "contribution_per_km_eur",
+      "type": "ratio",
+      "numerator": "final_trip_contribution_eur",
+      "denominator": "final_trip_distance_km",
+      "desc": "Final contribution in EUR per kilometre driven, by lane, customer, vehicle or month; the haulage executive's headline margin measure."
+    },
+    {
+      "name": "loss_making_trip_count",
+      "type": "simple",
+      "measure": "trip_count",
+      "filter": "contribution_final_flag = true AND revenue_eur > 0 AND contribution_eur < 0",
+      "desc": "Final laden trips whose contribution is below zero: orders that cost more to carry than they earned."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "trip_contribution_adds_up",
+      "type": "accuracy",
+      "selector": "contribution_eur,revenue_eur,fuel_energy_cost_eur,toll_cost_eur,driver_cost_eur,subcontract_cost_eur",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "contribution_eur equals revenue_eur less fuel_energy_cost_eur, toll_cost_eur, driver_cost_eur and subcontract_cost_eur within EUR 0.01, so no reader rebuilds contribution differently."
+    },
+    {
+      "id": "trip_contribution_one_row_per_trip",
+      "type": "uniqueness",
+      "selector": "trip_id",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "No two rows carry the same trip_id; a restatement replaces the trip's row, so revenue and cost are never counted twice."
+    }
+  ],
+  "ai_instructions": "One row per completed trip (trip_id is unique); amounts are EUR and add across trips. Rank lanes, customers and vehicles on contribution_final_flag = true only; provisional rows can still change. Contribution per km is sum(contribution_eur) over sum(distance_km), never an average of trip ratios. It is before ownership, maintenance, ferry and overheads. Never shown to customers or carriers.",
+  "ai_questions": "What was the contribution per km by lane on final trips in November 2026? | Which customers had the most loss-making final trips last month? | How did contribution per km of subcontracted trips compare with own-fleet trips on lane NL-DE last quarter?",
+  "ai_synonyms": "Trip Margin; Road Trip P&L; Contribution per Trip; Haulage Trip Margin"
+}

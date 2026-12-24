@@ -1,0 +1,921 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP298 | Rail, Intermodal and Inland Waterways
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.rail-production.wagon-trip.v1 -> Databricks Unity Catalog sl_silver.rail_intermodal.wagonload_trip_register (Delta)
+# Lineage   : Railway undertaking production system, DP259, DP278, DP289, DP399 -> DP298 -> wagon availability and ECM maintenance use case
+# Grain     : One row per wagon trip (loaded or empty) per plan version, from release at the origin siding or terminal to arrival at the destination
+# Standards : Implementing Regulation (EU) 2026/253 (TEL TSI)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_rail_intermodal.wagonload_trip_register_v1
+name: Wagonload Trip Register
+description: 'Register of the trips the group''s rail undertaking plans and runs for single wagons and wagon groups:
+  one row per trip per plan version, with the wagon, whether it runs loaded or empty, the transport order, the origin
+  and destination siding or terminal, the first train path, the marshalling yards on the way, the planned and latest
+  estimated arrival, the actual arrival and the trip status. The TEL TSI milestone for wagon running and forecast
+  data is 9 December 2029.'
+domain: Rail, Intermodal and Inland Waterways
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- rail-intermodal
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp298
+  taxonomy-domain: rail_intermodal
+  industry: shipping-logistics
+  layer: silver
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-intermodal
+  business-value: Without trip records per wagon, customers get no reliable wagon ETA, empty wagon running stays
+    invisible, and planners cannot see how many trips each wagon makes, so wagons are leased for capacity that sits
+    idle in yards.
+  grain: One row per wagon trip (loaded or empty) per plan version, from release at the origin siding or terminal
+    to arrival at the destination
+  consumers: rail-and-intermodal-planners, transport-planners, customer-service-agents, control-tower-analysts,
+    ai-agents
+  generated-by: industry-models
+  standards: Implementing Regulation (EU) 2026/253 (TEL TSI)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-intermodal
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-intermodal'
+    oncall: sl-intermodal-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Rail, Intermodal and Inland Waterways
+    subdomain: Rolling Stock
+    businessCapability: 'wagon trips through yards: plan versions, wagon ETAs and arrivals per wagon'
+    valueStream: Operations
+exposes:
+- exposeId: wagonload_trip_register
+  title: Wagonload Trip Register
+  description: 'Without trip records per wagon, customers get no reliable wagon ETA, empty wagon running stays invisible,
+    and planners cannot see how many trips each wagon makes, so wagons are leased for capacity that sits idle in
+    yards. Grain: One row per wagon trip (loaded or empty) per plan version, from release at the origin siding or
+    terminal to arrival at the destination'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - rail-intermodal
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: rail_intermodal
+      table: wagonload_trip_register
+      region: eu-central-1
+      partitionBy: &id001
+      - version_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: wagon_trip_id
+      type: STRING
+      required: true
+      description: Group surrogate of one wagon trip (WTR- plus 9 digits), minted when the trip is first planned
+        and kept across its plan versions
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Wagon Trip ID
+      businessDefinition: The trip a customer ETA, an empty run or a late arrival is reported on; versions share
+        it, so a trip is counted once however often it is re-planned.
+      validationRules:
+      - type: regex
+        constraint: ^WTR-[0-9]{9}$
+        message: Value must match pattern ^WTR-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: WTR-000412771
+        synonyms: wagon trip; trip id
+    - name: plan_version
+      type: INTEGER
+      required: true
+      description: Version number of the trip plan, 1 for the first plan and one higher for each re-plan (another
+        train, yard or route)
+      sensitivity: internal
+      businessName: Plan Version
+      businessDefinition: Shows how often a trip was re-planned; trips re-planned many times are the yard and connection
+        failures customers feel as late wagons.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: plan versions start at 1
+      labels:
+        example: '2'
+        synonyms: plan version; trip plan version
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest plan version of the trip; set false by the merge when a newer version arrives
+      sensitivity: internal
+      businessName: Current Version Flag
+      businessDefinition: Lets trip counts, empty shares and delays read one row per trip, while earlier versions
+        stay to show how the plan and ETA moved.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: latest version; current plan
+    - name: wagon_id
+      type: STRING
+      required: true
+      description: Rail Wagon Register (DP278) key of the wagon making the trip
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Wagon ID
+      businessDefinition: Counts trips per wagon, the turnaround that decides how many wagons the group must keep
+        or lease for its wagonload volume.
+      validationRules:
+      - type: regex
+        constraint: ^WGN-[0-9]{6}$
+        message: Value must match pattern ^WGN-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: WGN-004127
+        synonyms: wagon; rail wagon
+        references: bronze.sl_rail_intermodal.rail_wagon_register_v1.wagon_id
+    - name: empty_indicator_code
+      type: STRING
+      required: true
+      description: Whether the wagon runs EMPTY or LADEN on the trip, as the trip plan states it (DCSA code values)
+      sensitivity: none
+      businessName: Empty Indicator Code
+      businessDefinition: Empty trips cost traction and paths with no revenue, so their share per wagon and corridor
+        is the first lever on wagon productivity.
+      validationRules:
+      - type: enum
+        constraint: EMPTY,LADEN
+        message: 'Value must be one of: EMPTY, LADEN'
+      tags:
+      - dimension
+      labels:
+        example: LADEN
+        synonyms: loaded or empty; trip kind
+    - name: transport_order_id
+      type: STRING
+      required: false
+      description: Transport Order Register (DP259) key of the order a LADEN trip serves; null on EMPTY trips
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Transport Order ID
+      businessDefinition: Ties the wagon trip to the customer order, so a late wagon is reported to the right customer
+        and the order's rail leg is tracked by wagon.
+      validationRules:
+      - type: regex
+        constraint: ^TOR-[0-9]{8}$
+        message: Value must match pattern ^TOR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TOR-00412771
+        synonyms: order; transport order
+        references: silver.sl_road_freight.transport_order_register_v1.transport_order_id
+    - name: origin_location_id
+      type: STRING
+      required: true
+      description: Location Register (DP399) key of the siding or terminal the wagon is released from
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Origin Location ID
+      businessDefinition: Where the trip starts; with the destination it sets the corridor that trip times, empty
+        shares and wagon turnarounds are compared on.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{6}$
+        message: Value must match pattern ^LOC-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000412
+        synonyms: origin; release siding
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: destination_location_id
+      type: STRING
+      required: true
+      description: Location Register (DP399) key of the siding or terminal the wagon is to be placed at
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Destination Location ID
+      businessDefinition: Where the customer or the next empty load waits for the wagon, so arrivals are planned
+        against the siding's working hours.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{6}$
+        message: Value must match pattern ^LOC-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000431
+        synonyms: destination; placement siding
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: first_train_path_id
+      type: STRING
+      required: false
+      description: Rail Train Path Register (DP289) key of the path version of the first train the wagon is planned
+        on out of its origin in this plan version; null while no train is assigned
+      sensitivity: internal
+      semanticType: identifier
+      businessName: First Train Path ID
+      businessDefinition: Links the trip to the train that takes it out, so a cancelled or late path is traced to
+        the wagons and customers it strands.
+      validationRules:
+      - type: regex
+        constraint: ^TPA-[0-9]{4}-[0-9]{8}$
+        message: Value must match pattern ^TPA-[0-9]{4}-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TPA-2026-00412771
+        synonyms: first train; departure path
+        references: silver.sl_rail_intermodal.rail_train_path_register_v1.train_path_id
+    - name: yard_transfer_count
+      type: INTEGER
+      required: false
+      description: Marshalling yards the wagon passes through in this plan version, counted from the trip plan;
+        0 for a direct train
+      sensitivity: internal
+      businessName: Yard Transfer Count
+      businessDefinition: Each yard adds hours and a chance to miss a connection, so trips with more yard transfers
+        are where wagon ETAs fail.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: yard transfers cannot be negative
+      labels:
+        example: '2'
+        synonyms: yard transfers; marshalling stops
+    - name: planned_arrival_at
+      type: TIMESTAMP
+      required: false
+      description: Arrival (UTC) at the destination that this plan version sets
+      sensitivity: internal
+      businessName: Planned Arrival At
+      businessDefinition: The promise made to the customer when the version was planned; the gap to the actual arrival
+        is the wagon's delay.
+      labels:
+        example: '2026-12-11T06:00:00Z'
+        synonyms: planned arrival; plan arrival
+    - name: eta_at
+      type: TIMESTAMP
+      required: false
+      description: Latest estimated arrival (UTC) at the destination received while this plan version was current,
+        from the railway undertakings' wagon ETA messages
+      sensitivity: internal
+      businessName: Eta At
+      businessDefinition: What a customer service agent tells the consignee now; set against the actual arrival
+        later, it shows how far wagon ETAs can be trusted.
+      labels:
+        example: '2026-12-11T09:30:00Z'
+        synonyms: wagon ETA; estimated arrival
+    - name: actual_arrival_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the wagon arrived at the destination siding or terminal, from the arrival message;
+        null until it arrives
+      sensitivity: internal
+      businessName: Actual Arrival At
+      businessDefinition: 'Closes the trip: the wagon is free for its next load from here, so turnaround and delay
+        are measured to this moment.'
+      labels:
+        example: '2026-12-11T10:05:00Z'
+        synonyms: actual arrival; arrival time
+    - name: arrival_delay_hours
+      type: DECIMAL(10,2)
+      required: false
+      description: actual_arrival_at minus planned_arrival_at of this plan version, in hours; negative when early,
+        null until arrival
+      sensitivity: internal
+      businessName: Arrival Delay Hours
+      businessDefinition: Ranks yards, corridors and partner undertakings by the hours they cost wagons, so the
+        worst connections are fixed first.
+      labels:
+        example: '4.08'
+        synonyms: arrival delay; hours late
+    - name: wagon_trip_status_code
+      type: STRING
+      required: true
+      description: Where the trip stands in this plan version, from the group's list defined here, set from the
+        latest wagon running message
+      sensitivity: none
+      businessName: Wagon Trip Status Code
+      businessDefinition: PLANNED not yet released; RELEASED ready at origin; IN_TRANSIT on a train; AT_YARD waiting
+        in a marshalling yard; ARRIVED at destination; CANCELLED dropped. Yard waits are where trips lose hours.
+      validationRules:
+      - type: enum
+        constraint: PLANNED,RELEASED,IN_TRANSIT,AT_YARD,ARRIVED,CANCELLED
+        message: 'Value must be one of: PLANNED, RELEASED, IN_TRANSIT, AT_YARD, ARRIVED, CANCELLED'
+      tags:
+      - dimension
+      labels:
+        example: ARRIVED
+        synonyms: trip status; wagon status
+    - name: version_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) the plan version was recorded; the as-of date and the partition key
+      sensitivity: internal
+      businessName: Version Date
+      businessDefinition: Dates each version, so the plan and ETA as they stood on a day can be reproduced for a
+        customer complaint or a yard review.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-09'
+        synonyms: version date; as of date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: wagonload_trip_register_key_unique
+        type: uniqueness
+        selector: wagon_trip_id,plan_version
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (wagon_trip_id, plan_version) must be unique per record.
+      - id: wagonload_trip_register_required_complete
+        type: completeness
+        selector: plan_version,current_version_flag,wagon_id,empty_indicator_code,origin_location_id,destination_location_id,wagon_trip_status_code,version_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: wagonload_trip_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: wagonload_trip_register_wagon_trip_id_valid
+        type: valid_values
+        selector: wagon_trip_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WTR-[0-9]{9}$.
+      - id: wagonload_trip_register_wagon_id_valid
+        type: valid_values
+        selector: wagon_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WGN-[0-9]{6}$.
+      - id: wagonload_trip_register_empty_indicator_code_valid
+        type: valid_values
+        selector: empty_indicator_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: EMPTY, LADEN.'
+      - id: wagonload_trip_register_transport_order_id_valid
+        type: valid_values
+        selector: transport_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TOR-[0-9]{8}$.
+      - id: wagonload_trip_register_origin_location_id_valid
+        type: valid_values
+        selector: origin_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{6}$.
+      - id: wagonload_trip_register_destination_location_id_valid
+        type: valid_values
+        selector: destination_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{6}$.
+      - id: wagonload_trip_register_first_train_path_id_valid
+        type: valid_values
+        selector: first_train_path_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TPA-[0-9]{4}-[0-9]{8}$.
+      - id: wagonload_trip_register_wagon_trip_status_code_valid
+        type: valid_values
+        selector: wagon_trip_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PLANNED, RELEASED, IN_TRANSIT, AT_YARD, ARRIVED, CANCELLED.'
+      - id: wagonload_trip_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: wagonload_trip_register_wagon_id_ref
+        type: valid_values
+        selector: wagon_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null wagon_id must exist in Rail Wagon Register (DP278).
+      - id: wagonload_trip_register_transport_order_id_ref
+        type: valid_values
+        selector: transport_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null transport_order_id must exist in Transport Order Register (DP259).
+      - id: wagonload_trip_register_origin_location_id_ref
+        type: valid_values
+        selector: origin_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null origin_location_id must exist in Location Register (DP399).
+      - id: wagonload_trip_register_destination_location_id_ref
+        type: valid_values
+        selector: destination_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null destination_location_id must exist in Location Register (DP399).
+      - id: wagonload_trip_register_first_train_path_id_ref
+        type: valid_values
+        selector: first_train_path_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null first_train_path_id must exist in Rail Train Path Register (DP289).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-intermodal
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-rail-and-intermodal-planners
+      - group:sl-transport-planners
+      - group:sl-customer-service-agents
+      - group:sl-control-tower-analysts
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-rail_intermodal-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: 'Wagon trips through yards: plan versions, wagon ETAs and arrivals per wagon within the
+        Rail, Intermodal and Inland Waterways domain only; outputs must respect the product''s classification and
+        sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.'
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: wagonload_trip_register_semantic_model
+    description: 'Business semantics of Wagonload Trip Register (DP298) for analysts, BI tools and AI agents. Grain:
+      One row per wagon trip (loaded or empty) per plan version, from release at the origin siding or terminal to
+      arrival at the destination Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: version_date
+    entities:
+    - name: wagon_trip_id
+      type: primary
+      expr: wagon_trip_id
+      description: Primary key. One row per wagon trip (loaded or empty) per plan version, from release at the origin
+        siding or terminal to arrival at the destination
+    - name: wagon_id
+      type: foreign
+      expr: wagon_id
+      description: References Rail Wagon Register (DP278); joins to its primary entity of the same name. Rail Wagon
+        Register (DP278) key of the wagon making the trip
+    - name: transport_order_id
+      type: foreign
+      expr: transport_order_id
+      description: References Transport Order Register (DP259); joins to its primary entity of the same name. Transport
+        Order Register (DP259) key of the order a LADEN trip serves; null on EMPTY trips
+    - name: origin_location_id
+      type: foreign
+      expr: origin_location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Location
+        Register (DP399) key of the siding or terminal the wagon is released from
+    - name: destination_location_id
+      type: foreign
+      expr: destination_location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Location
+        Register (DP399) key of the siding or terminal the wagon is to be placed at
+    - name: first_train_path_id
+      type: foreign
+      expr: first_train_path_id
+      description: References Rail Train Path Register (DP289); joins to its primary entity of the same name. Rail
+        Train Path Register (DP289) key of the path version of the first train the wagon is planned on out of its
+        origin in this plan version; null while no train is assigned
+    dimensions:
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest plan version of the trip; set false by the merge when a newer version arrives
+    - name: empty_indicator_code
+      type: categorical
+      expr: empty_indicator_code
+      description: Whether the wagon runs EMPTY or LADEN on the trip, as the trip plan states it (DCSA code values)
+    - name: wagon_trip_status_code
+      type: categorical
+      expr: wagon_trip_status_code
+      description: Where the trip stands in this plan version, from the group's list defined here, set from the
+        latest wagon running message
+    - name: version_date
+      type: time
+      expr: version_date
+      description: Calendar date (UTC) the plan version was recorded; the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: wagon_trip_count
+      description: Count of distinct wagon trips in the selection; filter current_version_flag = true to read each
+        trip once.
+      agg: count_distinct
+      expr: wagon_trip_id
+      createMetric: false
+      aggTimeDimension: version_date
+    - name: wagon_count
+      description: Count of distinct wagons with a trip in the selection.
+      agg: count_distinct
+      expr: wagon_id
+      createMetric: false
+      aggTimeDimension: version_date
+    - name: average_arrival_delay_hours
+      description: Average arrival delay in hours over the selected trips; filter current_version_flag = true and
+        ARRIVED trips.
+      agg: avg
+      expr: arrival_delay_hours
+      createMetric: false
+      aggTimeDimension: version_date
+    metrics:
+    - name: completed_trip_count
+      description: 'Wagon trips that reached their destination, loaded or empty: the work the wagon fleet delivered.'
+      type: simple
+      measure: wagon_trip_count
+      filter: current_version_flag = true AND wagon_trip_status_code = 'ARRIVED'
+      owner: sl-intermodal
+    - name: empty_completed_trip_count
+      description: Completed trips the wagon ran empty, repositioning that earns nothing.
+      type: simple
+      measure: wagon_trip_count
+      filter: current_version_flag = true AND wagon_trip_status_code = 'ARRIVED' AND empty_indicator_code = 'EMPTY'
+      owner: sl-intermodal
+    - name: empty_trip_share
+      description: Share of completed wagon trips run empty; a falling share means better load matching and fewer
+        wagons needed.
+      type: ratio
+      numerator: empty_completed_trip_count
+      denominator: completed_trip_count
+      owner: sl-intermodal
+    - name: completed_trips_per_wagon
+      description: Completed trips per wagon in the period, the wagon turnaround that sets how many wagons the group
+        keeps or leases.
+      type: ratio
+      numerator: completed_trip_count
+      denominator: wagon_count
+      owner: sl-intermodal
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per wagon trip (loaded or empty) per plan version, from release at the origin siding or terminal
+        to arrival at the destination
+      ai-instructions: One row per trip per plan version. Filter current_version_flag = true to count trips or read
+        delays, and count with count_distinct wagon_trip_id. eta_at is the latest estimate, actual_arrival_at the
+        fact; arrival_delay_hours is against that version's plan. Join wagons on wagon_id, never on EVN alone. No
+        personal data.
+      ai-example-questions: What share of the wagon trips completed in November 2026 ran empty? | When is the wagon
+        on transport order TOR-00412771 now expected at its destination? | How many trips did each wagon complete
+        last quarter, and how late did they arrive on average?
+      ai-synonyms: Wagon Trip Plan Register; Single Wagonload Trips; Wagon ETA Register; Wagon Movement Plan
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp298_wagonload_trip_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-wagonload-trip-register
+  description: Continuously lands sl.rail-production.wagon-trip.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_silver.rail_intermodal.wagonload_trip_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - wagonload_trip_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.rail-production.wagon-trip.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/rail_intermodal/dlq/wagonload_trip_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.rail-production.wagon-trip.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-wagonload-trip-register-v1
+consumes:
+- productId: bronze.sl_rail_intermodal.rail_wagon_register_v1
+  exposeId: rail_wagon_register
+  versionConstraint: ^1.0.0
+  purpose: Column wagon_id is a foreign key into DP278, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_road_freight.transport_order_register_v1
+  exposeId: transport_order_register
+  versionConstraint: ^1.0.0
+  purpose: Column transport_order_id is a foreign key into DP259, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: Column destination_location_id is a foreign key into DP399, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: silver.sl_rail_intermodal.rail_train_path_register_v1
+  exposeId: rail_train_path_register
+  versionConstraint: ^1.0.0
+  purpose: Column first_train_path_id is a foreign key into DP289, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: bronze.sl_rail_intermodal.rail_wagon_register_v1
+    exposeId: rail_wagon_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_road_freight.transport_order_register_v1
+    exposeId: transport_order_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_rail_intermodal.rail_train_path_register_v1
+    exposeId: rail_train_path_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Railway undertaking production system (wagon trip plans, wagon ETA and arrival messages, merged
+      per trip and plan version over Redpanda), joined to the wagon, transport order, train path and Location Registers
+    taxonomy-lineage: Railway undertaking production system, DP259, DP278, DP289, DP399 -> DP298 -> wagon availability
+      and ECM maintenance use case
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-intermodal
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp298_wagonload_trip_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp298_wagonload_trip_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-rail-and-intermodal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-transport-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customer-service-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-control-tower-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-rail_intermodal-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: wagonload_trip_register
+    rules:
+    - id: wagon_trip_one_current_version
+      type: accuracy
+      selector: wagon_trip_id,plan_version,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Exactly one row per wagon_trip_id carries current_version_flag = true, and it is the highest
+        plan_version; two current versions double count trips and delays.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: wagon_trip_id (STRING), current_version_flag
+        (BOOLEAN)'
+    - id: wagon_trip_order_on_laden_trips
+      type: accuracy
+      selector: empty_indicator_code,transport_order_id
+      threshold: 0.98
+      operator: '>='
+      severity: warn
+      description: LADEN trips carry transport_order_id and EMPTY trips carry none; otherwise a loaded wagon cannot
+        be reported to its customer or an empty run is billed.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: empty_indicator_code (STRING), transport_order_id
+        (STRING)'

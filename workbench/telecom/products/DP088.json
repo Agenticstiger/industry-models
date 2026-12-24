@@ -1,0 +1,287 @@
+{
+ "ref": "DP088",
+ "name": "Number Quarantine Compliance Record",
+ "layer": "silver",
+ "schema_name": "subscriptions",
+ "table": "number_quarantine_compliance_record",
+ "domain": "Subscriptions, Numbers and SIMs",
+ "domain_code": "subscriptions",
+ "subdomain": "Numbering",
+ "capability": "number recycling compliance: each released number's port window, quarantine and reassignment date",
+ "value_stream": "Product",
+ "owner_team": "tc-inventory",
+ "grain": "One row per release of a number from a line (cease, port-out return, prepaid expiry, withdrawal), tracking the port window, the national quarantine and the next assignment",
+ "description": "One row per release of a telephone number from a line, built nightly from the number state history (DP076) and the subscription and port records: the line released from, the release date and reason, the end of the port window, the national quarantine rule and its days, the earliest compliant reassignment date, the date of next assignment, any waiver, and a compliance status. It proves a reissued number was not reused too early.",
+ "business_value": "Reissuing a number before its quarantine ends lets the next holder receive the last holder's calls and passcodes; without this record the operator cannot show a regulator that each number sat out its port window and quarantine.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "regulatory-affairs",
+  "fraud-analysts",
+  "customer-operations"
+ ],
+ "pii_readers": [
+  "customer-operations",
+  "fraud-analysts"
+ ],
+ "standards": [
+  "Directive (EU) 2018/1972 (EECC) Article 106",
+  "ComReg 15/136R4 (Ireland) section 3.2, condition 7",
+  "TM Forum TMF639 Resource Inventory"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that reads the number state events (DP076) and finds each transition that releases a number from a line (to QUARANTINED, AVAILABLE or PORTED_OUT with a subscription_id and a release reason). It sets the port window end from the line's termination_date (DP066) plus one month, takes the quarantine rule and days from DP076, and sets quarantine_end_date. It then finds the next ASSIGNED event for the number to fill reassigned_date and early_reassignment_flag, and sets quarantine_compliance_status_code. A release is keyed on its source event and updated as the number is reassigned.",
+ "upstream_systems": "Derived nightly in the warehouse from the Number State Event Stream (DP076), the Number Portability Request Register (DP075) and the Subscription Register (DP066)",
+ "taxonomy_lineage": "Number management -> DP076, DP075, DP066 -> DP088 -> numbering compliance and regulatory returns (readers not yet written)",
+ "consumes": [
+  [
+   "DP076",
+   "Number state events that release a number from a line and that assign it again, giving the quarantine rule, quarantine end and reassignment dates."
+  ],
+  [
+   "DP066",
+   "Termination date of the line released from, which opens the port window."
+  ],
+  [
+   "DP075",
+   "Completed port-outs whose donor released the number, so a port-out return is read as such."
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business",
+  "iot"
+ ],
+ "partition_by": [
+  "release_date"
+ ],
+ "columns": [
+  {
+   "name": "number_release_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^NRL-[0-9]{8}-[0-9]{7}$",
+   "desc": "Surrogate key of one release of a number from a line, derived from the source release event so a re-run returns the same key.",
+   "bd": "One key per release, so each reissue of a number is checked once and the same release is never counted twice in a compliance return.",
+   "example": "NRL-20261127-0004821",
+   "syn": "release id; release key"
+  },
+  {
+   "name": "number_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP073.number_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^NUM-[0-9]{10}$",
+   "desc": "Number Inventory (DP073) key of the number released.",
+   "bd": "Ties the release to the number, so the number's later assignment and its quarantine can be read together.",
+   "example": "NUM-0004823117",
+   "syn": "number key; numbering resource id"
+  },
+  {
+   "name": "released_from_subscription_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP066.subscription_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^SUB-[0-9]{10}$",
+   "desc": "Subscription Register (DP066) key of the line the number left.",
+   "bd": "Identifies whose calls and passcodes the number carried, so the last holder is known when a reissue is questioned.",
+   "example": "SUB-0004823117",
+   "syn": "former line; released line"
+  },
+  {
+   "name": "release_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Day the number left the line, from the release event.",
+   "bd": "The day the port window and the quarantine clock start, so every release is dated from the same event.",
+   "example": "2026-11-27",
+   "syn": "release day; as of date"
+  },
+  {
+   "name": "release_reason_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CEASE",
+    "PORT_OUT_RETURN",
+    "PREPAID_EXPIRY",
+    "WITHDRAWAL"
+   ],
+   "desc": "Why the number left the line: a cease, a return after a port out, a prepaid expiry, or a withdrawal for nuisance use.",
+   "bd": "Each reason has its own port window and quarantine rule, so compliance is read by reason.",
+   "example": "CEASE",
+   "syn": "release reason; release type"
+  },
+  {
+   "name": "port_window_end_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "End of the port window: one month after the line's termination date (DP066), the minimum EECC Article 106(3) sets, so the former holder can still port the number out.",
+   "bd": "Until this date the number must not be reissued, since the former holder may still port it away.",
+   "example": "2027-01-31",
+   "syn": "port window end; porting end date"
+  },
+  {
+   "name": "quarantine_rule_ref",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Reference to the national quarantine condition applied at release, as DP076 records it; null where no quarantine applies.",
+   "bd": "Names the rule the reissue was judged against, so a challenge can be answered from the national condition itself.",
+   "example": "QRULE-MOB-30D",
+   "syn": "quarantine condition; quarantine rule"
+  },
+  {
+   "name": "quarantine_days_required",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "The quarantine period is a count of days, never negative",
+   "desc": "Number of days the quarantine rule requires after the release, counted from the release date.",
+   "bd": "Sets how long the number must wait before reissue, so reissuing it earlier is a breach that must be reported.",
+   "example": "30",
+   "syn": "quarantine days; quarantine period"
+  },
+  {
+   "name": "quarantine_end_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Earliest compliant reassignment date: the release date plus the quarantine days required, as DP073 quarantine_end_date states it.",
+   "bd": "The first day the number may be given to a new customer; any assignment before it needs a documented waiver.",
+   "example": "2027-03-01",
+   "syn": "quarantine end; reuse date"
+  },
+  {
+   "name": "reassigned_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Day the number was next assigned to a line; null while the number is unassigned.",
+   "bd": "Closes the compliance record: a reassignment on or after quarantine_end_date is compliant, one before it is a breach unless waived.",
+   "example": "2027-03-05",
+   "syn": "reassignment date; next assigned date"
+  },
+  {
+   "name": "early_reassignment_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the number was reassigned before quarantine_end_date; false when reassigned on or after it or not yet reassigned.",
+   "bd": "The count of reissues that broke the quarantine; the figure a numbering compliance review must show as zero or waived.",
+   "example": "false",
+   "syn": "early reassignment; breach flag"
+  },
+  {
+   "name": "waiver_ref",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Reference to a documented exception from the quarantine rule, where the rule allows one; null otherwise.",
+   "bd": "Separates a reissue the rule allows from an unexplained breach, so each early reassignment has a documented reason.",
+   "example": "WVR-2026-11-0412",
+   "syn": "exception reference; waiver id"
+  },
+  {
+   "name": "quarantine_compliance_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN",
+    "COMPLIANT",
+    "EARLY_REASSIGNMENT",
+    "WAIVED"
+   ],
+   "desc": "OPEN while the number is in quarantine or unassigned, COMPLIANT when reassigned on or after quarantine end, EARLY_REASSIGNMENT when reassigned before it with no waiver, and WAIVED when reassigned early under a documented waiver.",
+   "bd": "The single status a compliance review reports on: an EARLY_REASSIGNMENT is a breach to investigate, a WAIVED one is documented.",
+   "example": "COMPLIANT",
+   "syn": "compliance status; quarantine status"
+  },
+  {
+   "name": "member_state_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "country_code",
+   "regex": "^[A-Z]{2}$",
+   "desc": "ISO 3166-1 alpha-2 code of the member state whose numbering plan holds the number, as DP073 records it.",
+   "bd": "Quarantine and port-window rules are national, so compliance is reported to each member state's regulator on its own figures.",
+   "example": "ES",
+   "syn": "numbering plan country; member state"
+  }
+ ],
+ "measures": [
+  {
+   "name": "release_count",
+   "agg": "count_distinct",
+   "expr": "number_release_id",
+   "desc": "Count of distinct number releases in the selected period; each release counts once."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "released_number_count",
+   "type": "simple",
+   "measure": "release_count",
+   "desc": "Numbers released from lines in the period, each counted once; the base the reuse compliance is measured on."
+  },
+  {
+   "name": "reassigned_number_count",
+   "type": "simple",
+   "measure": "release_count",
+   "filter": "reassigned_date IS NOT NULL",
+   "desc": "Released numbers that were assigned again in the period, each counted once."
+  },
+  {
+   "name": "early_reassignment_count",
+   "type": "simple",
+   "measure": "release_count",
+   "filter": "quarantine_compliance_status_code = 'EARLY_REASSIGNMENT'",
+   "desc": "Numbers reassigned before quarantine end with no waiver: the breaches to investigate, which the compliance return must report."
+  },
+  {
+   "name": "waived_early_reassignment_count",
+   "type": "simple",
+   "measure": "release_count",
+   "filter": "quarantine_compliance_status_code = 'WAIVED'",
+   "desc": "Numbers reassigned early under a documented waiver, the exceptions the rule allows."
+  },
+  {
+   "name": "early_reassignment_share",
+   "type": "ratio",
+   "numerator": "early_reassignment_count",
+   "denominator": "reassigned_number_count",
+   "desc": "Share of reassigned numbers that were reassigned before quarantine end without a waiver; the zero target the compliance review holds the operator to."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "number_quarantine_end_matches_rule",
+   "type": "accuracy",
+   "selector": "release_date,quarantine_days_required,quarantine_end_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On every release with a quarantine rule, quarantine_end_date equals release_date plus quarantine_days_required; otherwise the compliance test uses the wrong reuse date."
+  }
+ ],
+ "ai_instructions": "One row per release: the status of a number today is its row's quarantine_compliance_status_code, and a reassigned number carries reassigned_date. Count releases with distinct number_release_id, never add released and reassigned counts. Judge reuse only against quarantine_end_date, and read EARLY_REASSIGNMENT as a breach, WAIVED as documented. number_id and the released line are personal data: report counts by member state or status, never numbers.",
+ "ai_questions": "How many numbers were reassigned before quarantine end without a waiver in the last quarter, by member state? | How many released numbers were still in quarantine on 30 November 2026? | What share of reassigned numbers in October 2026 were waived early reassignments?",
+ "ai_synonyms": "number quarantine record; number recycling compliance; numbering reuse record; number release compliance"
+}

@@ -1,0 +1,364 @@
+{
+ "ref": "DP315",
+ "name": "Case-Mix and DRG Performance Mart",
+ "layer": "gold",
+ "schema_name": "revenue",
+ "table": "case_mix_and_drg_performance_mart",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Case-Mix Classification and Activity Returns",
+ "capability": "monthly case mix, outliers and length of stay by hospital, service and DRG",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per hospital, discharging specialty, DRG and grouper version per month of discharge (local calendar), counting each billable episode once at its final coded version in force at the build.",
+ "description": "Monthly case mix of the health system's hospitals: for each hospital, discharging specialty and DRG under each grouper version, final coded episodes discharged, weighted cases, short- and long-stay outliers against the catalogue trim points, length of stay against the catalogue mean, coding depth and recoding after query or audit. A daily dbt model restates open months from coded episodes and the DRG catalogue. Boards, coding and contract teams read it; rows under the small-cell threshold (default 10) are flagged.",
+ "business_value": "Without it the board sees DRG income move but cannot tell whether volume, case mix, length of stay or coding changed, so contract volume talks, grouper changes and documentation work are argued from spreadsheets nobody can trace.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-cycle-teams",
+  "clinical-coders",
+  "finance-teams",
+  "costing-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "WHO ICD-10",
+  "HL7 FHIR R5 MeasureReport"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from the coded episode register, its code lines and the national DRG catalogue)",
+ "taxonomy_lineage": "DP305, DP304, DP296, DP028, DP006, DP008 -> DP315 -> board case-mix reporting and funder contract reviews (no downstream product yet)",
+ "sectors": [
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that takes each billable episode's final coded version in force, places it by local discharge month, hospital, discharging specialty, DRG and grouper version, tests its billable stay against the catalogue trim points and mean, and restates every month the annual case return has not closed.",
+ "consumes": [
+  [
+   "DP305",
+   "Final coded episode versions in force: DRG, grouper version, effective relative weight, billable length of stay, discharge time, version_reason (first coding or a recoding) and index encounter."
+  ],
+  [
+   "DP304",
+   "Diagnosis lines of each version in force (current_version_flag), billing classification only, counted for coding depth."
+  ],
+  [
+   "DP028",
+   "Index encounters, read through each coded episode for the specialty responsible at discharge."
+  ]
+ ],
+ "unique": [
+  "casemix_fact_id",
+  "period_end_date",
+  "organisation_id",
+  "specialty_id",
+  "grouper_version",
+  "drg_code"
+ ],
+ "partition_by": [
+  "period_end_date"
+ ],
+ "columns": [
+  {
+   "name": "casemix_fact_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Surrogate key of one row: CMX-, the discharge month as yyyymm, organisation_id, specialty_id, grouper_version and drg_code, joined by hyphens; derived from the natural key",
+   "bd": "The reference an analyst quotes when a contract or audit team queries a case-mix figure, tying it to the month, service and DRG behind it.",
+   "example": "CMX-202610-ORG-000147-SPC-0110-2026.1-SYN62B",
+   "syn": "case-mix fact; case-mix row key"
+  },
+  {
+   "name": "period_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "Last day of the local calendar month in which the episodes were discharged; the time dimension and the partition key",
+   "bd": "Fixes the month activity belongs to, so case mix and length of stay are compared month on month and with the contract year on one discharge basis.",
+   "example": "2026-10-31",
+   "syn": "discharge month; reporting month; period end"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital that discharged and bills the episodes",
+   "bd": "Compares case mix across the six hospitals, so a site whose weights fall while its volume holds is examined for casemix or coding change.",
+   "example": "ORG-000147",
+   "syn": "hospital; billing site"
+  },
+  {
+   "name": "specialty_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP008.specialty_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty responsible for the index encounter at discharge (DP028 specialty_id); internal here, as the rows hold no person",
+   "bd": "Groups case mix by service line, the level at which clinical directors are asked about documentation and contract teams about volumes.",
+   "example": "SPC-0110",
+   "syn": "discharging specialty; service line"
+  },
+  {
+   "name": "grouper_version",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Version label of the national DRG grouper and cost-weight catalogue the episodes were grouped and billed under (DP296); where rules group by admission date, a month can hold two versions",
+   "bd": "Keeps weights of different catalogues apart, since a weight has meaning only within its version; comparing versions shows what a new catalogue does to each service.",
+   "example": "2026.1",
+   "syn": "catalogue version; grouper release"
+  },
+  {
+   "name": "drg_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "DRG the episodes were grouped to, as the national classification codes it (DP296); internal here, as the rows hold no person",
+   "bd": "The unit that sets income and expected stay; shifts between DRGs, such as between severity splits of one condition group, show where case mix moved.",
+   "example": "SYN62B",
+   "syn": "DRG; diagnosis-related group"
+  },
+  {
+   "name": "drg_catalogue_entry_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP296.drg_catalogue_entry_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "DRG Classification and Cost Weight Catalogue (DP296) key of the entry for the DRG in the grouper version, from which trim points and mean length of stay are read",
+   "bd": "Links each row to the published weight, trim points and expected stay that its outlier and length-of-stay figures are judged against.",
+   "example": "DRGC-0026417",
+   "syn": "catalogue entry; DRG catalogue key",
+   "regex": "^DRGC-[0-9]{7}$"
+  },
+  {
+   "name": "episode_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Billable episodes discharged in the month in this hospital, specialty and DRG, each counted once at its final coded version in force at the build",
+   "bd": "Activity in cases: with weighted cases it gives the case-mix index, and with the catalogue the outlier and length-of-stay position.",
+   "example": "37",
+   "syn": "coded cases; episodes; discharges"
+  },
+  {
+   "name": "weighted_cases",
+   "type": "DECIMAL(14,4)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weighted cases cannot be negative",
+   "desc": "Sum over the episodes of the effective relative weight after length-of-stay deductions and supplements (DP305), in catalogue weight points",
+   "bd": "Case-mix volume a case-based contract pays for: weighted cases times the base rate is DRG income, and a shift in it shows funding moving between services.",
+   "example": "41.2750",
+   "syn": "case-mix points; effective weights; weighted activity"
+  },
+  {
+   "name": "low_outlier_episode_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Episodes whose billable length of stay is at or below the catalogue's low trim point for the DRG and version, which attract a weight deduction",
+   "bd": "Short stays below the trim point earn less; a rising count points to early discharge, transfers out or a DRG grouped too high for the stay.",
+   "example": "3",
+   "syn": "short-stay outliers; low outliers"
+  },
+  {
+   "name": "high_outlier_episode_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Episodes whose billable length of stay is above the catalogue's high trim point for the DRG and version, which attract per-day supplements",
+   "bd": "Long stays above the trim point add weight but usually cost more than they earn; a rising count points to delayed discharge or complications to review.",
+   "example": "2",
+   "syn": "long-stay outliers; high outliers"
+  },
+  {
+   "name": "length_of_stay_days_total",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Days cannot be negative",
+   "desc": "Sum of the episodes' billable length of stay in days, as DP305 counts it under the national rule",
+   "bd": "Observed bed use for the case mix; against expected days it shows whether stays run longer or shorter than the national mean for the same DRGs.",
+   "example": "214",
+   "syn": "billable days; bed days"
+  },
+  {
+   "name": "expected_length_of_stay_days",
+   "type": "DECIMAL(14,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Days cannot be negative",
+   "desc": "Sum over the episodes of the catalogue's mean length of stay for the DRG and version (DP296), in days",
+   "bd": "National benchmark days for the same case mix; observed over expected days below one means shorter stays than the national mean.",
+   "example": "251.60",
+   "syn": "expected days; benchmark days"
+  },
+  {
+   "name": "secondary_diagnosis_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Secondary diagnoses coded on the episodes' versions in force: DP304 lines with code_role OTHER_DIAGNOSIS, billing classification only (dual_coding_flag false), summed",
+   "bd": "Coding depth: secondary diagnoses per episode, compared across hospitals for the same DRG, shows where comorbidities are documented and coded or missed.",
+   "example": "196",
+   "syn": "secondary diagnoses; comorbidity codes"
+  },
+  {
+   "name": "amended_episode_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Episodes whose coded version in force is a recoding (DP305 version_reason other than INITIAL_CODING): after a documentation query, late documentation, an audit, a merge or a correction",
+   "bd": "Recoding volume by service and DRG; a high share shows where first coding misses documentation and where audit defence effort goes.",
+   "example": "4",
+   "syn": "recoded episodes; amended codings"
+  },
+  {
+   "name": "small_cell_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when episode_count is between 1 and small_cell_threshold minus 1 (default threshold 10, a national parameter)",
+   "bd": "Marks rows, often rare DRGs in one service and month, few enough to single out a patient; kept for internal work, suppressed or rolled up in published figures and agent answers.",
+   "example": "false",
+   "syn": "small cell; suppression flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "episodes_total",
+   "agg": "sum",
+   "expr": "episode_count",
+   "desc": "Billable episodes discharged in the selected months and services; a flow that adds across months."
+  },
+  {
+   "name": "weighted_cases_total",
+   "agg": "sum",
+   "expr": "weighted_cases",
+   "desc": "Effective weight points of the selected episodes; adds across months and services within one grouper version."
+  },
+  {
+   "name": "low_outlier_episodes",
+   "agg": "sum",
+   "expr": "low_outlier_episode_count",
+   "desc": "Episodes at or below the low trim point in the selection."
+  },
+  {
+   "name": "high_outlier_episodes",
+   "agg": "sum",
+   "expr": "high_outlier_episode_count",
+   "desc": "Episodes above the high trim point in the selection."
+  },
+  {
+   "name": "length_of_stay_days_sum",
+   "agg": "sum",
+   "expr": "length_of_stay_days_total",
+   "desc": "Billable days of the selected episodes."
+  },
+  {
+   "name": "expected_length_of_stay_days_sum",
+   "agg": "sum",
+   "expr": "expected_length_of_stay_days",
+   "desc": "Catalogue mean days of the selected episodes, the expected stay for their case mix."
+  },
+  {
+   "name": "secondary_diagnoses_total",
+   "agg": "sum",
+   "expr": "secondary_diagnosis_count",
+   "desc": "Secondary diagnoses coded on the selected episodes."
+  },
+  {
+   "name": "amended_episodes_total",
+   "agg": "sum",
+   "expr": "amended_episode_count",
+   "desc": "Selected episodes recoded after a query or an audit."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "case_mix_index",
+   "type": "ratio",
+   "numerator": "weighted_cases_total",
+   "denominator": "episodes_total",
+   "desc": "Average effective weight per episode, by hospital, service or month within one grouper version; never averaged across rows."
+  },
+  {
+   "name": "observed_to_expected_stay",
+   "type": "ratio",
+   "numerator": "length_of_stay_days_sum",
+   "denominator": "expected_length_of_stay_days_sum",
+   "desc": "Billable days over the catalogue's expected days for the same case mix; above one means stays longer than the national mean."
+  },
+  {
+   "name": "secondary_diagnoses_per_episode",
+   "type": "ratio",
+   "numerator": "secondary_diagnoses_total",
+   "denominator": "episodes_total",
+   "desc": "Coding depth: secondary diagnoses per episode, compared across hospitals for the same DRGs in documentation integrity reviews."
+  },
+  {
+   "name": "amended_coding_share",
+   "type": "ratio",
+   "numerator": "amended_episodes_total",
+   "denominator": "episodes_total",
+   "desc": "Share of episodes recoded after a documentation query or audit; where first coding misses what the record supports."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "case_mix_and_drg_performance_mart_key_and_counts_consistent",
+   "type": "accuracy",
+   "selector": "casemix_fact_id,period_end_date,organisation_id,specialty_id,grouper_version,drg_code,episode_count,low_outlier_episode_count,high_outlier_episode_count,amended_episode_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "casemix_fact_id equals CMX- plus the month of period_end_date as yyyymm, organisation_id, specialty_id, grouper_version and drg_code joined by hyphens; low plus high outliers and amended episodes never exceed episode_count."
+  },
+  {
+   "id": "case_mix_and_drg_performance_mart_reconciles_coded_episodes",
+   "type": "accuracy",
+   "selector": "period_end_date,organisation_id,episode_count,weighted_cases",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Per month and hospital, episode_count adds up to the billable episodes with a final DP305 version discharged in the month, and weighted_cases to the sum of their effective weights, so no episode is dropped or counted twice."
+  }
+ ],
+ "ai_instructions": "Read one grouper_version at a time: weights of different catalogue versions are never added or compared as equals. Episodes and weighted cases add across months; case-mix index, observed-to-expected stay and coding shares are ratios of sums, never averages of rows. Recent months fill as coding completes. Suppress or roll up rows with small_cell_flag true (under small_cell_threshold, default 10).",
+ "ai_questions": "What was the case-mix index of each hospital in each month of 2026 under the 2026 grouper version? | Which specialties had the highest share of long-stay outliers in the last quarter? | How many secondary diagnoses per episode did each hospital code for its ten largest DRGs this year?",
+ "ai_synonyms": "Case-Mix Mart; DRG Performance; Case Mix Index Report; Weighted Activity by DRG; Casemix Data"
+}

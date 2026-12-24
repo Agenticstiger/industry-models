@@ -1,0 +1,239 @@
+{
+ "ref": "DP226",
+ "name": "DMA Night Flow Analysis",
+ "layer": "silver",
+ "schema_name": "water",
+ "table": "dma_night_flow_analysis",
+ "domain": "Water and Wastewater",
+ "domain_code": "water",
+ "subdomain": "Leakage and bursts",
+ "capability": "night-flow leakage estimation by district metered area",
+ "value_stream": "Water Service and Environmental Compliance",
+ "owner_team": "eu-water",
+ "grain": "One row per district metered area per night analysed, from inlet flows, pressures and legitimate night use.",
+ "description": "Nightly analysis of every district metered area: the lowest net inflow in the night window, the legitimate night use deducted from it, the pressure at the zone's average point, and the daily leakage volume that follows. Each night carries its data completeness and integrity status, and a step-change flag where leakage jumped against the prior week. Active leakage control, burst detection and the water balance read it.",
+ "business_value": "Without a nightly leakage estimate per area, active leakage control has no targets, bursts are found when customers report them rather than from the night flow, and the water balance cannot show where the lost volume goes.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "leakage-engineers",
+  "water-network-operators",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "standards": [
+  "IWA water balance and Infrastructure Leakage Index"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP225, DP059, DP210 -> DP226 -> DP229",
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Nightly dbt model on Databricks: for each DMA takes the minimum net inflow (INLET less OUTLET channels, VALID readings) in the night window and the average-zone-point pressure at that time, deducts legitimate night use from validated smart-meter reads or a per-property allowance, converts net night leakage to a daily volume with the night-day factor, and sets the step-change and integrity flags against the prior week.",
+ "consumes": [
+  [
+   "DP225",
+   "Flows of each DMA's INLET and OUTLET channels and the pressure of its AVERAGE_ZONE_POINT logger, VALID readings only: the minimum night flow and night pressure."
+  ],
+  [
+   "DP059",
+   "Validated smart-meter reads of household night use, deducted from the minimum flow as legitimate use."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "dma_night_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one DMA's night analysis, one row per DMA and night date",
+   "bd": "The unit leakage teams review and act on, one DMA on one night; a recalculated night replaces its own row, so the same night is never counted twice.",
+   "example": "DNF-03817-20261112",
+   "syn": "night analysis id; night flow id",
+   "pk": true,
+   "semanticType": "identifier"
+  },
+  {
+   "name": "dma_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "District metered area analysed, as configured in the District Metered Area Register (DP210) on that night",
+   "bd": "Attaches the night's flow to the boundary and zone it belongs to, so leakage is targeted and reported per area.",
+   "example": "DMA-03817",
+   "syn": "DMA; district metered area",
+   "fk": "DP210.dma_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "night_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "none",
+   "desc": "Calendar date of the night analysed; the night window that falls on that date, as set by the analysis",
+   "bd": "Pins the leakage estimate to a night, so trends and the step-change check compare like with like and water balances add up by day.",
+   "example": "2026-11-12",
+   "syn": "night date; analysis date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "minimum_night_flow_l_s",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "none",
+   "desc": "Lowest net inflow into the DMA during the night window, in litres per second, from inlet meters less outlet meters",
+   "bd": "The raw leakage signal: at the quietest hour nearly all inflow is leakage plus legitimate night use, which is what the estimate starts from.",
+   "example": "37.420",
+   "syn": "minimum night flow; MNF",
+   "range": ">= 0",
+   "range_msg": "Minimum night flow cannot be negative"
+  },
+  {
+   "name": "legitimate_night_use_l_s",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "none",
+   "desc": "Customer use in the night window in litres per second, from validated smart-meter reads of the DMA's premises, or a per-property allowance on DP210's property count where no read exists",
+   "bd": "Deducted from the minimum flow so legitimate night use is not counted as leakage; an allowance set too high hides leakage, and one set too low overstates it.",
+   "example": "9.860",
+   "syn": "legitimate night use; night use allowance",
+   "range": ">= 0",
+   "range_msg": "Legitimate night use cannot be negative"
+  },
+  {
+   "name": "net_night_flow_l_s",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "none",
+   "desc": "Night flow less legitimate night use, in litres per second: the net night leakage of the DMA",
+   "bd": "The leakage signal the active leakage control team acts on; a rise at unchanged pressure points to a new burst or a failed boundary meter.",
+   "example": "27.560",
+   "syn": "net night flow; night leakage rate",
+   "range": ">= 0",
+   "range_msg": "Net night flow cannot be negative"
+  },
+  {
+   "name": "average_zone_night_pressure_bar",
+   "type": "DECIMAL(10,3)",
+   "req": false,
+   "sens": "none",
+   "desc": "Pressure at the DMA's average zone point at the minimum night flow, in bar gauge, from its AVERAGE_ZONE_POINT channel in DP225",
+   "bd": "Leakage rises with pressure, so an estimate is read beside the pressure at the same hour: more flow at higher pressure means more leakage, not a new burst.",
+   "example": "3.180",
+   "syn": "night pressure; AZNP",
+   "range": ">= 0",
+   "range_msg": "Night pressure cannot be negative"
+  },
+  {
+   "name": "night_day_factor_h",
+   "type": "DECIMAL(6,2)",
+   "req": true,
+   "sens": "none",
+   "desc": "Hours used to convert night leakage into a daily volume, from the DMA's night-day factor for its pattern of use",
+   "bd": "Turns a night's leak rate into a day's loss; a wrong factor scales every leakage volume of the area in the water balance.",
+   "example": "11.50",
+   "syn": "night-day factor; conversion hours",
+   "range": ">= 0",
+   "range_msg": "Night-day factor cannot be negative"
+  },
+  {
+   "name": "estimated_leakage_m3_per_day",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "none",
+   "desc": "Estimated daily leakage of the DMA in cubic metres, from net night leakage and the night-day factor",
+   "bd": "The volume that goes into the water balance and the leakage target; it shows whether active leakage control is working area by area.",
+   "example": "1142.300",
+   "syn": "daily leakage; leakage volume",
+   "range": ">= 0",
+   "range_msg": "Estimated leakage cannot be negative"
+  },
+  {
+   "name": "inlet_data_completeness_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "none",
+   "desc": "Share of the expected inlet and outlet readings received for the night window, in percent",
+   "bd": "With gaps the minimum flow may miss the true quietest hour, so low completeness marks a night unreliable rather than clean.",
+   "example": "96.00",
+   "syn": "data completeness; inlet coverage",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Completeness must be between 0 and 100 percent"
+  },
+  {
+   "name": "step_change_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "none",
+   "desc": "True when the night's leakage rose sharply against the prior week's nights, a sign of a likely new burst",
+   "bd": "Triggers a field check for a new burst before it grows: the early warning that night-flow analysis exists to give.",
+   "example": "true",
+   "syn": "step change; new burst alert",
+   "dim": true
+  },
+  {
+   "name": "integrity_status",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "VALID when the boundary meters and inlet data support the estimate; BOUNDARY_SUSPECT when a boundary meter or outlet is in doubt",
+   "bd": "Only VALID nights enter leakage totals and targets; on a suspect boundary the night flow reflects metering rather than leakage.",
+   "example": "VALID",
+   "syn": "data integrity; boundary status",
+   "enum": [
+    "VALID",
+    "BOUNDARY_SUSPECT"
+   ],
+   "dim": true
+  }
+ ],
+ "partition_by": [
+  "night_date"
+ ],
+ "measures": [
+  {
+   "name": "dma_count",
+   "agg": "count_distinct",
+   "expr": "dma_id",
+   "desc": "Count of distinct DMAs analysed; a DMA counts once however many nights it has."
+  },
+  {
+   "name": "leakage_volume_m3",
+   "agg": "sum",
+   "expr": "estimated_leakage_m3_per_day",
+   "desc": "Estimated leakage in cubic metres summed over the nights analysed; read on VALID nights only through the metrics."
+  },
+  {
+   "name": "net_night_flow_l_s",
+   "agg": "sum",
+   "expr": "net_night_flow_l_s",
+   "non_additive": true,
+   "desc": "Net night leakage in litres per second summed across DMAs for one night; a rate, so never summed across nights."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "valid_leakage_volume_m3",
+   "type": "simple",
+   "measure": "leakage_volume_m3",
+   "filter": "integrity_status = 'VALID'",
+   "desc": "Estimated leakage in cubic metres on VALID nights only; the leakage figure for targets and the water balance."
+  },
+  {
+   "name": "step_change_dma_count",
+   "type": "simple",
+   "measure": "dma_count",
+   "filter": "step_change_flag = true",
+   "desc": "DMAs with at least one step-change night in the period; the list for field burst checks."
+  }
+ ],
+ "ai_instructions": "One row per DMA per night. For a period, sum leakage_volume_m3 across nights and DMAs, but only on VALID nights. Never sum net_night_flow_l_s across nights or treat it as a volume. Do not compare nights across a boundary change in DP210, since the DMA's configuration changed there.",
+ "ai_questions": "What was the estimated leakage volume of DMA-03817 across VALID nights in November 2026? | Which DMAs showed a step change in leakage on their latest night analysis? | How many nights last month were BOUNDARY_SUSPECT, and in which DMAs?",
+ "ai_synonyms": "Night Flow Analysis; Night Leakage Estimates; DMA Night Analysis; Minimum Night Flow",
+ "sectors": [
+  "water"
+ ]
+}

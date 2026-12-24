@@ -1,0 +1,366 @@
+{
+ "ref": "DP085",
+ "name": "Emergency Care Attendance Record",
+ "layer": "silver",
+ "schema_name": "emergency",
+ "table": "emergency_care_attendance_record",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Emergency Department Operations",
+ "capability": "one conformed record per emergency department attendance, arrival to departure",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per attendance at an emergency department or urgent treatment centre (one encounter of class EMER, 1:1 with its encounter_id), conformed from the ED system's attendance summary, tracking events and first triage, and updated in place until departure",
+ "description": "The conformed record of every attendance at the system's emergency departments and urgent treatment centres, about 650,000 a year, one per emergency encounter: department and its type, arrival and departure, arrival mode and ambulance incident, first-triage acuity, coded ED diagnosis, the waits to initial assessment and to a clinician, total time in department and the outcome. Time standards, national ED datasets, reattendance, handover, boarding and harm reviews all count from it.",
+ "business_value": "Without one attendance record each hospital counts 4-, 12- and 24-hour waits from its own clocks and code lists, so performance and returns are disputed, ambulance patients cannot be followed into hospital and long waits escape harm review.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "emergency-department-teams",
+  "quality-and-safety-teams",
+  "regulatory-reporting",
+  "public-health-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "emergency-department-teams",
+  "quality-and-safety-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Encounter",
+  "SNOMED CT",
+  "ICD-10",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.edis.attendance-summary.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Emergency department information system attendance summaries (over Redpanda), merged on the encounter and conformed with ED tracking events (DP076) and triage assessments (DP077)",
+ "taxonomy_lineage": "ED information system, DP076, DP077, DP028, DP068, DP002 -> DP085 -> DP047, DP082, DP083, DP087, DP091; also read by DP089, DP090, DP092, DP093, DP257",
+ "consumes": [
+  [
+   "DP076",
+   "Arrival, clinician-seen, left-before-seen and departure stamps, after corrections, that set the attendance clock and its waits."
+  ],
+  [
+   "DP077",
+   "The first triage of the attendance (triage_sequence 1): its start time for the initial assessment wait and its acuity level."
+  ]
+ ],
+ "sectors": [
+  "emergency",
+  "hospitals"
+ ],
+ "partition_by": [
+  "arrival_date"
+ ],
+ "columns": [
+  {
+   "name": "emergency_attendance_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EA-[0-9]{11}$",
+   "desc": "Conformed attendance key minted from the emergency encounter: EA- plus the 11 digits of its encounter_id, so it is stable across rebuilds and 1:1 with the encounter",
+   "bd": "The key handovers, boarding episodes, inpatient stays, pathway episodes and the daily scorecard join on; one attendance is one encounter, so never count both keys or add DP028 EMER encounters to it.",
+   "example": "EA-20261118204",
+   "syn": "ED attendance number; attendance key; casualty attendance"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the attendance's encounter of class EMER (FHIR Encounter); exactly one attendance per encounter and one encounter per attendance",
+   "bd": "Joins the attendance to the orders, results, medicines and procedures recorded in the department; an admission that follows is a separate IMP encounter with its own key.",
+   "example": "EN-20261118204",
+   "syn": "encounter; visit number"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient who attended (FHIR Encounter.subject); an unidentified patient holds a TEMPORARY identity until it is merged",
+   "bd": "Links reattendances, ambulance follow-up and harm reviews to one person; follow DP010 merges to the survivor before counting patients or reattendances.",
+   "example": "PT-0004823117",
+   "syn": "patient; subject"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the emergency department or urgent treatment centre attended, as the tracking events (DP076) record it",
+   "bd": "The department every time standard, crowding view and national return is reported by; a site that runs a full emergency department and an urgent treatment centre reports them apart.",
+   "example": "ORG-000147",
+   "syn": "department; emergency department; urgent treatment centre"
+  },
+  {
+   "name": "department_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "FULL_ED",
+    "SINGLE_SPECIALTY_ED",
+    "URGENT_TREATMENT_CENTRE",
+    "MINOR_INJURY_UNIT"
+   ],
+   "desc": "Designation of the department on the arrival date, a list this product owns, modelled on national emergency department typologies",
+   "bd": "FULL_ED: 24-hour, consultant-led, with resuscitation; SINGLE_SPECIALTY_ED: one specialty, such as eye or dental; URGENT_TREATMENT_CENTRE: minor illness and injury; MINOR_INJURY_UNIT: injuries only.",
+   "example": "FULL_ED",
+   "syn": "department type; ED type"
+  },
+  {
+   "name": "arrival_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Health system's local calendar day of arrival_ts; the as-of date and the partition key",
+   "bd": "Dates the attendance by the local day of arrival; completed-attendance standards in DP091 count by the local day of departure, so the two differ for patients who stay past midnight.",
+   "example": "2026-11-18",
+   "syn": "arrival date; attendance date; as of date"
+  },
+  {
+   "name": "arrival_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the patient arrived: the corrected ARRIVAL event in DP076, or registration where no arrival event exists (FHIR Encounter.actualPeriod.start)",
+   "bd": "Starts every time standard, from 4 and 6 hours to 12 and 24 hours; where national rules start the clock differently for ambulance arrivals, the rule is applied here once for all products.",
+   "example": "2026-11-18T03:47:00Z",
+   "syn": "arrival time; clock start; door time"
+  },
+  {
+   "name": "departure_ts",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "UTC time the patient left the department (the corrected DEPARTURE or LEFT_BEFORE_SEEN event in DP076); null while the patient is in the department",
+   "bd": "Stops the clock: an admitted patient waiting in a corridor has not departed. An attendance with no departure is still open and stays out of completed-attendance standards until it ends.",
+   "example": "2026-11-18T09:12:00Z",
+   "syn": "departure time; clock stop; left department time"
+  },
+  {
+   "name": "arrival_mode",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ROAD_AMBULANCE",
+    "AIR_AMBULANCE",
+    "POLICE",
+    "OWN_TRANSPORT",
+    "OTHER"
+   ],
+   "desc": "How the patient arrived, from the corrected ARRIVAL event in DP076, with the same code list",
+   "bd": "Splits ambulance-borne from self-presenting demand: ambulance arrivals carry ems_incident_id and drive handover queues; OWN_TRANSPORT is the flow 116117 and urgent care redirection aim to divert.",
+   "example": "ROAD_AMBULANCE",
+   "syn": "mode of arrival; arrival method"
+  },
+  {
+   "name": "ems_incident_id",
+   "type": "STRING",
+   "fk": "DP068.ems_incident_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EMS-[0-9]{10}$",
+   "desc": "Ambulance Incidents (DP068) key of the incident whose crew brought the patient, for ROAD_AMBULANCE and AIR_AMBULANCE arrivals; null otherwise",
+   "bd": "Links the call, the response and the crew record to what happened in hospital: time-critical pathways, cardiac arrest outcomes and ambulance-to-ED reconciliation read it.",
+   "example": "EMS-2026104412",
+   "syn": "CAD incident number; ambulance incident"
+  },
+  {
+   "name": "acuity_level",
+   "type": "INTEGER",
+   "dim": true,
+   "sens": "internal",
+   "range": ">= 1 AND <= 5",
+   "range_msg": "Acuity level must be 1 (immediate) to 5 (non-urgent)",
+   "desc": "Acuity of the first triage (DP077 triage_sequence 1) on the common five-level scale: 1 immediate, 2 very urgent, 3 urgent, 4 standard, 5 non-urgent; null if never triaged",
+   "bd": "The case mix every wait is judged against, across hospitals using different triage scales; it states urgency, not the condition, so it may be grouped by. Ordinal: never summed.",
+   "example": "2",
+   "syn": "triage category; acuity; triage level"
+  },
+  {
+   "name": "primary_diagnosis_terminology_code_id",
+   "type": "STRING",
+   "fk": "DP002.terminology_code_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^TRM-[0-9]{10}$",
+   "desc": "Clinical Terminology and Code Map Register (DP002) key of the SNOMED CT ED diagnosis recorded as primary at departure; DP002 holds its ICD-10 map; null until coded",
+   "bd": "The coded reason for the attendance that national ED datasets, syndromic surveillance and reattendance reviews group by; health data, so agents see it only as counts in returns.",
+   "example": "TRM-0004187721",
+   "syn": "ED diagnosis; primary diagnosis; diagnosis code"
+  },
+  {
+   "name": "time_to_initial_assessment_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A wait cannot be negative",
+   "desc": "Whole minutes from arrival_ts to the start of the first triage (DP077 triage_start_ts); null if the patient left or was redirected before triage",
+   "bd": "The wait for a first clinical look, a safety standard in most national schemes; read as a median or a count over the standard by hour and department, never as a sum.",
+   "example": "11",
+   "syn": "time to triage; initial assessment wait"
+  },
+  {
+   "name": "time_to_clinician_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A wait cannot be negative",
+   "desc": "Whole minutes from arrival_ts to the first CLINICIAN_SEEN event in DP076 (a decision-making clinician, not triage); null if the patient was not seen",
+   "bd": "The wait to be seen and treated that patients feel most; its median by hour and acuity shows when a department needs more decision-makers on shift.",
+   "example": "74",
+   "syn": "time to treatment; time to be seen; wait for clinician"
+  },
+  {
+   "name": "time_in_department_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Time in department cannot be negative",
+   "desc": "Whole minutes from arrival_ts to departure_ts; null while the patient is still in the department",
+   "bd": "The figure every time standard tests: within 4 or 6 hours, over 12 or 24 hours. A median or a count over a threshold is meaningful; a sum or a mean across departments is not.",
+   "example": "325",
+   "syn": "total time in department; ED length of stay; patient experience time"
+  },
+  {
+   "name": "departure_disposition",
+   "type": "STRING",
+   "dim": true,
+   "sens": "phi",
+   "enum": [
+    "ADMITTED",
+    "TRANSFERRED",
+    "DISCHARGED",
+    "REDIRECTED",
+    "LEFT_BEFORE_SEEN",
+    "LEFT_BEFORE_TREATMENT_COMPLETE",
+    "DIED"
+   ],
+   "desc": "How the attendance ended, from the ED system's attendance summary (a list this product owns); null while the patient is in the department",
+   "bd": "ADMITTED to a bed here; TRANSFERRED to another hospital; DISCHARGED home or to usual residence; REDIRECTED at initial assessment to primary or urgent care; LEFT_BEFORE_SEEN; LEFT_BEFORE_TREATMENT_COMPLETE; DIED.",
+   "example": "ADMITTED",
+   "syn": "disposition; attendance outcome; discharge destination"
+  }
+ ],
+ "measures": [
+  {
+   "name": "attendance_count",
+   "agg": "count_distinct",
+   "expr": "emergency_attendance_id",
+   "desc": "Count of distinct attendances; slice by arrival_date, or filter departure_ts for completed attendances."
+  },
+  {
+   "name": "attending_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct patients who attended; a patient may attend many times, so never add it across days or departments."
+  },
+  {
+   "name": "median_time_in_department_minutes",
+   "agg": "median",
+   "expr": "time_in_department_minutes",
+   "desc": "Median minutes from arrival to departure across completed attendances; never summed or averaged across departments."
+  },
+  {
+   "name": "median_time_to_initial_assessment_minutes",
+   "agg": "median",
+   "expr": "time_to_initial_assessment_minutes",
+   "desc": "Median minutes from arrival to the start of first triage across triaged attendances."
+  },
+  {
+   "name": "median_time_to_clinician_minutes",
+   "agg": "median",
+   "expr": "time_to_clinician_minutes",
+   "desc": "Median minutes from arrival to the first decision-making clinician across attendances seen."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "completed_attendance_count",
+   "type": "simple",
+   "measure": "attendance_count",
+   "filter": "departure_ts IS NOT NULL",
+   "desc": "Attendances that have left the department, the base of every time standard and of the left-before-seen and admission shares."
+  },
+  {
+   "name": "within_4h_attendance_count",
+   "type": "simple",
+   "measure": "attendance_count",
+   "filter": "departure_ts IS NOT NULL AND time_in_department_minutes <= 240",
+   "desc": "Completed attendances that left within 4 hours of arrival; the threshold is the national standard's parameter (6 hours in some systems)."
+  },
+  {
+   "name": "within_4h_share",
+   "type": "ratio",
+   "numerator": "within_4h_attendance_count",
+   "denominator": "completed_attendance_count",
+   "desc": "Share of completed attendances that left within 4 hours of arrival, by department, type and arrival day; the headline time standard."
+  },
+  {
+   "name": "over_12h_attendance_count",
+   "type": "simple",
+   "measure": "attendance_count",
+   "filter": "departure_ts IS NOT NULL AND time_in_department_minutes > 720",
+   "desc": "Completed attendances that spent more than 12 hours in the department; each is a candidate for structured harm review."
+  },
+  {
+   "name": "coded_diagnosis_attendance_count",
+   "desc": "Completed attendances with a coded SNOMED CT ED diagnosis; the attendances a daily syndromic surveillance feed can group into syndromes.",
+   "type": "simple",
+   "measure": "attendance_count",
+   "filter": "departure_ts IS NOT NULL AND primary_diagnosis_terminology_code_id IS NOT NULL"
+  },
+  {
+   "name": "coded_diagnosis_attendance_share",
+   "desc": "Share of completed attendances with a coded ED diagnosis, by department and day; a falling share blinds the syndromic feed and the emergency stream of the surveillance signal.",
+   "type": "ratio",
+   "numerator": "coded_diagnosis_attendance_count",
+   "denominator": "completed_attendance_count"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "emergency_care_attendance_record_encounter_one_to_one",
+   "type": "uniqueness",
+   "selector": "encounter_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each encounter_id appears on one attendance only and emergency_attendance_id is EA- plus its digits; a second attendance on one encounter double counts the department's activity and breaches."
+  },
+  {
+   "id": "emergency_care_attendance_record_clock_consistency",
+   "type": "accuracy",
+   "selector": "arrival_ts,departure_ts,time_in_department_minutes,time_to_initial_assessment_minutes,time_to_clinician_minutes",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "departure_ts is not before arrival_ts, time_in_department_minutes equals the whole minutes between them, and no wait exceeds it; back-entry after a downtime often breaks the order and corrupts the time standards."
+  }
+ ],
+ "ai_instructions": "One row per attendance, updated until departure; 1:1 with encounter_id, so never add DP028 EMER encounters to it. Time standards use completed attendances (departure_ts set); read waits as medians or threshold counts, never sums or cross-department means. patient_id, diagnosis and disposition are denied: answer with counts by department, type, acuity, arrival mode and day, suppressing small cells.",
+ "ai_questions": "How many attendances arrived by road ambulance at each department yesterday? | What share of completed attendances at each full emergency department left within 4 hours of arrival in October 2026? | What was the median time to a clinician for acuity level 2 attendances by department last week?",
+ "ai_synonyms": "ED Attendances; Emergency Attendance Record; A&E Attendances; Casualty Attendances; ED Activity"
+}

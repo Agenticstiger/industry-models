@@ -1,0 +1,376 @@
+{
+ "ref": "DP159",
+ "name": "Medication Safety Event Register",
+ "layer": "silver",
+ "schema_name": "medicines",
+ "table": "medication_safety_event_register",
+ "domain": "Medicines and Pharmacy",
+ "domain_code": "medicines",
+ "subdomain": "Medication Safety",
+ "capability": "one register of medication-related safety events and where in the process they arise",
+ "value_stream": "Medicines Optimisation",
+ "owner_team": "hc-medicines",
+ "grain": "One row per medication-related safety event (an adverse drug reaction report, a medication-error incident, a rule-detected rescue-medicine signal or an overridden prescribing alert followed up), holding its current values and updated in place as the linked report or incident is reviewed",
+ "description": "Every medication-related safety event after linking: the patient, encounter, organisation and ward, the medicine involved and whether it is high-alert, the stage of the medicines process where the error or harm arose, the error type, the degree of harm from the linked review, and the link to the ADR report, the safety incident or the dose record it came from. One register by process stage shows where the medicines loop fails and which harmful events still lack an ADR report.",
+ "business_value": "Without one register, the same medication error appears as a report, an incident and a dose record, the process stage that failed is never counted, and harmful events with no ADR report stay unreported to the competent authority.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "pharmacists",
+  "clinical-safety-officers",
+  "quality-and-safety-teams",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "pharmacists",
+  "clinical-safety-officers",
+  "quality-and-safety-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 AdverseEvent",
+  "Regulation (EU) 2016/679 (GDPR) Article 9",
+  "WHO Medication Without Harm"
+ ],
+ "upstream_systems": "No source system of its own: built from the pharmacovigilance reports (DP145), the patient safety incident register (DP222), the eMAR dose records (DP149) and the rescue-medicine value set (DP003), with the medicine, ward and organisation masters joined by their keys",
+ "taxonomy_lineage": "DP145, DP149, DP222, DP097, DP003, DP142, DP001, DP006, DP010, DP028 -> DP159 -> medicines safety reporting and pharmacist risk review; also read by DP165, DP166",
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks: links each DP145 adverse drug reaction report and each DP222 safety incident that involves a medicine to one medication safety event, takes the harm grade from the linked incident's current review, opens an event for each COMPLETED DP149 dose whose DP142 ATC code is in the current DP003 rescue-medicine value set, opens an ALERT_OVERRIDE_FOLLOW_UP event for each HIGH-severity DP097 prescribing alert overridden on a prescription later given, and looks up the high-alert flag from DP142 and the ward from DP001. A key map keeps each event on one row as later links arrive.",
+ "consumes": [
+  [
+   "DP145",
+   "Adverse drug reaction reports, each one a medication safety event with its reaction, seriousness and linked medicine."
+  ],
+  [
+   "DP222",
+   "Patient safety incidents that involve a medicine, for the reviewed harm grade and the process stage recorded at triage."
+  ],
+  [
+   "DP149",
+   "Completed dose records, whose medicine is tested against the rescue-medicine value set: the trigger for events found by rule rather than by a report."
+  ],
+  [
+   "DP003",
+   "The rescue-medicine value set in use (purpose CDS_RULE: ATC codes of reversal agents such as naloxone, flumazenil, glucagon and phytomenadione), owned by the medication safety committee."
+  ],
+  [
+   "DP142",
+   "ATC code of each dose's medicine, matched to the rescue-medicine value set, and the high_alert_flag of the medicine involved."
+  ],
+  [
+   "DP097",
+   "Prescribing alerts with alert_response OVERRIDDEN and alert_severity HIGH on a prescription whose dose was then given (DP149), each opening an ALERT_OVERRIDE_FOLLOW_UP event linked by cds_alert_id."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "emergency",
+  "primary-care",
+  "long-term-care",
+  "pharmacy"
+ ],
+ "partition_by": [
+  "detected_date"
+ ],
+ "measures": [
+  {
+   "name": "event_count",
+   "agg": "count_distinct",
+   "expr": "medication_safety_event_id",
+   "desc": "Count of distinct medication safety events in the selection; each event counts once however many reports or incidents it links."
+  },
+  {
+   "name": "patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct patients with an event in the selection; never added across medicines or stages."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "moderate_or_worse_event_count",
+   "type": "simple",
+   "measure": "event_count",
+   "filter": "harm_level IN ('MODERATE', 'SEVERE', 'DEATH')",
+   "desc": "Events that caused moderate harm, severe harm or death, the harm count the medication safety committee reports to the board."
+  },
+  {
+   "name": "high_alert_event_count",
+   "type": "simple",
+   "measure": "event_count",
+   "filter": "high_alert_flag = true",
+   "desc": "Events involving a high-alert medicine, reviewed first because their harm is disproportionate when the process fails."
+  },
+  {
+   "name": "unreported_harm_event_count",
+   "type": "simple",
+   "measure": "event_count",
+   "filter": "adr_report_id IS NULL AND harm_level IN ('MILD', 'MODERATE', 'SEVERE', 'DEATH')",
+   "desc": "Events that caused harm but have no linked ADR report yet, the reporting gap the register exists to close."
+  },
+  {
+   "name": "administration_harm_event_count",
+   "desc": "Medication events that arose at bedside administration and caused harm; the count barcode administration aims to cut, by ward and month.",
+   "type": "simple",
+   "measure": "event_count",
+   "filter": "process_stage = 'ADMINISTRATION' AND harm_level IN ('MILD', 'MODERATE', 'SEVERE', 'DEATH')"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "medication_event_source_linked",
+   "type": "accuracy",
+   "selector": "event_source,adr_report_id,safety_incident_id,cds_alert_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "An ADR_REPORT event has an adr_report_id, a SAFETY_INCIDENT event has a safety_incident_id and an ALERT_OVERRIDE_FOLLOW_UP event has a cds_alert_id, so no event that names a report, incident or alert is left unlinked."
+  },
+  {
+   "id": "medication_event_harm_matches_incident",
+   "type": "accuracy",
+   "selector": "safety_incident_id,harm_level",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "harm_level equals the reviewed harm grade of the linked DP222 incident, so the medication register and the incident register agree on harm."
+  }
+ ],
+ "ai_instructions": "One row per medication safety event: count distinct medication_safety_event_id, never reports or incidents, since one event can link to both. Harm grade and medicine are health data the agent cannot read. Give counts by process stage, error type, event source, ward, organisation and month, suppress counts below 10, and never identify a patient.",
+ "ai_questions": "How many medication safety events were recorded on each ward in October 2026, by process stage? | How many high-alert medicine events were recorded at each hospital in the third quarter of 2026? | How many rescue-medicine trigger events in November 2026 had no linked ADR report or safety incident, by organisation?",
+ "ai_synonyms": "medication safety register; medicines safety events; medication error register",
+ "columns": [
+  {
+   "name": "medication_safety_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^MSE-[0-9]{10}$",
+   "desc": "Key of one medication-related safety event, minted when the first report, incident or rule signal is linked to it (FHIR AdverseEvent.identifier); owned by this product",
+   "bd": "The one reference a medication safety review, an ADR report and a learning response all cite, so each event counts once.",
+   "example": "MSE-0000418722",
+   "syn": "medication safety event id; medication event id; safety event reference"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "fk": "DP010.patient_id",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Patient affected by the event, from the enterprise master patient index (DP010)",
+   "bd": "Lets reviewers see every medication event for one patient across stays, so a repeated harm in one patient is not missed.",
+   "example": "PT-0004823117",
+   "syn": "patient id; patient reference"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP028.encounter_id",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter in which the event happened, from the Encounter Register (DP028), when one is linked",
+   "bd": "Attributes the event to the stay and its setting, which is where the process review has to look.",
+   "example": "EN-20261030417",
+   "syn": "encounter; stay; visit"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP006.organisation_id",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation where the event happened, from the Organisation Register (DP006)",
+   "bd": "Lets the medication safety committee compare events per hospital, care home and primary care centre.",
+   "example": "ORG-000147",
+   "syn": "organisation; provider; organisation id"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP001.location_id",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Ward or unit where the event was detected or happened, from the Care Location Register (DP001)",
+   "bd": "The ward is where the process failed, so event counts per ward show where the fix belongs.",
+   "example": "LOC-0021450",
+   "syn": "ward; unit; location"
+  },
+  {
+   "name": "event_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ADR_REPORT",
+    "SAFETY_INCIDENT",
+    "RESCUE_MEDICINE_TRIGGER",
+    "ALERT_OVERRIDE_FOLLOW_UP"
+   ],
+   "desc": "What first put the event on the register: a suspected ADR report (DP145), a patient safety incident (DP222), a rescue-medicine dose the rule set flagged (DP149), or a HIGH-severity prescribing alert overridden on an order that was then given (DP097), opened for pharmacist follow-up",
+   "bd": "Shows whether an event came from a report, an incident or a rule that finds events nobody reported (rescue doses, overridden alerts), which measures how much goes unreported.",
+   "example": "ADR_REPORT",
+   "syn": "event origin; source of event; how the event was found"
+  },
+  {
+   "name": "adr_report_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP145.adr_report_id",
+   "regex": "^ADR-[0-9]{10}$",
+   "desc": "Suspected adverse drug reaction report linked to this event, when one exists (DP145)",
+   "bd": "Lets a harmful event be checked against the authority report it should have produced.",
+   "example": "ADR-0000418722",
+   "syn": "ADR report; reaction report"
+  },
+  {
+   "name": "safety_incident_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP222.safety_incident_id",
+   "regex": "^PSI-[0-9]{10}$",
+   "desc": "Patient safety incident linked to this event, when one exists (DP222)",
+   "bd": "Links a medication event to the incident record that holds the review, the harm grade and the open disclosure.",
+   "example": "PSI-0000418722",
+   "syn": "incident id; incident link; safety incident"
+  },
+  {
+   "name": "medication_administration_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP149.medication_administration_id",
+   "regex": "^MAD-[0-9]{12}$",
+   "desc": "Dose record on the electronic medication administration record that the event is traced to, for administration errors and rescue doses (DP149)",
+   "bd": "Ties an administration error to the exact dose, its scan status and the nurse who gave it on the bedside record.",
+   "example": "MAD-000418722316",
+   "syn": "dose record; administration record; eMAR dose"
+  },
+  {
+   "name": "cds_alert_id",
+   "type": "STRING",
+   "sens": "internal",
+   "fk": "DP097.cds_alert_id",
+   "regex": "^CDA-[0-9]{11}$",
+   "desc": "Clinical Decision Support Alert Events (DP097) key of the overridden prescribing alert that opened an ALERT_OVERRIDE_FOLLOW_UP event; null for every other event source",
+   "bd": "Ties an override-led event to the alert, its rule and the override reason, so the medication safety committee can tune alerts that are overridden before harm.",
+   "example": "CDA-20261030118",
+   "syn": "alert id; overridden alert"
+  },
+  {
+   "name": "medication_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "fk": "DP142.medication_id",
+   "regex": "^MED-[0-9]{7}$",
+   "desc": "Medicine involved, coded in DP142; for a rescue-medicine trigger, the suspected causing medicine once the pharmacist review names it, never the rescue medicine itself",
+   "bd": "The medicine is what the committee groups events by and what the high-alert rules check.",
+   "example": "MED-0041877",
+   "syn": "medicine involved; product involved; suspect medicine"
+  },
+  {
+   "name": "process_stage",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRESCRIBING",
+    "TRANSCRIBING",
+    "DISPENSING",
+    "PREPARATION",
+    "ADMINISTRATION",
+    "MONITORING"
+   ],
+   "desc": "Stage of the medicines process where the error or harm arose: prescribing, transcribing, dispensing, preparation, administration or monitoring",
+   "bd": "Shows where the medicines loop fails, which decides whose process has to change; a process attribute, like the incident category in DP222.",
+   "example": "ADMINISTRATION",
+   "syn": "process stage; medicines process step; stage of error"
+  },
+  {
+   "name": "error_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WRONG_DOSE",
+    "WRONG_DRUG",
+    "WRONG_PATIENT",
+    "OMISSION",
+    "WRONG_TIME",
+    "WRONG_ROUTE",
+    "NO_ERROR_ADR"
+   ],
+   "desc": "Kind of medication error; NO_ERROR_ADR marks an adverse drug reaction with no error in the process",
+   "bd": "Separates errors the process can prevent from reactions that happen even with correct use, so each gets the right response.",
+   "example": "WRONG_DOSE",
+   "syn": "error type; error category; kind of error"
+  },
+  {
+   "name": "harm_level",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "phi",
+   "enum": [
+    "NONE",
+    "MILD",
+    "MODERATE",
+    "SEVERE",
+    "DEATH"
+   ],
+   "desc": "Degree of harm on the WHO ICPS scale from the linked DP222 incident's review (same list); null until graded, and null on events with no incident, since ADR reports grade seriousness",
+   "bd": "The harm grade the board counts; events of moderate harm or worse drive the learning response and the disclosure to the patient.",
+   "example": "MILD",
+   "syn": "degree of harm; harm grade; severity of harm"
+  },
+  {
+   "name": "high_alert_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the medicine involved is on the health system's high-alert list (DP142 high_alert_flag); false when no medicine is involved",
+   "bd": "High-alert medicines cause disproportionate harm when they go wrong, so their events are reviewed first.",
+   "example": "true",
+   "syn": "high alert; high-alert medicine; high-risk medicine"
+  },
+  {
+   "name": "detected_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day the event was first linked to the register, the time dimension for counts by day, ward and month",
+   "bd": "Dates the event for the monthly medication safety report and for measuring how quickly events reach the register.",
+   "example": "2026-10-30",
+   "syn": "detected date; date of event; event date"
+  },
+  {
+   "name": "detected_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the event was first linked to the register, from the earliest linked report, incident or dose",
+   "bd": "Shows how long an event took to reach the register after it happened, a timeliness measure the committee can act on.",
+   "example": "2026-10-30T14:12:00Z",
+   "syn": "detected at; detection time; time registered"
+  }
+ ],
+ "wide_reason": "17 columns: the register links one event to each of its four possible sources (ADR report, safety incident, dose record and, since R2, the overridden decision-support alert), so every source keeps its own typed key."
+}

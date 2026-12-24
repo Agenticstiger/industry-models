@@ -1,0 +1,285 @@
+{
+ "ref": "DP096",
+ "name": "Storm Impact Forecast",
+ "layer": "gold",
+ "schema_name": "grid",
+ "table": "storm_impact_forecast",
+ "domain": "Electricity Grid and System Operations",
+ "domain_code": "grid",
+ "subdomain": "Resilience",
+ "capability": "feeder-level storm damage and restoration forecast",
+ "value_stream": "Secure and Reliable Supply",
+ "owner_team": "eu-grid-operations",
+ "grain": "One row per feeder per weather forecast run, holding predicted faults, customers off supply and crews needed over the event window.",
+ "description": "Feeder-level damage forecast for each storm. For every distribution feeder and weather model run it holds the event window, peak gust, predicted faults, customers off supply, priority customers at risk, a vegetation exposure index, crew shifts and the model version, back-filled with actual faults to score the model. Priority customers count only current DP027 registrations that suppliers have shared with the network operator under consent or a legal duty.",
+ "business_value": "Without a feeder-level damage forecast, crews are pre-positioned by habit and vulnerable customers are warned only after supply is lost; a scored forecast lets the group move crews and warn priority customers hours earlier.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "grid-control-engineers",
+  "storm-response-planners",
+  "ai-agents"
+ ],
+ "standards": [
+  "Directive (EU) 2022/2557 Arts 12-13"
+ ],
+ "upstream_systems": "Weather model feeds and outage management system (derived on Databricks)",
+ "taxonomy_lineage": "DP013, DP027, DP041, DP066, DP082, DP083, DP110, DP126 -> DP096 (no downstream product yet)",
+ "derived": true,
+ "build_schedule": "30 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that scores each feeder against the latest weather run: applies vegetation exposure and asset condition to the gust forecast to estimate faults, converts faults to customers off supply and priority customers, sizes crew shifts from the fault count, and back-fills actual faults after each event.",
+ "consumes": [
+  [
+   "DP013",
+   "Forecast peak gusts and weather model runs that drive the fault estimate for each feeder."
+  ],
+  [
+   "DP126",
+   "Overhead line vegetation exposure per span, rolled up to the feeder vegetation exposure index."
+  ],
+  [
+   "DP110",
+   "Overhead asset age and condition that weight the predicted fault count on each feeder."
+  ],
+  [
+   "DP066",
+   "Historic outage events used to calibrate fault rates by gust level and to back-fill actual faults."
+  ],
+  [
+   "DP082",
+   "Customer interruption outcomes used to back-fill customers off supply and score the forecast."
+  ],
+  [
+   "DP027",
+   "Current versions (current_version_flag = true) of priority registrations valid on the forecast date, only those shared with the network operator, counted per feeder."
+  ],
+  [
+   "DP041",
+   "Metering points of each registered premise, the link from a priority registration to its connection."
+  ],
+  [
+   "DP083",
+   "Feeder each metering point is supplied from, which places priority premises and customers on a feeder."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "storm_forecast_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one feeder and one forecast run",
+   "bd": "Reference the control room cites when it moves crews or warns customers for one feeder, so the decision traces to the forecast run behind it.",
+   "example": "SF-20261120T06-FDR-MV-0412-07",
+   "syn": "forecast id; storm record id",
+   "pk": true,
+   "semanticType": "identifier"
+  },
+  {
+   "name": "forecast_run_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Initialisation time (UTC) of the weather model run the forecast uses",
+   "bd": "Versions the forecast, so the control room sees whether the expected damage is rising or falling from one run to the next.",
+   "example": "2026-11-20T06:00:00Z",
+   "syn": "model run; forecast time",
+   "tdim": true,
+   "granularity": "hour"
+  },
+  {
+   "name": "feeder_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Distribution feeder the forecast covers, from the Distribution Feeder Register (DP065)",
+   "bd": "Places the predicted damage on a circuit: crews are dispatched to the feeder and customers are warned by feeder.",
+   "example": "FDR-MV-0412-07",
+   "syn": "circuit id; feeder",
+   "fk": "DP065.feeder_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "event_window_start_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start (UTC) of the forecast event window the damage estimate covers",
+   "bd": "Sets when the predicted faults are expected, so crews and vulnerable-customer outreach are in place before the window opens.",
+   "example": "2026-11-21T12:00:00Z",
+   "syn": "event start; window start"
+  },
+  {
+   "name": "event_window_end_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "End (UTC) of the forecast event window the damage estimate covers",
+   "bd": "Bounds the restoration plan: crews are needed and outages are counted only inside this window.",
+   "example": "2026-11-22T00:00:00Z",
+   "syn": "event end; window end"
+  },
+  {
+   "name": "max_gust_kmh",
+   "type": "DECIMAL(6,1)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Forecast peak gust over the feeder during the event window, in kilometres per hour",
+   "bd": "The main driver of predicted faults on overhead lines; the warning level and crew call-out depend on it.",
+   "example": "112.5",
+   "syn": "peak gust; wind gust",
+   "range": ">= 0"
+  },
+  {
+   "name": "predicted_fault_count",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Expected number of faults on the feeder in the event window, from the gust, vegetation and asset condition model",
+   "bd": "The number of repair jobs the storm will create on that feeder; with crew time per job it sets the resource plan.",
+   "example": "14.20",
+   "syn": "expected faults; fault forecast",
+   "range": ">= 0"
+  },
+  {
+   "name": "predicted_customers_off",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Expected count of customers off supply on the feeder at the peak of the event window",
+   "bd": "Sizes the customer impact the group must be ready to restore and to communicate.",
+   "example": "1840",
+   "syn": "customers off; expected outages",
+   "range": ">= 0"
+  },
+  {
+   "name": "priority_customers_at_risk",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Premises with a current DP027 registration shared with the network operator, supplied from the feeder (via DP041 and DP083), that the forecast expects off supply",
+   "bd": "Sets how many vulnerable customers need a call or a visit before the storm, so welfare teams go where the need is.",
+   "example": "37",
+   "syn": "vulnerable customers; priority customers",
+   "range": ">= 0"
+  },
+  {
+   "name": "vegetation_exposure_index",
+   "type": "DECIMAL(6,3)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Vegetation contact risk on the feeder's overhead spans, an index from the span vegetation survey",
+   "bd": "Flags feeders where trees, not wind alone, will cause faults, so tree-trimming crews are positioned where the risk sits.",
+   "example": "0.612",
+   "syn": "vegetation risk; tree exposure"
+  },
+  {
+   "name": "recommended_crew_shifts",
+   "type": "DECIMAL(8,1)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Crew shifts to pre-position on the feeder for the event, derived from predicted faults and crew time per repair",
+   "bd": "Turns the damage forecast into a labour plan: planners book these shifts so repairs start when the wind drops, not after the call queue builds.",
+   "example": "6.5",
+   "syn": "crew shifts; crew need",
+   "range": ">= 0"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Version of the storm damage forecasting model that produced this run, so results compare like with like",
+   "bd": "Lets forecast accuracy be compared across model releases, so a change in accuracy is attributed to the model and not to the weather.",
+   "example": "storm-damage-v2.3",
+   "syn": "model version; forecast version"
+  },
+  {
+   "name": "actual_fault_count",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Faults recorded on the feeder in the event window, back-filled after the event to score the forecast; empty until then",
+   "bd": "The outcome the forecast is judged against; without it the group cannot tell whether crew plans were right or the model needs recalibrating.",
+   "example": "11",
+   "syn": "actual faults; recorded faults; back-filled faults",
+   "range": ">= 0"
+  }
+ ],
+ "partition_by": [
+  "forecast_run_utc"
+ ],
+ "measures": [
+  {
+   "name": "predicted_fault_count",
+   "agg": "sum",
+   "expr": "predicted_fault_count",
+   "desc": "Expected faults across the selected feeders within one forecast run; never summed across runs.",
+   "non_additive": true
+  },
+  {
+   "name": "predicted_customers_off",
+   "agg": "sum",
+   "expr": "predicted_customers_off",
+   "desc": "Expected customers off supply across the selected feeders within one forecast run.",
+   "non_additive": true
+  },
+  {
+   "name": "priority_customers_at_risk",
+   "agg": "sum",
+   "expr": "priority_customers_at_risk",
+   "desc": "Priority-register customers at risk across the selected feeders within one forecast run.",
+   "non_additive": true
+  },
+  {
+   "name": "recommended_crew_shifts",
+   "agg": "sum",
+   "expr": "recommended_crew_shifts",
+   "desc": "Crew shifts to pre-position across the selected feeders within one forecast run.",
+   "non_additive": true
+  },
+  {
+   "name": "actual_fault_count",
+   "agg": "sum",
+   "expr": "actual_fault_count",
+   "desc": "Faults recorded after the event across the selected back-filled feeders of one forecast run; every run of a storm carries the same actuals, so never summed across runs.",
+   "non_additive": true
+  }
+ ],
+ "metrics": [
+  {
+   "name": "customers_off_forecast",
+   "type": "simple",
+   "measure": "predicted_customers_off",
+   "desc": "Expected customers off supply across the selected feeders for one forecast run, the impact to prepare for."
+  },
+  {
+   "name": "priority_customers_to_contact",
+   "type": "simple",
+   "measure": "priority_customers_at_risk",
+   "desc": "Priority-register customers on the selected feeders expected to lose supply, the outreach workload."
+  },
+  {
+   "name": "crew_shifts_required",
+   "type": "simple",
+   "measure": "recommended_crew_shifts",
+   "desc": "Crew shifts the selected feeders need pre-positioned for the event window."
+  },
+  {
+   "name": "fault_backtest_ratio",
+   "type": "ratio",
+   "numerator": "actual_fault_count",
+   "denominator": "predicted_fault_count",
+   "desc": "Actual faults over predicted faults for back-filled feeders; 1.0 means the forecast matched the outcome."
+  }
+ ],
+ "ai_instructions": "One row per feeder per forecast run. Sum predictions across feeders of one run only and read the latest run; runs repeat the actuals, so never sum across runs. Score accuracy only on back-filled rows. Priority counts use current DP027 versions shared with the network operator: counts only, never households.",
+ "ai_questions": "Which feeders need the most crew shifts for the next event window? | How many priority customers are expected to lose supply on the latest storm run? | How accurate were the predicted fault counts on feeders scored after the last event?",
+ "ai_synonyms": "Storm damage forecast; feeder storm outlook; storm restoration forecast; outage pre-position model",
+ "sectors": [
+  "distribution"
+ ]
+}

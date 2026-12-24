@@ -1,0 +1,859 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP040 | Patient Access and Flow
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.scheduling.pifu-plan.v1 -> Databricks Unity Catalog hc_bronze.access.patient_initiated_follow_up_plans (Delta)
+# Lineage   : Clinic scheduling system -> DP040 -> no downstream product yet; also read by DP055
+# Grain     : One row per plan version: a patient placed on a patient-initiated follow-up pathway, in which the patient may rebook without a new referral for an open-access period, as the scheduling system commits it by CDC; current_version_flag marks each plan's current values.
+# Standards : HL7 FHIR R5 EpisodeOfCare; HL7 FHIR R5 CarePlan; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_access.patient_initiated_follow_up_plans_v1
+name: Patient-Initiated Follow-Up Plans
+description: Register of patients placed on a patient-initiated follow-up pathway, in which a stable patient may
+  book a follow-up when needed instead of at fixed intervals. Each version holds the patient, originating referral,
+  specialty, condition, open-access start and expiry, contact and booking counts, status and responsible clinician
+  (FHIR R5 EpisodeOfCare and CarePlan). Expiry tracking makes sure a plan that ends returns the patient to a clinician
+  rather than staying open.
+domain: Patient Access and Flow
+tags:
+- health-care
+- bronze
+- source-aligned
+- access
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp040
+  taxonomy-domain: access
+  industry: health-care
+  layer: bronze
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-patient-flow
+  business-value: Without one register, open-access follow-ups have no expiry, so patients stay on open routes indefinitely,
+    booked follow-up slots go unplanned, and no one can tell which stable patients still need a clinician decision.
+  grain: 'One row per plan version: a patient placed on a patient-initiated follow-up pathway, in which the patient
+    may rebook without a new referral for an open-access period, as the scheduling system commits it by CDC;'
+  consumers: patient-administration, clinicians, capacity-planners, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 EpisodeOfCare; HL7 FHIR R5 CarePlan; Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-patient-flow
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-patient-flow'
+    oncall: hc-patient-flow-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Patient Access and Flow
+    subdomain: Booking and Clinic Scheduling
+    businessCapability: patient-initiated follow-up plans with open-access expiry and re-entry
+    valueStream: Right Care, Right Time
+exposes:
+- exposeId: patient_initiated_follow_up_plans
+  title: Patient-Initiated Follow-Up Plans
+  description: 'Without one register, open-access follow-ups have no expiry, so patients stay on open routes indefinitely,
+    booked follow-up slots go unplanned, and no one can tell which stable patients still need a clinician decision.
+    Grain: One row per plan version: a patient placed on a patient-initiated follow-up pathway, in which the patient
+    may rebook without a new referral for an open-access period, as the scheduling system commits it by CDC; current_version_flag
+    marks each plan''s current values.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - access
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: access
+      table: patient_initiated_follow_up_plans
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: pifu_plan_id
+      type: STRING
+      required: true
+      description: Patient-initiated follow-up plan identifier minted by the scheduling system when the patient
+        is placed on the pathway; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Pifu Plan ID
+      businessDefinition: Keys one open-access period for one patient and condition, so bookings made through the
+        route count against one plan, not several.
+      validationRules:
+      - type: regex
+        constraint: ^PIF-[0-9]{10}$
+        message: Value must match pattern ^PIF-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: PIF-0000418722
+        synonyms: PIFU plan number; open access plan key
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient placed on the pathway (FHIR EpisodeOfCare.patient)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Lets the patient rebook without a new referral and shows the clinic which person holds
+        an open-access plan; resolve DP010 merges before counting people.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient number; EMPI id
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: referral_id
+      type: STRING
+      required: true
+      description: Referral register (DP030) key of the referral that placed the patient on the pathway (FHIR EpisodeOfCare.referralRequest)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Referral ID
+      businessDefinition: Traces each open-access plan to the specialist referral that started it, so a plan's origin
+        and its waiting history can be checked together.
+      validationRules:
+      - type: regex
+        constraint: ^RF-[0-9]{10}$
+        message: Value must match pattern ^RF-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: RF-0002217845
+        synonyms: originating referral; source referral
+        references: bronze.hc_access.referral_register_v1.referral_id
+    - name: specialty_id
+      type: STRING
+      required: true
+      description: Service and Specialty Hierarchy (DP008) key of the specialty that runs the pathway (FHIR EpisodeOfCare.managingOrganization
+        service)
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Specialty ID
+      businessDefinition: Groups open-access plans by specialty for capacity planning; on a patient's row it reveals
+        the clinical area, so agents never read it.
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: SPC-0330
+        synonyms: pathway specialty; treatment function
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: condition_code
+      type: STRING
+      required: true
+      description: SNOMED CT concept identifier of the condition the follow-up covers (FHIR Condition.code)
+      sensitivity: phi
+      businessName: Condition Code
+      businessDefinition: States what the open access is for, so the patient and clinic rebook for the same condition
+        and a plan for one condition is never read as another.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{6,18}$
+        message: Value must match pattern ^[0-9]{6,18}$
+      labels:
+        example: '999005107'
+        synonyms: condition concept; SNOMED condition
+    - name: plan_start_date
+      type: DATE
+      required: true
+      description: Date the open-access period starts, when the clinician agreed the plan (FHIR CarePlan.period.start)
+      sensitivity: internal
+      businessName: Plan Start Date
+      businessDefinition: Opens the window in which the patient may book without a new referral; the plan's start
+        date for every period count.
+      labels:
+        example: '2026-06-01'
+        synonyms: open access start; plan start
+    - name: plan_expiry_date
+      type: DATE
+      required: false
+      description: Last day of the open-access period; after it the plan is expired, discharged or converted to
+        a scheduled follow-up
+      sensitivity: internal
+      businessName: Plan Expiry Date
+      businessDefinition: 'Expiry is the safety control: a plan not renewed or converted must return the patient
+        to a clinician, not stay open indefinitely.'
+      labels:
+        example: '2027-05-31'
+        synonyms: open access end; expiry date
+    - name: patient_contact_count
+      type: INTEGER
+      required: false
+      description: Number of times the patient used the open-access route to contact the service during the plan
+      sensitivity: internal
+      businessName: Patient Contact Count
+      businessDefinition: Shows how often the route is used; a rising count on a stable patient can signal a change
+        in condition that needs a clinician.
+      labels:
+        example: '2'
+        synonyms: contacts; route uses
+    - name: appointment_booked_count
+      type: INTEGER
+      required: false
+      description: Number of appointments booked through this open-access route during the plan
+      sensitivity: internal
+      businessName: Appointment Booked Count
+      businessDefinition: Shows how many follow-up slots the route uses, read on current versions only (each version
+        repeats the running count), so planners see the clinic capacity open access draws on.
+      labels:
+        example: '1'
+        synonyms: bookings made; booked appointments
+    - name: plan_status
+      type: STRING
+      required: true
+      description: 'Current state of the plan set by the scheduling system: ACTIVE, EXPIRED without action, DISCHARGED,
+        or CONVERTED_TO_SCHEDULED to a booked follow-up'
+      sensitivity: internal
+      businessName: Plan Status
+      businessDefinition: ACTIVE plans can still be used, EXPIRED plans need a clinician decision, DISCHARGED ends
+        the route, and CONVERTED_TO_SCHEDULED moves the patient to a fixed follow-up.
+      validationRules:
+      - type: enum
+        constraint: ACTIVE,EXPIRED,DISCHARGED,CONVERTED_TO_SCHEDULED
+        message: 'Value must be one of: ACTIVE, EXPIRED, DISCHARGED, CONVERTED_TO_SCHEDULED'
+      tags:
+      - dimension
+      labels:
+        example: ACTIVE
+        synonyms: route status; plan state
+    - name: responsible_practitioner_id
+      type: STRING
+      required: true
+      description: Practitioner Register (DP361) key of the clinician responsible for the plan (FHIR CarePlan.author)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Responsible Practitioner ID
+      businessDefinition: Names the clinician who must review an expired plan and who takes the decision to discharge
+        or convert it.
+      validationRules:
+      - type: regex
+        constraint: ^PR-[0-9]{8}$
+        message: Value must match pattern ^PR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: PR-00019652
+        synonyms: responsible clinician; plan owner
+        references: bronze.hc_workforce.practitioner_register_v1.practitioner_id
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the scheduling system emitted for this version of the plan
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: A DELETE retracts a plan entered in error; expired and converted plans stay as versions
+        and are never deleted.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the change was committed in the scheduling system
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders same-day versions so the latest status wins; the first version with plan_status
+        EXPIRED dates the expiry.
+      labels:
+        example: '2026-10-30T11:48:20Z'
+        synonyms: source commit time; change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the source change; the as-of date of the plan version and the partition
+        key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: 'Answers what the open-access register said on a given day: take each plan''s latest version
+        on or before it, and never count plans across dates.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-30'
+        synonyms: as of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each plan that is not a DELETE; the landing job sets it false on
+        every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: Without this filter a plan counts once per version, so a plan that expired and then converted
+        would be counted at every status it had.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current row flag; latest version flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: patient_initiated_follow_up_plans_key_unique
+        type: uniqueness
+        selector: pifu_plan_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (pifu_plan_id, changed_at) must be unique per record.
+      - id: patient_initiated_follow_up_plans_required_complete
+        type: completeness
+        selector: patient_id,referral_id,specialty_id,condition_code,plan_start_date,plan_status,responsible_practitioner_id,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: patient_initiated_follow_up_plans_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: patient_initiated_follow_up_plans_pifu_plan_id_valid
+        type: valid_values
+        selector: pifu_plan_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PIF-[0-9]{10}$.
+      - id: patient_initiated_follow_up_plans_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: patient_initiated_follow_up_plans_referral_id_valid
+        type: valid_values
+        selector: referral_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RF-[0-9]{10}$.
+      - id: patient_initiated_follow_up_plans_specialty_id_valid
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: patient_initiated_follow_up_plans_condition_code_valid
+        type: valid_values
+        selector: condition_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{6,18}$.
+      - id: patient_initiated_follow_up_plans_plan_status_valid
+        type: valid_values
+        selector: plan_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ACTIVE, EXPIRED, DISCHARGED, CONVERTED_TO_SCHEDULED.'
+      - id: patient_initiated_follow_up_plans_responsible_practitioner_id_valid
+        type: valid_values
+        selector: responsible_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PR-[0-9]{8}$.
+      - id: patient_initiated_follow_up_plans_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: patient_initiated_follow_up_plans_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: patient_initiated_follow_up_plans_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: patient_initiated_follow_up_plans_referral_id_ref
+        type: valid_values
+        selector: referral_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null referral_id must exist in Referral Register (DP030).
+      - id: patient_initiated_follow_up_plans_specialty_id_ref
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      - id: patient_initiated_follow_up_plans_responsible_practitioner_id_ref
+        type: valid_values
+        selector: responsible_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null responsible_practitioner_id must exist in Practitioner Register (DP361).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-patient-flow
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-patient-administration
+      - group:hc-clinicians
+      - group:hc-capacity-planners
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-access-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - specialty_id
+        - condition_code
+        - responsible_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-capacity-planners
+        columns:
+        - patient_id
+        - specialty_id
+        - condition_code
+        - responsible_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - specialty_id
+        - condition_code
+        - responsible_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Patient-initiated follow-up plans with open-access expiry and re-entry within the Patient
+        Access and Flow domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: patient_initiated_follow_up_plans_semantic_model
+    description: 'Business semantics of Patient-Initiated Follow-Up Plans (DP040) for analysts, BI tools and AI
+      agents. Grain: One row per plan version: a patient placed on a patient-initiated follow-up pathway, in which
+      the patient may rebook without a new referral for an open-access period, as the scheduling system commits
+      it by CDC; current_version_flag marks each plan''s current values. Exports to an Open Semantic Interchange
+      (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: pifu_plan_id
+      type: primary
+      expr: pifu_plan_id
+      description: 'Primary key. One row per plan version: a patient placed on a patient-initiated follow-up pathway,
+        in which the patient may rebook without a new referral for an open-access period, as the scheduling system
+        commits it by CDC; current_version_flag marks each plan''s current values.'
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient placed on the pathway (FHIR EpisodeOfCare.patient)
+    - name: referral_id
+      type: foreign
+      expr: referral_id
+      description: References Referral Register (DP030); joins to its primary entity of the same name. Referral
+        register (DP030) key of the referral that placed the patient on the pathway (FHIR EpisodeOfCare.referralRequest)
+    - name: specialty_id
+      type: foreign
+      expr: specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty that runs the pathway (FHIR EpisodeOfCare.managingOrganization
+        service)
+    - name: responsible_practitioner_id
+      type: foreign
+      expr: responsible_practitioner_id
+      description: References Practitioner Register (DP361); joins to its primary entity of the same name. Practitioner
+        Register (DP361) key of the clinician responsible for the plan (FHIR CarePlan.author)
+    dimensions:
+    - name: plan_status
+      type: categorical
+      expr: plan_status
+      description: 'Current state of the plan set by the scheduling system: ACTIVE, EXPIRED without action, DISCHARGED,
+        or CONVERTED_TO_SCHEDULED to a booked follow-up'
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the scheduling system emitted for this version of the plan
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the source change; the as-of date of the plan version and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each plan that is not a DELETE; the landing job sets it false on
+        every earlier version
+    measures:
+    - name: plan_count
+      description: Count of distinct patient-initiated follow-up plans; filter current_version_flag = true so each
+        plan counts once.
+      agg: count_distinct
+      expr: pifu_plan_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: current_plan_count
+      description: Plans on their current version, each counted once whatever its status; filter plan_status = 'ACTIVE'
+        for the open-access population, and use it whole as the base of the status shares.
+      type: simple
+      measure: plan_count
+      filter: current_version_flag = true
+      owner: hc-patient-flow
+    - name: expired_unactioned_plan_count
+      description: Plans whose open-access period ended with no discharge or conversion; each needs a clinician
+        decision.
+      type: simple
+      measure: plan_count
+      filter: current_version_flag = true AND plan_status = 'EXPIRED'
+      owner: hc-patient-flow
+    - name: converted_plan_count
+      description: Plans converted to a booked, scheduled follow-up.
+      type: simple
+      measure: plan_count
+      filter: current_version_flag = true AND plan_status = 'CONVERTED_TO_SCHEDULED'
+      owner: hc-patient-flow
+    - name: converted_plan_share
+      description: Share of plans, on their current version, that were converted to a scheduled follow-up; read
+        by plan_start_date cohort so recent plans still ACTIVE do not dilute it.
+      type: ratio
+      numerator: converted_plan_count
+      denominator: current_plan_count
+      owner: hc-patient-flow
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per plan version: a patient placed on a patient-initiated follow-up pathway, in which the
+        patient may rebook without a new referral for an open-access period, as the scheduling system commits it
+        by CDC; current_version_flag marks each plan''s current values.'
+      ai-instructions: 'CDC versions: filter current_version_flag = true; for a past date take each pifu_plan_id''s
+        latest version on or before it and drop DELETE rows. Plans are a person''s care: never list or identify
+        a patient. Count plans by plan_status and plan_start_date month, and leave specialty and condition out of
+        any group-by.'
+      ai-example-questions: How many patient-initiated follow-up plans are active on the latest date, by the month
+        each plan started? | How many plans expired in the last 30 days without a discharge or a conversion? | What
+        share of current plans were converted to a scheduled follow-up?
+      ai-synonyms: PIFU Register; Open Access Follow-Up Plans; Patient-Led Follow-Up Register
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp040_patient_initiated_follow_up_plans.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-patient-initiated-follow-up-plans
+  description: Continuously lands health.scheduling.pifu-plan.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table hc_bronze.access.patient_initiated_follow_up_plans on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - patient_initiated_follow_up_plans
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.scheduling.pifu-plan.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/access/dlq/patient_initiated_follow_up_plans
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.scheduling.pifu-plan.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-patient-initiated-follow-up-plans-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_access.clinic_capacity_and_demand_plan_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Clinic scheduling system with its open-access pathway configuration, fed by the referral register
+      and the clinician's plan entry (CDC over Redpanda)
+    taxonomy-lineage: Clinic scheduling system -> DP040 -> no downstream product yet; also read by DP055
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-patient-flow
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp040_patient_initiated_follow_up_plans.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp040_patient_initiated_follow_up_plans.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-patient-administration
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinicians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-capacity-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-access-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: patient_initiated_follow_up_plans
+    rules:
+    - id: pifu_plan_single_current_version
+      type: accuracy
+      selector: pifu_plan_id,changed_at,change_type,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each pifu_plan_id has at most one version with current_version_flag = true, it is the latest
+        by changed_at and it is not a DELETE; otherwise plan counts double.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: pifu_plan_id (STRING), changed_at (TIMESTAMP),
+        change_type (STRING), current_version_flag (BOOLEAN)'
+    - id: pifu_plan_expiry_after_start
+      type: accuracy
+      selector: plan_start_date,plan_expiry_date
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: plan_expiry_date is never earlier than plan_start_date; otherwise an open-access route is closed
+        before it opens.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: plan_start_date (DATE), plan_expiry_date
+        (DATE)'

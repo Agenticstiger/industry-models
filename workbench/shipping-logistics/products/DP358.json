@@ -1,0 +1,387 @@
+{
+ "ref": "DP358",
+ "name": "Parcel First-Attempt Delivery Daily",
+ "layer": "gold",
+ "schema_name": "parcel_last_mile",
+ "table": "parcel_first_attempt_delivery_daily",
+ "domain": "Parcel, Express and Last Mile",
+ "domain_code": "parcel_last_mile",
+ "subdomain": "Delivery Outcome, Returns and Claims",
+ "capability": "daily first-attempt delivery success by depot and route type",
+ "value_stream": "Customer",
+ "owner_team": "sl-parcel",
+ "grain": "One row per depot (parcel network node), route type (group-run or subcontracted) and run date, over parcels addressed to a delivery address; natural key (network_node_id, route_type_code, delivery_date)",
+ "description": "Daily first-attempt scorecard of the parcel unit's doorstep deliveries per depot, route type and run date: completed runs, first attempts and how they ended (delivered, failed or refused, redirected to a pickup point), safe-place and neighbour handovers, repeat attempts, the top failure reason, parcels delivered and delivered by the promised date, and returns started. Depot managers, the network team and key accounts review it each morning; the rate definitions are the group's own.",
+ "business_value": "Without it, failed first attempts (about 6% of some 150 million parcels a year, use case assumption) become redeliveries at about EUR 1.20 each that no depot or route type owns, so the saving from cutting them is never targeted.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "parcel-network-managers",
+  "last-mile-dispatchers",
+  "key-account-managers",
+  "executives",
+  "ai-agents"
+ ],
+ "standards": [
+  "GS1 EPCIS 2.0.1",
+  "Regulation (EU) 2016/679 (GDPR)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived daily by dbt from the proof-of-delivery attempts, delivery runs, parcel register and parcel return register of the parcel and route platform)",
+ "taxonomy_lineage": "Parcel and route platform, handheld delivery app -> DP339, DP346, DP348, DP349, DP356 -> DP358 -> depot first-attempt reviews and key-account service reports (no R1 product reads it)",
+ "sectors": [
+  "parcel-last-mile"
+ ],
+ "derived": true,
+ "build_schedule": "40 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that rebuilds the last 14 run dates: takes the day's completed runs and their depot and subcontractor from the Delivery Route Register, joins the attempts made on them in the Proof of Delivery Register, keeps parcels addressed to a delivery address (Parcel Register pudo_point_id null), counts first attempts by outcome, repeat attempts, deliveries against the promised date and returns started (DP356 turn-backs), and sets the top failure reason per depot, route type and run date.",
+ "consumes": [
+  [
+   "DP349",
+   "Delivery attempts with attempt number, outcome, safe place or neighbour and failure reason: the first-attempt and repeat-attempt counts."
+  ],
+  [
+   "DP346",
+   "Delivery runs of the day with their run date, start depot, status and courier subcontractor, which set the depot, the route type and the run count."
+  ],
+  [
+   "DP348",
+   "Promised delivery date for on-time delivery, and the pickup point that marks out-of-home parcels to leave out."
+  ],
+  [
+   "DP356",
+   "Parcel Return Register: parcels turned back to their sender (return_reason_code other than CONSUMER_RETURN), the returns started after a last attempt; one definition with the returns register."
+  ]
+ ],
+ "partition_by": [
+  "delivery_date"
+ ],
+ "unique": [
+  "first_attempt_id",
+  "network_node_id",
+  "route_type_code",
+  "delivery_date"
+ ],
+ "columns": [
+  {
+   "name": "first_attempt_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^FAD-[0-9]{8}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate for one depot, route type and run date row: FAD- plus 8 digits, minted the first time the combination is built and kept on every rebuild",
+   "bd": "Lets a depot review or a client service report cite one day's figures under one key, even while late scans revise them during the rebuild window.",
+   "example": "FAD-00412771",
+   "syn": "first-attempt row id; depot day key"
+  },
+  {
+   "name": "delivery_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Run date of the delivery runs the attempts were made on (Delivery Route Register route_date), the depot's operating day; the partition key",
+   "bd": "The day the depot is held to: a late scan or late attempt record changes that day's figures, never moves them to another day.",
+   "example": "2026-12-04",
+   "syn": "run date; operating day; delivery day"
+  },
+  {
+   "name": "network_node_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP339.network_node_id",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^NODE-[0-9]{4}$",
+   "semanticType": "identifier",
+   "desc": "Depot the runs start from, as the run's record in the Delivery Route Register names it, from the Parcel Network Node Register",
+   "bd": "Puts each day's results on the depot whose manager answers for them, the unit that failure-reduction targets are set and tracked by.",
+   "example": "NODE-0412",
+   "syn": "depot; start depot; delivery depot"
+  },
+  {
+   "name": "route_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "GROUP_RUN",
+    "SUBCONTRACTED_RUN"
+   ],
+   "desc": "Who drove the runs: the group's own drivers (no courier subcontractor on the run) or a courier subcontractor, from the Delivery Route Register (a code list this product owns)",
+   "bd": "GROUP_RUN runs are driven by the group's employed drivers; SUBCONTRACTED_RUN runs by a delivery company or self-employed courier. Comparing them shows where failures sit.",
+   "example": "GROUP_RUN",
+   "syn": "route type; run type; own or subcontracted"
+  },
+  {
+   "name": "run_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A run count cannot be negative",
+   "desc": "Completed delivery runs of this route type that started from the depot on the run date (Delivery Route Register route_status COMPLETED)",
+   "bd": "The base for repeat attempts and failures per run, so a depot that sent out more vans is not read as worse than a smaller one.",
+   "example": "64",
+   "syn": "runs; completed runs; vans out"
+  },
+  {
+   "name": "first_attempt_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Parcels addressed to a delivery address whose first attempt (attempt_number 1, Proof of Delivery Register) was made on the day's runs; pickup-point parcels left out",
+   "bd": "The base of the first-attempt success rate: each parcel counts once, on the day of its first attempt, whatever happens to it later.",
+   "example": "8240",
+   "syn": "first attempts; parcels attempted first time"
+  },
+  {
+   "name": "first_attempt_delivered_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "First attempts with outcome DELIVERED in the Proof of Delivery Register: handed over at the door, at an agreed safe place or to a neighbour",
+   "bd": "The parcels that cost one stop; every first attempt below this figure turns into a redelivery, a redirect to a pickup point or a return.",
+   "example": "7790",
+   "syn": "delivered first time; first-attempt deliveries"
+  },
+  {
+   "name": "first_attempt_failed_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "First attempts with outcome FAILED or REFUSED in the Proof of Delivery Register: no handover, the parcel taken back to the depot",
+   "bd": "Each one costs a second attempt or a return; this is the figure the use case sets out to cut, at about EUR 1.20 a redelivery (use case assumption).",
+   "example": "310",
+   "syn": "failed first attempts; first-attempt failures"
+  },
+  {
+   "name": "out_of_home_redirect_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "First attempts with outcome REDIRECTED_TO_PICKUP_POINT: the parcel left for collection at a pickup point or locker instead of a second doorstep attempt",
+   "bd": "Shows how much of the failure load the pickup-point network absorbs; a redirect saves a redelivery but is not counted as a first-attempt success.",
+   "example": "140",
+   "syn": "out-of-home redirects; redirects to locker"
+  },
+  {
+   "name": "first_attempt_success_pct",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "A percentage lies between 0 and 100",
+   "desc": "first_attempt_delivered_count divided by first_attempt_count, times 100, for this row only; null when first_attempt_count is zero",
+   "bd": "The figure depot managers and clients quote for one depot and day; for a week, a region or the network re-derive it from the counts, never average it.",
+   "example": "94.54",
+   "syn": "first-attempt success rate; first-time delivery rate"
+  },
+  {
+   "name": "safe_place_or_neighbour_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "First-attempt deliveries left at an agreed safe place or with a neighbour (safe_place_type SAFE_PLACE or NEIGHBOUR), a subset of first_attempt_delivered_count",
+   "bd": "Shows how far first-attempt success rests on recipients' delivery choices rather than someone being home, and where proof matters most if a parcel is disputed.",
+   "example": "1260",
+   "syn": "safe place deliveries; neighbour handovers"
+  },
+  {
+   "name": "repeat_attempt_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Second and later attempts (attempt_number 2 or more) made on the day's runs on parcels addressed to a delivery address, whatever their outcome",
+   "bd": "The redelivery workload the day carried: stops and van time spent on parcels already attempted, the cost a higher first-attempt rate avoids.",
+   "example": "295",
+   "syn": "repeat attempts; redeliveries; second attempts"
+  },
+  {
+   "name": "top_failure_reason_code",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Most frequent failure reason among the row's failed or refused first attempts, from the group's exception code list (DP349 failure_reason_code); ties broken alphabetically; null when none failed",
+   "bd": "Points the depot at the cause to fix first, such as no access, a bad address or the recipient out, so each failure goes to the team that owns it.",
+   "example": "NO_ACCESS",
+   "syn": "top failure reason; main failure cause"
+  },
+  {
+   "name": "delivered_parcel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Parcels addressed to a delivery address that were delivered (outcome DELIVERED) on the day's runs on any attempt",
+   "bd": "The base of on-time delivery: a parcel handed over on its second attempt still counts, judged against the date the shipper was promised.",
+   "example": "8075",
+   "syn": "parcels delivered; deliveries"
+  },
+  {
+   "name": "delivered_on_time_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of delivered_parcel_count, parcels whose run date is on or before their promised delivery date in the Parcel Register",
+   "bd": "Measures the promise shippers buy: a parcel delivered after its promised date is late whatever the reason, and shows in client service reviews as such.",
+   "example": "7930",
+   "syn": "on-time deliveries; delivered by promised date"
+  },
+  {
+   "name": "returns_initiated_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Parcels whose last attempt was made on the day's runs and that the Parcel Return Register (DP356) records as turned back to the sender (return_reason_code other than CONSUMER_RETURN), whatever the return's status",
+   "bd": "The end cost of failure: parcels that never reached the recipient and cost a return leg, the figure clients and depots both want to see fall.",
+   "example": "38",
+   "syn": "returns started; return to sender; RTS"
+  }
+ ],
+ "measures": [
+  {
+   "name": "depot_day_row_count",
+   "agg": "count_distinct",
+   "expr": "first_attempt_id",
+   "desc": "Depot, route type and run date rows in the selection."
+  },
+  {
+   "name": "runs_total",
+   "agg": "sum",
+   "expr": "run_count",
+   "desc": "Completed delivery runs behind the selected rows."
+  },
+  {
+   "name": "first_attempts_total",
+   "agg": "sum",
+   "expr": "first_attempt_count",
+   "desc": "First attempts on parcels addressed to a delivery address, across the selected rows."
+  },
+  {
+   "name": "first_attempts_delivered_total",
+   "agg": "sum",
+   "expr": "first_attempt_delivered_count",
+   "desc": "First attempts that delivered the parcel, across the selected rows."
+  },
+  {
+   "name": "first_attempts_failed_total",
+   "agg": "sum",
+   "expr": "first_attempt_failed_count",
+   "desc": "First attempts that failed or were refused, across the selected rows."
+  },
+  {
+   "name": "out_of_home_redirects_total",
+   "agg": "sum",
+   "expr": "out_of_home_redirect_count",
+   "desc": "First attempts redirected to a pickup point or locker, across the selected rows."
+  },
+  {
+   "name": "safe_place_or_neighbour_total",
+   "agg": "sum",
+   "expr": "safe_place_or_neighbour_count",
+   "desc": "First-attempt deliveries left at a safe place or with a neighbour, across the selected rows."
+  },
+  {
+   "name": "repeat_attempts_total",
+   "agg": "sum",
+   "expr": "repeat_attempt_count",
+   "desc": "Second and later attempts made on the runs of the selected rows."
+  },
+  {
+   "name": "delivered_parcels_total",
+   "agg": "sum",
+   "expr": "delivered_parcel_count",
+   "desc": "Parcels delivered on any attempt on the runs of the selected rows."
+  },
+  {
+   "name": "delivered_on_time_total",
+   "agg": "sum",
+   "expr": "delivered_on_time_count",
+   "desc": "Delivered parcels handed over on or before their promised date, across the selected rows."
+  },
+  {
+   "name": "returns_initiated_total",
+   "agg": "sum",
+   "expr": "returns_initiated_count",
+   "desc": "Parcels sent back to the sender after their last attempt, across the selected rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "first_attempt_success_rate",
+   "type": "ratio",
+   "numerator": "first_attempts_delivered_total",
+   "denominator": "first_attempts_total",
+   "desc": "Share of doorstep parcels delivered on their first attempt, re-derived from the counts for any depot, route type or period; never an average of row percentages."
+  },
+  {
+   "name": "on_time_delivery_rate",
+   "type": "ratio",
+   "numerator": "delivered_on_time_total",
+   "denominator": "delivered_parcels_total",
+   "desc": "Share of delivered parcels handed over on or before their promised date; parcels not yet delivered are outside it, so read it with the failure counts."
+  },
+  {
+   "name": "out_of_home_redirect_share",
+   "type": "ratio",
+   "numerator": "out_of_home_redirects_total",
+   "denominator": "first_attempts_total",
+   "desc": "Share of first attempts that ended in a redirect to a pickup point or locker rather than a second doorstep attempt."
+  },
+  {
+   "name": "repeat_attempts_per_run",
+   "type": "ratio",
+   "numerator": "repeat_attempts_total",
+   "denominator": "runs_total",
+   "desc": "Second and later attempts carried per completed run: the redelivery load each van takes on, compared between group and subcontracted runs."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "first_attempt_outcomes_reconcile",
+   "type": "accuracy",
+   "selector": "first_attempt_count,first_attempt_delivered_count,first_attempt_failed_count,out_of_home_redirect_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Delivered, failed or refused, and redirected first attempts add up to first_attempt_count on every row; a gap means an attempt outcome was dropped or counted twice, and the success rate is wrong."
+  },
+  {
+   "id": "first_attempt_subsets_within_totals",
+   "type": "accuracy",
+   "selector": "delivered_on_time_count,delivered_parcel_count,safe_place_or_neighbour_count,first_attempt_delivered_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "delivered_on_time_count never exceeds delivered_parcel_count, and safe_place_or_neighbour_count never exceeds first_attempt_delivered_count; a breach means a subset was built from a different cut of attempts."
+  }
+ ],
+ "ai_instructions": "One row per depot, route type and run date, doorstep parcels only. Sum the counts across depots and days and re-derive rates from them; never average first_attempt_success_pct. The last 14 run dates are rebuilt as late scans land. No driver, recipient or subcontractor identity is held; never use it to rate an individual courier.",
+ "ai_questions": "What was the first-attempt success rate of each depot last week, group runs against subcontracted runs? | Which depots carried the most repeat attempts per run in November 2026, and what was their top failure reason? | How many parcels did depot NODE-0412 deliver on time on 4 December 2026, and how many returns started that day?",
+ "ai_synonyms": "First-Attempt Delivery Scorecard; Depot First-Time Delivery Rate; First-Attempt Success Daily; Doorstep Delivery Success"
+}

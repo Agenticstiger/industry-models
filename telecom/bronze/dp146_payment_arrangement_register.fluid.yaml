@@ -1,0 +1,846 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP146 | Billing, Revenue and Collections
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.billing.payment-arrangement.v1 -> Databricks Unity Catalog tc_bronze.billing_revenue.payment_arrangement_register (Delta)
+# Lineage   : Collections case handling -> DP146 -> DP153, DP164, the customer protection signal (DP017, payment plan and missed instalment) and the collections strategy views; also read by DP163
+# Grain     : One row per version of a payment arrangement on a customer account or device credit agreement (promise to pay, repayment plan, hardship plan, payment holiday, term extension), as the billing system commits each change by CDC; current_version_flag marks its latest state.
+# Standards : Directive (EU) 2023/2225 (Consumer Credit Directive); TM Forum TMF666 Account Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_billing_revenue.payment_arrangement_register_v1
+name: Payment Arrangement Register
+description: 'Every payment arrangement agreed on a customer account or a device credit agreement: a promise to
+  pay, a repayment plan, a hardship plan, a payment holiday or a term extension. Each change is a CDC version holding
+  the arrangement''s type and status (proposed, active, kept, broken, completed or cancelled), the delinquency episode
+  it resolves, the period it covers, the amount covered and instalment pattern, the instalments missed to date,
+  and whether an affordability check was done before it was agreed.'
+domain: Billing, Revenue and Collections
+tags:
+- telecom
+- bronze
+- source-aligned
+- billing-revenue
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp146
+  taxonomy-domain: billing_revenue
+  industry: telecom
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: tc-billing
+  business-value: Without a register of agreed arrangements, collections keeps chasing customers who have agreed
+    to pay, forbearance cannot be evidenced to a regulator, and the operator cannot tell which plans succeed, so
+    its collections strategy is set blind.
+  grain: One row per version of a payment arrangement on a customer account or device credit agreement (promise
+    to pay, repayment plan, hardship plan, payment holiday, term extension), as the billing system commits each
+    change by CDC;
+  consumers: collections-operations, billing-operations, credit-risk-analysts, ai-agents
+  generated-by: industry-models
+  standards: Directive (EU) 2023/2225 (Consumer Credit Directive); TM Forum TMF666 Account Management
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-billing
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-billing'
+    oncall: tc-billing-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Billing, Revenue and Collections
+    subdomain: Collections and Recovery
+    businessCapability: agreed payment plans, holidays and forbearance on an account or device credit, with their
+      kept or broken state
+    valueStream: Revenue
+exposes:
+- exposeId: payment_arrangement_register
+  title: Payment Arrangement Register
+  description: 'Without a register of agreed arrangements, collections keeps chasing customers who have agreed to
+    pay, forbearance cannot be evidenced to a regulator, and the operator cannot tell which plans succeed, so its
+    collections strategy is set blind. Grain: One row per version of a payment arrangement on a customer account
+    or device credit agreement (promise to pay, repayment plan, hardship plan, payment holiday, term extension),
+    as the billing system commits each change by CDC; current_version_flag marks its latest state.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - billing-revenue
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: billing_revenue
+      table: payment_arrangement_register
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: payment_arrangement_id
+      type: STRING
+      required: true
+      description: 'Key of a payment arrangement minted when it is first proposed: PAR, the year and month proposed
+        and a nine-digit sequence; never reused'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Payment Arrangement ID
+      businessDefinition: The reference a step, a hold and a contact-centre record cite for one agreement, so a
+        kept or broken plan is counted once.
+      validationRules:
+      - type: regex
+        constraint: ^PAR-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$
+        message: Value must match pattern ^PAR-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: PAR-2026-11-000412877
+        synonyms: arrangement id; payment plan number
+    - name: customer_account_id
+      type: STRING
+      required: true
+      description: Customer Account Register (DP001) key of the billing account the arrangement covers; a consumer
+        account identifies a person
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Customer Account ID
+      businessDefinition: The account whose collection steps must pause while the arrangement is kept.
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00081234
+        synonyms: billing account; covered account
+        references: bronze.tc_customer.customer_account_register_v1.customer_account_id
+    - name: device_financing_agreement_id
+      type: STRING
+      required: false
+      description: Device Financing Agreement Register (DP140) key of the device credit agreement the arrangement
+        covers; null when it covers only the account
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Device Financing Agreement ID
+      businessDefinition: Shows the arrangement is on a regulated device credit, which brings the forbearance and
+        affordability duties with it.
+      tags:
+      - foreign-key
+      labels:
+        example: DFA-0000418823
+        synonyms: device credit agreement; instalment plan
+        references: bronze.tc_billing_revenue.device_financing_agreement_register_v1.device_financing_agreement_id
+    - name: collection_case_id
+      type: STRING
+      required: true
+      description: Collection Case Register (DP135) key of the delinquency episode the arrangement resolves, the
+        same key the collection steps of that episode carry
+      sensitivity: internal
+      businessName: Collection Case ID
+      businessDefinition: Links the agreed plan to the overdue balance it settles, so the episode can be closed
+        once the plan is kept.
+      validationRules:
+      - type: regex
+        constraint: ^COL-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+        message: Value must match pattern ^COL-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: COL-2026-11-0004412
+        synonyms: delinquency episode; arrears case
+        references: bronze.tc_billing_revenue.collection_case_register_v1.collection_case_id
+    - name: arrangement_type_code
+      type: STRING
+      required: true
+      description: 'Kind of arrangement: PROMISE_TO_PAY (one payment on a date), REPAYMENT_PLAN (instalments on
+        the arrears), HARDSHIP_PLAN, PAYMENT_HOLIDAY or TERM_EXTENSION'
+      sensitivity: internal
+      businessName: Arrangement Type Code
+      businessDefinition: 'Sets the duties that apply: a hardship plan or extension is forbearance, while a promise
+        to pay is a short-term commitment.'
+      validationRules:
+      - type: enum
+        constraint: PROMISE_TO_PAY,REPAYMENT_PLAN,HARDSHIP_PLAN,PAYMENT_HOLIDAY,TERM_EXTENSION
+        message: 'Value must be one of: PROMISE_TO_PAY, REPAYMENT_PLAN, HARDSHIP_PLAN, PAYMENT_HOLIDAY, TERM_EXTENSION'
+      tags:
+      - dimension
+      labels:
+        example: REPAYMENT_PLAN
+        synonyms: arrangement type; forbearance type
+    - name: arrangement_status
+      type: STRING
+      required: true
+      description: 'State in this version: PROPOSED, ACTIVE (in force, on track), KEPT (a promise to pay honoured),
+        BROKEN (missed beyond tolerance), COMPLETED (a plan paid in full) or CANCELLED'
+      sensitivity: internal
+      businessName: Arrangement Status
+      businessDefinition: ACTIVE plans hold collection steps; KEPT, COMPLETED and BROKEN are outcomes, and a BROKEN
+        plan restarts collections for its episode, so the broken share shows whether plans are affordable.
+      validationRules:
+      - type: enum
+        constraint: PROPOSED,ACTIVE,KEPT,BROKEN,COMPLETED,CANCELLED
+        message: 'Value must be one of: PROPOSED, ACTIVE, KEPT, BROKEN, COMPLETED, CANCELLED'
+      tags:
+      - dimension
+      labels:
+        example: ACTIVE
+        synonyms: arrangement state; plan status
+    - name: start_date
+      type: DATE
+      required: true
+      description: Date of the first instalment or payment under the arrangement
+      sensitivity: internal
+      businessName: Start Date
+      businessDefinition: Starts the arrangement's clock, so a payment due before it began is not counted as missed.
+      labels:
+        example: '2026-11-20'
+        synonyms: first instalment date; start date
+    - name: planned_end_date
+      type: DATE
+      required: false
+      description: Date of the last instalment or payment under the arrangement, as agreed
+      sensitivity: internal
+      businessName: Planned End Date
+      businessDefinition: Tells collections when the plan should clear the balance, so a plan that runs past it
+        is reviewed.
+      labels:
+        example: '2027-10-20'
+        synonyms: last instalment date; end date
+    - name: arranged_amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Euro balance the arrangement covers, as agreed when it was set up; the amount DP153 holds from
+        dunning while the arrangement is ACTIVE; a person's debt
+      sensitivity: pii
+      businessName: Arranged Amount Eur
+      businessDefinition: The amount the customer has promised to repay; kept plans show how much of the arrears
+        the operator has recovered by agreement.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: an amount covered is never negative
+      labels:
+        example: '240.00'
+        synonyms: amount covered; agreed amount; arranged balance
+    - name: instalment_frequency
+      type: STRING
+      required: false
+      description: 'How often instalments fall due under the arrangement: WEEKLY, FORTNIGHTLY or MONTHLY; null for
+        a single promise to pay'
+      sensitivity: internal
+      businessName: Instalment Frequency
+      businessDefinition: Sets how many missed instalments mean a broken plan, so a weekly plan is not judged on
+        a monthly clock.
+      validationRules:
+      - type: enum
+        constraint: WEEKLY,FORTNIGHTLY,MONTHLY
+        message: 'Value must be one of: WEEKLY, FORTNIGHTLY, MONTHLY'
+      tags:
+      - dimension
+      labels:
+        example: MONTHLY
+        synonyms: payment frequency; instalment cycle
+    - name: missed_instalments_count
+      type: INTEGER
+      required: true
+      description: Number of instalments due to this version's date that were not paid in full; zero for a kept
+        plan with every instalment met
+      sensitivity: internal
+      businessName: Missed Instalments Count
+      businessDefinition: Drives the broken-plan rule and the early warning of default, so it is the first figure
+        to read on a struggling plan.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count of missed instalments is never negative
+      labels:
+        example: '0'
+        synonyms: missed payments; missed instalments
+    - name: affordability_assessed_flag
+      type: BOOLEAN
+      required: true
+      description: True when an income and expenditure check was made before the arrangement was agreed; required
+        for regulated forbearance
+      sensitivity: internal
+      businessName: Affordability Assessed Flag
+      businessDefinition: Evidence that the plan was affordable, which the consumer credit rules require before
+        a forbearance is granted.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: affordability check; income and expenditure check
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the billing system emitted for this version of the arrangement
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: An agreed arrangement is never deleted, so a DELETE only retracts an arrangement recorded
+        against the wrong account.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the billing system committed this version of the arrangement
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders status changes, so a plan broken on a given day is seen as broken from that day.
+      labels:
+        example: '2026-11-18T10:24:51Z'
+        synonyms: source commit time; change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the source change; the as-of date of the arrangement version and the partition
+        key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: Answers which plans were live on a given day; take each arrangement's latest version on
+        or before it.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-18'
+        synonyms: as of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each arrangement that is not a DELETE; the landing job sets it
+        false on every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for today''s plans: without it a plan is counted once for each status change and
+        its amount summed repeatedly.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest record
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: payment_arrangement_register_key_unique
+        type: uniqueness
+        selector: payment_arrangement_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (payment_arrangement_id, changed_at) must be unique per record.
+      - id: payment_arrangement_register_required_complete
+        type: completeness
+        selector: customer_account_id,collection_case_id,arrangement_type_code,arrangement_status,start_date,arranged_amount_eur,missed_instalments_count,affordability_assessed_flag,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: payment_arrangement_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: payment_arrangement_register_payment_arrangement_id_valid
+        type: valid_values
+        selector: payment_arrangement_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PAR-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$.
+      - id: payment_arrangement_register_collection_case_id_valid
+        type: valid_values
+        selector: collection_case_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^COL-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$.
+      - id: payment_arrangement_register_arrangement_type_code_valid
+        type: valid_values
+        selector: arrangement_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PROMISE_TO_PAY, REPAYMENT_PLAN, HARDSHIP_PLAN, PAYMENT_HOLIDAY, TERM_EXTENSION.'
+      - id: payment_arrangement_register_arrangement_status_valid
+        type: valid_values
+        selector: arrangement_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PROPOSED, ACTIVE, KEPT, BROKEN, COMPLETED, CANCELLED.'
+      - id: payment_arrangement_register_instalment_frequency_valid
+        type: valid_values
+        selector: instalment_frequency
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: WEEKLY, FORTNIGHTLY, MONTHLY.'
+      - id: payment_arrangement_register_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: payment_arrangement_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: payment_arrangement_register_customer_account_id_ref
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_account_id must exist in Customer Account Register (DP001).
+      - id: payment_arrangement_register_device_financing_agreement_id_ref
+        type: valid_values
+        selector: device_financing_agreement_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null device_financing_agreement_id must exist in Device Financing Agreement Register
+          (DP140).
+      - id: payment_arrangement_register_collection_case_id_ref
+        type: valid_values
+        selector: collection_case_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null collection_case_id must exist in Collection Case Register (DP135).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-billing
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-collections-operations
+      - group:tc-billing-operations
+      - group:tc-credit-risk-analysts
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-billing_revenue-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - customer_account_id
+        - arranged_amount_eur
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-ai-agents
+        columns:
+        - customer_account_id
+        - arranged_amount_eur
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Agreed payment plans, holidays and forbearance on an account or device credit, with their
+        kept or broken state within the Billing, Revenue and Collections domain only; outputs must respect the product's
+        classification and sovereignty policy, and no customer-facing generation, model training or fine-tuning
+        is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: payment_arrangement_register_semantic_model
+    description: 'Business semantics of Payment Arrangement Register (DP146) for analysts, BI tools and AI agents.
+      Grain: One row per version of a payment arrangement on a customer account or device credit agreement (promise
+      to pay, repayment plan, hardship plan, payment holiday, term extension), as the billing system commits each
+      change by CDC; current_version_flag marks its latest state. Exports to an Open Semantic Interchange (Apache
+      Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: payment_arrangement_id
+      type: primary
+      expr: payment_arrangement_id
+      description: Primary key. One row per version of a payment arrangement on a customer account or device credit
+        agreement (promise to pay, repayment plan, hardship plan, payment holiday, term extension), as the billing
+        system commits each change by CDC; current_version_flag marks its latest state.
+    - name: customer_account_id
+      type: foreign
+      expr: customer_account_id
+      description: References Customer Account Register (DP001); joins to its primary entity of the same name. Customer
+        Account Register (DP001) key of the billing account the arrangement covers; a consumer account identifies
+        a person
+    - name: device_financing_agreement_id
+      type: foreign
+      expr: device_financing_agreement_id
+      description: References Device Financing Agreement Register (DP140); joins to its primary entity of the same
+        name. Device Financing Agreement Register (DP140) key of the device credit agreement the arrangement covers;
+        null when it covers only the account
+    - name: collection_case_id
+      type: foreign
+      expr: collection_case_id
+      description: References Collection Case Register (DP135); joins to its primary entity of the same name. Collection
+        Case Register (DP135) key of the delinquency episode the arrangement resolves, the same key the collection
+        steps of that episode carry
+    dimensions:
+    - name: arrangement_type_code
+      type: categorical
+      expr: arrangement_type_code
+      description: 'Kind of arrangement: PROMISE_TO_PAY (one payment on a date), REPAYMENT_PLAN (instalments on
+        the arrears), HARDSHIP_PLAN, PAYMENT_HOLIDAY or TERM_EXTENSION'
+    - name: arrangement_status
+      type: categorical
+      expr: arrangement_status
+      description: 'State in this version: PROPOSED, ACTIVE (in force, on track), KEPT (a promise to pay honoured),
+        BROKEN (missed beyond tolerance), COMPLETED (a plan paid in full) or CANCELLED'
+    - name: instalment_frequency
+      type: categorical
+      expr: instalment_frequency
+      description: 'How often instalments fall due under the arrangement: WEEKLY, FORTNIGHTLY or MONTHLY; null for
+        a single promise to pay'
+    - name: affordability_assessed_flag
+      type: categorical
+      expr: affordability_assessed_flag
+      description: True when an income and expenditure check was made before the arrangement was agreed; required
+        for regulated forbearance
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the billing system emitted for this version of the arrangement
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the source change; the as-of date of the arrangement version and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each arrangement that is not a DELETE; the landing job sets it
+        false on every earlier version
+    measures:
+    - name: arrangement_count
+      description: Count of distinct payment arrangements; filter current_version_flag = true so each counts once.
+      agg: count_distinct
+      expr: payment_arrangement_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: arrangement_amount_total
+      description: Euro covered by arrangements, summed over current versions only; a balance, never summed across
+        versions.
+      agg: sum
+      expr: arranged_amount_eur
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: missed_instalments_total
+      description: Instalments missed across arrangements, summed over current versions only.
+      agg: sum
+      expr: missed_instalments_count
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: live_arrangement_count
+      description: Arrangements in force today, by type; each one holds the collection steps on its episode.
+      type: simple
+      measure: arrangement_count
+      filter: current_version_flag = true AND arrangement_status = 'ACTIVE'
+      owner: tc-billing
+    - name: broken_arrangement_count
+      description: Arrangements broken by missed instalments; each restarts collections on its episode.
+      type: simple
+      measure: arrangement_count
+      filter: current_version_flag = true AND arrangement_status = 'BROKEN'
+      owner: tc-billing
+    - name: resolved_arrangement_count
+      description: Arrangements that reached an outcome, kept, broken or completed; the base of the broken share.
+      type: simple
+      measure: arrangement_count
+      filter: current_version_flag = true AND arrangement_status IN ('KEPT', 'BROKEN', 'COMPLETED')
+      owner: tc-billing
+    - name: broken_arrangement_share
+      description: Share of resolved arrangements that broke, by arrangement type or cohort; a rate that shows whether
+        the plans offered are affordable.
+      type: ratio
+      numerator: broken_arrangement_count
+      denominator: resolved_arrangement_count
+      owner: tc-billing
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per version of a payment arrangement on a customer account or device credit agreement (promise
+        to pay, repayment plan, hardship plan, payment holiday, term extension), as the billing system commits each
+        change by CDC; current_version_flag marks its latest state.
+      ai-instructions: 'CDC versions: use current_version_flag = true for arrangements in force today; for a past
+        date take each arrangement''s latest version on or before it and drop DELETE rows. Sum arrangement_amount_total
+        and missed_instalments_total over current versions only; never sum broken_arrangement_share. arranged_amount_eur
+        is a person''s debt: report by type and status, never one customer''s plan. Read DP136 before treating an
+        account as chaseable.'
+      ai-example-questions: How many repayment plans are active today, by arrangement type? | What share of arrangements
+        resolved in the last quarter broke? | How many active arrangements have missed at least one instalment?
+      ai-synonyms: Payment Plans; Forbearance Arrangements; Promise to Pay Register; Repayment Plan Register
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp146_payment_arrangement_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-payment-arrangement-register
+  description: Continuously lands telco.billing.payment-arrangement.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table tc_bronze.billing_revenue.payment_arrangement_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - payment_arrangement_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.billing.payment-arrangement.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/billing_revenue/dlq/payment_arrangement_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.billing.payment-arrangement.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-payment-arrangement-register-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_customer.customer_protection_signal_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_billing_revenue.customer_account_balance_daily_snapshot_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_billing_revenue.collections_performance_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_billing_revenue.customer_credit_risk_score_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Collections case handling and self-service payment plans in the billing system, with the device
+      credit agreement (CDC over Redpanda)
+    taxonomy-lineage: Collections case handling -> DP146 -> DP153, DP164, the customer protection signal (DP017,
+      payment plan and missed instalment) and the collections strategy views; also read by DP163
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-billing
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp146_payment_arrangement_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp146_payment_arrangement_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-collections-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-credit-risk-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-billing_revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update

@@ -1,0 +1,832 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP080 | Subscriptions, Numbers and SIMs
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.product-inventory.shared-plan-member.v1 -> Databricks Unity Catalog tc_bronze.subscriptions.shared_plan_group_membership (Delta)
+# Lineage   : Product inventory -> DP080 -> customer and billing views of shared plans (readers not yet written); also read by DP117
+# Grain     : One row per version of a member line in a shared or family plan group over its validity period, as committed by CDC; current_version_flag marks each membership's current state
+# Standards : TM Forum TMF637 Product Inventory
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_subscriptions.shared_plan_group_membership_v1
+name: Shared Plan Group Membership
+description: 'Book of record of shared and family plan groups: one row per line that belongs to a group that shares
+  an allowance or a discount, with the group it belongs to, the owner line that holds the shared allowance, the
+  account billed for the group, the household it sits in (DP489), the shared plan offering (DP027), its role in
+  the group and any per-member data cap, and the dates it joined and left. The group, not the line, is what a retention
+  or usage alert must see, since losing the owner line takes the whole group.'
+domain: Subscriptions, Numbers and SIMs
+tags:
+- telecom
+- bronze
+- source-aligned
+- subscriptions
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp080
+  taxonomy-domain: subscriptions
+  industry: telecom
+  layer: bronze
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: tc-inventory
+  business-value: Without group membership a family plan is read as separate lines, so the loss of the owner line
+    looks like a single cancellation, the discount on the remaining lines is mis-billed, and a family's allowance
+    alert reaches the wrong person.
+  grain: One row per version of a member line in a shared or family plan group over its validity period, as committed
+    by CDC; current_version_flag marks each membership's current state
+  consumers: customer-operations, billing-operations, revenue-assurance-analysts
+  generated-by: industry-models
+  standards: TM Forum TMF637 Product Inventory
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-inventory
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-inventory'
+    oncall: tc-inventory-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Subscriptions, Numbers and SIMs
+    subdomain: Installed Base and Bundles
+    businessCapability: 'shared plans: which lines belong to a family or shared-allowance group and in what role'
+    valueStream: Product
+exposes:
+- exposeId: shared_plan_group_membership
+  title: Shared Plan Group Membership
+  description: 'Without group membership a family plan is read as separate lines, so the loss of the owner line
+    looks like a single cancellation, the discount on the remaining lines is mis-billed, and a family''s allowance
+    alert reaches the wrong person. Grain: One row per version of a member line in a shared or family plan group
+    over its validity period, as committed by CDC; current_version_flag marks each membership''s current state'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - subscriptions
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P7Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: subscriptions
+      table: shared_plan_group_membership
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: shared_plan_member_id
+      type: STRING
+      required: true
+      description: Surrogate key of one membership of a shared plan group, minted when the line joins the group;
+        never reused.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shared Plan Member ID
+      businessDefinition: One key per membership, so a line that left a group and later rejoined is two memberships,
+        each with its own dates.
+      validationRules:
+      - type: regex
+        constraint: ^SPM-[0-9]{10}$
+        message: Value must match pattern ^SPM-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: SPM-0004823117
+        synonyms: membership id; group member key
+    - name: shared_plan_group_id
+      type: STRING
+      required: true
+      description: Identifier of the shared plan group the line belongs to, as the product inventory assigns it;
+        one group holds one owner line and its members.
+      sensitivity: internal
+      businessName: Shared Plan Group ID
+      businessDefinition: Keeps the lines of one family or shared allowance together, so the group's allowance and
+        its discount are counted once.
+      labels:
+        example: SPG-000412877
+        synonyms: group id; family plan id
+    - name: subscription_id
+      type: STRING
+      required: true
+      description: Subscription Register (DP066) key of the member line itself; never the owner line of the group.
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Subscription ID
+      businessDefinition: Says which line draws on the shared allowance, so the member's cap and role can be applied
+        to its usage and bill.
+      validationRules:
+      - type: regex
+        constraint: ^SUB-[0-9]{10}$
+        message: Value must match pattern ^SUB-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823117
+        synonyms: member line; subscription
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: owner_subscription_id
+      type: STRING
+      required: true
+      description: Subscription Register (DP066) key of the owner line that holds the group's shared allowance;
+        equal to subscription_id on the owner's own row.
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Owner Subscription ID
+      businessDefinition: Names the line whose loss takes the group, which is the line a retention team must see
+        first.
+      validationRules:
+      - type: regex
+        constraint: ^SUB-[0-9]{10}$
+        message: Value must match pattern ^SUB-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823090
+        synonyms: owner line; group owner
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: customer_account_id
+      type: STRING
+      required: true
+      description: Customer Account Register (DP001) key of the billing account that is billed for the group.
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Customer Account ID
+      businessDefinition: Where the group's discount and shared allowance are billed, so the group's bill can be
+        checked against its members.
+      validationRules:
+      - type: regex
+        constraint: ^TEL-ACC-[0-9]{8}$
+        message: Value must match pattern ^TEL-ACC-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00081234
+        synonyms: billing account; account number
+        references: bronze.tc_customer.customer_account_register_v1.customer_account_id
+    - name: household_id
+      type: STRING
+      required: false
+      description: Household Anchor (DP489) key of the household the group sits in, as the CVM and Marketing horizontal
+        resolved it; null where no household is resolved.
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Household ID
+      businessDefinition: Ties a family plan to the household it serves, so household-level offers and churn reads
+        see the whole family rather than one line.
+      validationRules:
+      - type: regex
+        constraint: ^HH-[0-9]{7,10}$
+        message: Value must match pattern ^HH-[0-9]{7,10}$
+      tags:
+      - foreign-key
+      labels:
+        example: HH-0091234
+        synonyms: household key; home id
+        references: bronze.tc_anchors.household_anchor_v1.household_id
+    - name: product_offering_id
+      type: STRING
+      required: true
+      description: Product Offering Catalogue (DP027) key of the shared plan offering the line is on in this version.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Product Offering ID
+      businessDefinition: The shared plan's price and allowance, so the group's offering mix and any legacy family
+        plan are counted by offering.
+      validationRules:
+      - type: regex
+        constraint: ^PO-[A-Z]{3}-[0-9]{5}$
+        message: Value must match pattern ^PO-[A-Z]{3}-[0-9]{5}$
+      tags:
+      - foreign-key
+      labels:
+        example: PO-MOB-00125
+        synonyms: shared plan offering; tariff
+        references: bronze.tc_product_catalogue.product_offering_catalogue_v1.product_offering_id
+    - name: shared_plan_role_code
+      type: STRING
+      required: true
+      description: 'Role of the line in the shared plan group: the OWNER line that holds the shared allowance, an
+        ADULT_MEMBER or a CHILD_MEMBER; named apart from the household role list (DP493).'
+      sensitivity: internal
+      businessName: Shared Plan Role Code
+      businessDefinition: Sets who can change the group and who is a child on it, which decides consent, contact
+        and account-change rules.
+      validationRules:
+      - type: enum
+        constraint: OWNER,ADULT_MEMBER,CHILD_MEMBER
+        message: 'Value must be one of: OWNER, ADULT_MEMBER, CHILD_MEMBER'
+      tags:
+      - dimension
+      labels:
+        example: ADULT_MEMBER
+        synonyms: group role; member type
+    - name: member_cap_mb
+      type: BIGINT
+      required: false
+      description: Per-member data cap of the line within the shared allowance, in megabytes; null when the member
+        has no individual cap.
+      sensitivity: internal
+      businessName: Member Cap Mb
+      businessDefinition: Limits what one member can draw from the shared allowance, so one line cannot exhaust
+        the group's data.
+      labels:
+        example: '5120'
+        synonyms: member data cap; individual cap
+    - name: valid_from
+      type: DATE
+      required: true
+      description: Date the line joined the group, as the product inventory records it.
+      sensitivity: internal
+      businessName: Valid From
+      businessDefinition: Starts the membership, so a line that joined mid-cycle gets its share of the discount
+        from that date.
+      labels:
+        example: '2025-02-01'
+        synonyms: join date; start date
+    - name: valid_to
+      type: DATE
+      required: false
+      description: Date the line left the group; null while it is still a member.
+      sensitivity: internal
+      businessName: Valid To
+      businessDefinition: Ends the membership, so a line that left the family plan no longer draws on the allowance
+        or the discount.
+      labels:
+        example: '2026-09-30'
+        synonyms: leave date; end date
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the product inventory emitted for this version of the membership.
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: Lets the groups be rebuilt on any date; a DELETE only retracts a membership created in
+        error.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the membership change was committed in the product inventory.
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders same-day changes to a group, so the last committed membership wins.
+      labels:
+        example: '2026-09-30T11:05:12Z'
+        synonyms: source commit time; change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the source change; the as-of date of the membership version and the partition
+        key.
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: Answers who was in a group on a given day, so a family's state on the day of a dispute
+        can be shown.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-09-30'
+        synonyms: as of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each membership that is not a DELETE; the landing job sets it false
+        on every earlier version.
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for today''s groups: without it a line that moved between groups is counted twice.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest record
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: shared_plan_group_membership_key_unique
+        type: uniqueness
+        selector: shared_plan_member_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (shared_plan_member_id, changed_at) must be unique per record.
+      - id: shared_plan_group_membership_required_complete
+        type: completeness
+        selector: shared_plan_group_id,subscription_id,owner_subscription_id,customer_account_id,product_offering_id,shared_plan_role_code,valid_from,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: shared_plan_group_membership_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: shared_plan_group_membership_shared_plan_member_id_valid
+        type: valid_values
+        selector: shared_plan_member_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPM-[0-9]{10}$.
+      - id: shared_plan_group_membership_subscription_id_valid
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SUB-[0-9]{10}$.
+      - id: shared_plan_group_membership_owner_subscription_id_valid
+        type: valid_values
+        selector: owner_subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SUB-[0-9]{10}$.
+      - id: shared_plan_group_membership_customer_account_id_valid
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TEL-ACC-[0-9]{8}$.
+      - id: shared_plan_group_membership_household_id_valid
+        type: valid_values
+        selector: household_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^HH-[0-9]{7,10}$.
+      - id: shared_plan_group_membership_product_offering_id_valid
+        type: valid_values
+        selector: product_offering_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PO-[A-Z]{3}-[0-9]{5}$.
+      - id: shared_plan_group_membership_shared_plan_role_code_valid
+        type: valid_values
+        selector: shared_plan_role_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: OWNER, ADULT_MEMBER, CHILD_MEMBER.'
+      - id: shared_plan_group_membership_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: shared_plan_group_membership_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: shared_plan_group_membership_subscription_id_ref
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null subscription_id must exist in Subscription Register (DP066).
+      - id: shared_plan_group_membership_owner_subscription_id_ref
+        type: valid_values
+        selector: owner_subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null owner_subscription_id must exist in Subscription Register (DP066).
+      - id: shared_plan_group_membership_customer_account_id_ref
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_account_id must exist in Customer Account Register (DP001).
+      - id: shared_plan_group_membership_household_id_ref
+        type: valid_values
+        selector: household_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null household_id must exist in Household Anchor (DP489).
+      - id: shared_plan_group_membership_product_offering_id_ref
+        type: valid_values
+        selector: product_offering_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null product_offering_id must exist in Product Offering Catalogue (DP027).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-inventory
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-customer-operations
+      - group:tc-billing-operations
+      - group:tc-revenue-assurance-analysts
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-subscriptions-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - subscription_id
+        - owner_subscription_id
+        - customer_account_id
+        - household_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-revenue-assurance-analysts
+        columns:
+        - subscription_id
+        - owner_subscription_id
+        - customer_account_id
+        - household_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: 'Shared plans: which lines belong to a family or shared-allowance group and in what role
+        within the Subscriptions, Numbers and SIMs domain only; outputs must respect the product''s classification
+        and sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.'
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: shared_plan_group_membership_semantic_model
+    description: 'Business semantics of Shared Plan Group Membership (DP080) for analysts, BI tools and AI agents.
+      Grain: One row per version of a member line in a shared or family plan group over its validity period, as
+      committed by CDC; current_version_flag marks each membership''s current state Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: shared_plan_member_id
+      type: primary
+      expr: shared_plan_member_id
+      description: Primary key. One row per version of a member line in a shared or family plan group over its validity
+        period, as committed by CDC; current_version_flag marks each membership's current state
+    - name: subscription_id
+      type: foreign
+      expr: subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Subscription
+        Register (DP066) key of the member line itself; never the owner line of the group.
+    - name: owner_subscription_id
+      type: foreign
+      expr: owner_subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Subscription
+        Register (DP066) key of the owner line that holds the group's shared allowance; equal to subscription_id
+        on the owner's own row.
+    - name: customer_account_id
+      type: foreign
+      expr: customer_account_id
+      description: References Customer Account Register (DP001); joins to its primary entity of the same name. Customer
+        Account Register (DP001) key of the billing account that is billed for the group.
+    - name: household_id
+      type: foreign
+      expr: household_id
+      description: References Household Anchor (DP489); joins to its primary entity of the same name. Household
+        Anchor (DP489) key of the household the group sits in, as the CVM and Marketing horizontal resolved it;
+        null where no household is resolved.
+    - name: product_offering_id
+      type: foreign
+      expr: product_offering_id
+      description: References Product Offering Catalogue (DP027); joins to its primary entity of the same name.
+        Product Offering Catalogue (DP027) key of the shared plan offering the line is on in this version.
+    dimensions:
+    - name: shared_plan_role_code
+      type: categorical
+      expr: shared_plan_role_code
+      description: 'Role of the line in the shared plan group: the OWNER line that holds the shared allowance, an
+        ADULT_MEMBER or a CHILD_MEMBER; named apart from the household role list (DP493).'
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the product inventory emitted for this version of the membership.
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the source change; the as-of date of the membership version and the partition
+        key.
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each membership that is not a DELETE; the landing job sets it false
+        on every earlier version.
+    measures:
+    - name: member_line_count
+      description: Count of distinct shared plan memberships; filter current_version_flag = true so each membership
+        counts once.
+      agg: count_distinct
+      expr: shared_plan_member_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: shared_group_count
+      description: Count of distinct shared plan groups in the selected period.
+      agg: count_distinct
+      expr: shared_plan_group_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: active_member_line_count
+      description: Lines that are members of a shared plan group today, owner and members both; the lines the group's
+        discount and allowance apply to.
+      type: simple
+      measure: member_line_count
+      filter: current_version_flag = true AND valid_to IS NULL
+      owner: tc-inventory
+    - name: active_shared_group_count
+      description: Shared plan groups with at least one member today, each counted once.
+      type: simple
+      measure: shared_group_count
+      filter: current_version_flag = true AND valid_to IS NULL
+      owner: tc-inventory
+    - name: active_child_member_count
+      description: Child member lines in shared plan groups today; the lines that need the account holder's consent
+        and protection handling.
+      type: simple
+      measure: member_line_count
+      filter: current_version_flag = true AND valid_to IS NULL AND shared_plan_role_code = 'CHILD_MEMBER'
+      owner: tc-inventory
+    - name: member_lines_per_group
+      description: Average number of member lines per active shared plan group; a ratio of counts, never summed
+        across periods.
+      type: ratio
+      numerator: active_member_line_count
+      denominator: active_shared_group_count
+      owner: tc-inventory
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per version of a member line in a shared or family plan group over its validity period, as
+        committed by CDC; current_version_flag marks each membership's current state
+      ai-instructions: 'One row per membership version: filter current_version_flag = true and drop DELETE rows;
+        a line is in a group today when valid_to is null. Count lines with distinct shared_plan_member_id and groups
+        with distinct shared_plan_group_id, never add the two. subscription_id, owner_subscription_id and the account
+        are personal data: report counts by role or offering, never lines or groups. Marketing or churn use needs
+        DP021 traffic-data consent.'
+      ai-example-questions: How many lines were members of shared plan groups today, by member role? | How many
+        shared plan groups lost their owner line in the last quarter? | How many child member lines joined a shared
+        plan group in November 2026?
+      ai-synonyms: shared plan membership; family plan members; group allowance membership; shared data group
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp080_shared_plan_group_membership.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-shared-plan-group-membership
+  description: Continuously lands telco.product-inventory.shared-plan-member.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table tc_bronze.subscriptions.shared_plan_group_membership on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - shared_plan_group_membership
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.product-inventory.shared-plan-member.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/subscriptions/dlq/shared_plan_group_membership
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.product-inventory.shared-plan-member.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-shared-plan-group-membership-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_usage_charging.pooled_allowance_daily_consumption_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Product inventory (shared plan relationships, CDC over Redpanda), joined to the Household
+      Anchor
+    taxonomy-lineage: Product inventory -> DP080 -> customer and billing views of shared plans (readers not yet
+      written); also read by DP117
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-inventory
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp080_shared_plan_group_membership.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp080_shared_plan_group_membership.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-customer-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-subscriptions-pipeline
+    permissions:
+    - write
+    - insert
+    - update

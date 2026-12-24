@@ -1,0 +1,787 @@
+# FLUID data product contract - CVM and Marketing industry accelerator (schema v0.7.6)
+# Taxonomy  : DP074 | Campaigns and Journeys
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog cvm_silver.campaigns.contact_pressure_and_fatigue (Delta)
+# Lineage   : DP073, DP070, DP045, DP071, DP035 -> DP074 -> DP088 and the decisioning engine contact check
+# Grain     : One row per person, industry and snapshot_date, with marketing contacts over rolling 7-day and 30-day windows, the top channel and the next permitted contact.
+# Standards : Regulation (EU) 2016/679 (GDPR); Directive 2002/58/EC (ePrivacy)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.campaigns.contact_pressure_and_fatigue_v1
+name: Contact Pressure and Fatigue
+description: 'Contacts per person and industry per rolling window and channel, set against the contact policy in
+  force on each snapshot date: 7-day and 30-day marketing contact counts, the dominant channel, unsubscribes and
+  objections in 90 days, complaints about contact, a modelled fatigue score and the next permitted contact time.
+  Built daily in dbt from the Contact History, responses and suppressions, and read by decisioning and campaign
+  tools before any outbound or inbound marketing offer.'
+domain: Campaigns and Journeys
+tags:
+- cvm-marketing
+- silver
+- domain-aggregated
+- campaigns
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+- kind-core
+- scope-universal
+labels:
+  taxonomy-id: dp074
+  taxonomy-domain: campaigns
+  industry: cvm-marketing
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: cvm-campaigns-journeys
+  business-value: Without a pressure check a consumer business sends one customer five offers in a week, response
+    and consent rates fall, and complaints about contact reach the regulator before the marketing team sees them.
+  grain: One row per person, industry and snapshot_date, with marketing contacts over rolling 7-day and 30-day windows,
+    the top channel and the next permitted contact.
+  consumers: crm-marketers, cvm-analysts, data-protection-officers, ai-agents
+  generated-by: industry-models
+  standards: Regulation (EU) 2016/679 (GDPR); Directive 2002/58/EC (ePrivacy)
+  source-platform: databricks-lakehouse
+  product-kind: core
+  industry-scope: universal
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: cvm-campaigns-journeys
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#cvm-campaigns-journeys'
+    oncall: cvm-campaigns-journeys-oncall
+  createdAt: '2026-11-20T00:00:00Z'
+  businessContext:
+    domain: Campaigns and Journeys
+    subdomain: Contact Policy
+    businessCapability: measure and cap the marketing contact each person receives, by channel and window
+    valueStream: Orchestrate the Customer Journey
+exposes:
+- exposeId: contact_pressure_and_fatigue
+  title: Contact Pressure and Fatigue
+  description: 'Without a pressure check a consumer business sends one customer five offers in a week, response
+    and consent rates fall, and complaints about contact reach the regulator before the marketing team sees them.
+    Grain: One row per person, industry and snapshot_date, with marketing contacts over rolling 7-day and 30-day
+    windows, the top channel and the next permitted contact.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - cvm-marketing
+  - silver
+  - domain-aggregated
+  - campaigns
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - kind-core
+  - scope-universal
+  labels:
+    sensitivity: restricted
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: cvm_silver
+      schema: campaigns
+      table: contact_pressure_and_fatigue
+      region: eu-central-1
+      partitionBy:
+      - snapshot_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: cvm_silver
+  contract:
+    schema:
+    - name: contact_pressure_id
+      type: STRING
+      required: true
+      description: Surrogate key of one person contact pressure in one industry on one snapshot date, minted from
+        person_id, industry_code and snapshot_date
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Contact Pressure ID
+      businessDefinition: Identifies one snapshot of a person's contact load, so a decision can cite the exact pressure
+        reading it relied on.
+      tags:
+      - primary-key
+      labels:
+        example: CPF-20261122-00412873
+        synonyms: contact pressure key; fatigue snapshot id
+    - name: person_id
+      type: STRING
+      required: true
+      description: Resolved individual the contacts were sent to, from the Person Register; prospects included
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Person ID
+      businessDefinition: Joins contact pressure to the one person it protects, so a cap applies across every brand,
+        channel and journey that person is in.
+      tags:
+      - foreign-key
+      labels:
+        example: PER-00412873
+        synonyms: person key; individual id
+        references: bronze.identity.person_register_v1.person_id
+    - name: industry_code
+      type: STRING
+      required: true
+      description: Industry whose brands made the contacts; contact policies are set per industry, so each industry
+        pressure on a person is a row of its own
+      sensitivity: none
+      businessName: Industry Code
+      businessDefinition: Lets a telco, a bank and a utility each read the contact load their own customers carry,
+        with one policy model.
+      validationRules:
+      - type: enum
+        constraint: TELCO,FINANCIAL_SERVICES,ENERGY_UTILITIES,SHIPPING_LOGISTICS,OTHER_B2C
+        message: 'Value must be one of: TELCO, FINANCIAL_SERVICES, ENERGY_UTILITIES, SHIPPING_LOGISTICS, OTHER_B2C'
+      tags:
+      - dimension
+      labels:
+        example: TELCO
+    - name: snapshot_date
+      type: DATE
+      required: true
+      description: Date the contact pressure is measured as at, end of day in the contact policy's time zone
+      sensitivity: internal
+      businessName: Snapshot Date
+      businessDefinition: Fixes the window the caps are tested against, so a complaint about the contact load can
+        be traced to the pressure that day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-22'
+        synonyms: as-of date; pressure date
+    - name: marketing_contacts_7d
+      type: INTEGER
+      required: true
+      description: Count of marketing contacts sent to the person in the 7 days up to and including snapshot_date,
+        all channels
+      sensitivity: internal
+      businessName: Marketing Contacts 7D
+      businessDefinition: Short-window load that a weekly cap protects; a spike here is the first sign a journey
+        is overloading one customer.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Contact count cannot be negative
+      labels:
+        example: '2'
+        synonyms: weekly contacts; 7-day contact count
+    - name: marketing_contacts_30d
+      type: INTEGER
+      required: true
+      description: Count of marketing contacts sent to the person in the 30 days up to and including snapshot_date,
+        all channels
+      sensitivity: internal
+      businessName: Marketing Contacts 30D
+      businessDefinition: Monthly load the contact policy caps per person; the figure a campaign planner checks
+        before adding one more touch.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Contact count cannot be negative
+      labels:
+        example: '7'
+        synonyms: monthly contacts; 30-day contact count
+    - name: top_channel_code
+      type: STRING
+      required: false
+      description: Channel that carried the most marketing contacts to the person in the last 30 days; empty when
+        there were none
+      sensitivity: none
+      businessName: Top Channel Code
+      businessDefinition: Shows which channel a customer is being pushed through, so a channel cap can be tightened
+        where the load sits.
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: EMAIL
+        synonyms: dominant channel; main contact channel
+        references: bronze.anchors.channel_code_list_v1.channel_code
+    - name: top_channel_contacts_30d
+      type: INTEGER
+      required: false
+      description: Count of marketing contacts through the top channel in the 30 days up to snapshot_date
+      sensitivity: internal
+      businessName: Top Channel Contacts 30D
+      businessDefinition: Size of the single-channel load behind the cap, so a channel limit is set on the real
+        number rather than an average.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Contact count cannot be negative
+      labels:
+        example: '5'
+        synonyms: top channel count; dominant channel contacts
+    - name: unsubscribes_90d
+      type: INTEGER
+      required: true
+      description: Count of UNSUBSCRIBE and OBJECTION responses (DP070) by the person to the industry communications
+        in the 90 days up to snapshot_date
+      sensitivity: internal
+      businessName: Unsubscribes 90D
+      businessDefinition: Every unsubscribe is a customer saying the contact is too much or unwanted; a rising count
+        signals that the cap is too loose.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Count cannot be negative
+      labels:
+        example: '1'
+        synonyms: opt-outs; objections 90 days
+    - name: complaints_about_contact_90d
+      type: INTEGER
+      required: true
+      description: Count of COMPLAINT responses (DP070) by the person to the industry marketing communications in
+        the 90 days up to snapshot_date
+      sensitivity: internal
+      businessName: Complaints About Contact 90D
+      businessDefinition: Complaints about contact drive regulator and ombudsman cases; any count above zero moves
+        the person into a quiet period.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Count cannot be negative
+      labels:
+        example: '0'
+        synonyms: contact complaints; marketing complaints 90 days
+    - name: fatigue_score
+      type: DECIMAL(9,6)
+      required: false
+      description: Modelled decline in response probability from recent contact pressure, from 0 (no fatigue) to
+        1, computed from the 30-day contact and unsubscribe counts
+      sensitivity: internal
+      semanticType: score
+      businessName: Fatigue Score
+      businessDefinition: Pacing input that tells the planner how much response is lost to recent contact, so the
+        next touch is held back when it would cost more than it earns.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 1'
+        message: Score must be between 0 and 1
+      labels:
+        example: '0.420000'
+        synonyms: contact fatigue; pressure fatigue
+    - name: contact_policy_id
+      type: STRING
+      required: true
+      description: 'Binding contact policy rule (DP071) on snapshot_date: the rule exceeded when cap_exceeded_flag
+        is true, else the rule that sets next_permitted_contact_at'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Contact Policy ID
+      businessDefinition: Records which caps applied on the day, so a regulator asking why a contact was allowed
+        gets the policy version in effect, not today's rules.
+      tags:
+      - foreign-key
+      labels:
+        example: CPR-2026-0183-V2
+        synonyms: policy version; cap policy
+        references: bronze.campaigns.contact_policy_register_v1.contact_policy_id
+    - name: next_permitted_contact_at
+      type: TIMESTAMP
+      required: false
+      description: Earliest timestamp (UTC) at which the next marketing contact is permitted under the caps and
+        quiet rules
+      sensitivity: internal
+      businessName: Next Permitted Contact At
+      businessDefinition: Tells the orchestrator when a held message can go out, so a deferred offer is sent when
+        the cap allows it rather than dropped.
+      labels:
+        example: '2026-11-24T08:00:00Z'
+        synonyms: next contact time; earliest contact
+    - name: quiet_until_date
+      type: DATE
+      required: false
+      description: Date until which all marketing to the person is paused by an open time-limited suppression (DP045),
+        such as a complaint hold; the reason is never carried
+      sensitivity: pii
+      businessName: Quiet Until Date
+      businessDefinition: Holds back every campaign until the pause ends without telling the planner why, so a sensitive
+        reason is never exposed through the contact plan.
+      labels:
+        example: '2026-12-31'
+        synonyms: quiet period end; pause until
+    - name: cap_exceeded_flag
+      type: BOOLEAN
+      required: true
+      description: True when the person's contacts in a window on snapshot_date are above the cap the contact policy
+        sets for that window
+      sensitivity: internal
+      businessName: Cap Exceeded Flag
+      businessDefinition: Marks the people the planner must hold back today; the fact that a limit was reached,
+        never the reason a person is targeted.
+      labels:
+        example: 'false'
+        synonyms: over cap flag; contact limit reached
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: contact_pressure_and_fatigue_key_unique
+        type: uniqueness
+        selector: contact_pressure_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (contact_pressure_id) must be unique per record.
+      - id: contact_pressure_and_fatigue_required_complete
+        type: completeness
+        selector: person_id,industry_code,snapshot_date,marketing_contacts_7d,marketing_contacts_30d,unsubscribes_90d,complaints_about_contact_90d,contact_policy_id,cap_exceeded_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: contact_pressure_and_fatigue_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: contact_pressure_and_fatigue_industry_code_valid
+        type: valid_values
+        selector: industry_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: TELCO, FINANCIAL_SERVICES, ENERGY_UTILITIES, SHIPPING_LOGISTICS, OTHER_B2C.'
+      - id: contact_pressure_and_fatigue_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: contact_pressure_and_fatigue_person_id_ref
+        type: valid_values
+        selector: person_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null person_id must exist in Person Register (DP035).
+      - id: contact_pressure_and_fatigue_top_channel_code_ref
+        type: valid_values
+        selector: top_channel_code
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null top_channel_code must exist in Channel Code List (DP008).
+      - id: contact_pressure_and_fatigue_contact_policy_id_ref
+        type: valid_values
+        selector: contact_policy_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null contact_policy_id must exist in Contact Policy Register (DP071).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: cvm-campaigns-journeys
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:cvm-crm-marketers
+      - group:cvm-cvm-analysts
+      - group:cvm-data-protection-officers
+      - group:cvm-ai-agents
+      - group:cvm-data-stewards
+      - group:cvm-ai-agent-gateway
+      writers:
+      - group:cvm-silver-campaigns-pipeline
+      columnRestrictions:
+      - principal: group:cvm-ai-agent-gateway
+        columns:
+        - person_id
+        - quiet_until_date
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:cvm-crm-marketers
+        columns:
+        - person_id
+        - quiet_until_date
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:cvm-ai-agents
+        columns:
+        - person_id
+        - quiet_until_date
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Measure and cap the marketing contact each person receives, by channel and window within
+        the Campaigns and Journeys domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: contact_pressure_and_fatigue_semantic_model
+    description: 'Business semantics of Contact Pressure and Fatigue (DP074) for analysts, BI tools and AI agents.
+      Grain: One row per person, industry and snapshot_date, with marketing contacts over rolling 7-day and 30-day
+      windows, the top channel and the next permitted contact. Exports to an Open Semantic Interchange (Apache Ossie
+      0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: snapshot_date
+    entities:
+    - name: contact_pressure_id
+      type: primary
+      expr: contact_pressure_id
+      description: Primary key. One row per person, industry and snapshot_date, with marketing contacts over rolling
+        7-day and 30-day windows, the top channel and the next permitted contact.
+    - name: person_id
+      type: foreign
+      expr: person_id
+      description: References Person Register (DP035); joins to its primary entity of the same name. Resolved individual
+        the contacts were sent to, from the Person Register; prospects included
+    - name: top_channel_code
+      type: foreign
+      expr: top_channel_code
+      description: References Channel Code List (DP008); joins to its primary entity of the same name. Channel that
+        carried the most marketing contacts to the person in the last 30 days; empty when there were none
+    - name: contact_policy_id
+      type: foreign
+      expr: contact_policy_id
+      description: 'References Contact Policy Register (DP071); joins to its primary entity of the same name. Binding
+        contact policy rule (DP071) on snapshot_date: the rule exceeded when cap_exceeded_flag is true, else the
+        rule that sets next_permitted_contact_at'
+    dimensions:
+    - name: industry_code
+      type: categorical
+      expr: industry_code
+      description: Industry whose brands made the contacts; contact policies are set per industry, so each industry
+        pressure on a person is a row of its own
+    - name: snapshot_date
+      type: time
+      expr: snapshot_date
+      description: Date the contact pressure is measured as at, end of day in the contact policy's time zone
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: marketing_contacts_30d_total
+      description: Marketing contacts in the 30-day window, summed across people at one snapshot date; a flow over
+        the window, so summing across people is valid for one date only.
+      agg: sum
+      expr: marketing_contacts_30d
+      createMetric: false
+      aggTimeDimension: snapshot_date
+      nonAdditiveDimension:
+        name: snapshot_date
+        windowChoice: max
+    - name: unsubscribes_90d_total
+      description: Unsubscribes and objections in the 90-day window, summed across people at one snapshot date.
+      agg: sum
+      expr: unsubscribes_90d
+      createMetric: false
+      aggTimeDimension: snapshot_date
+      nonAdditiveDimension:
+        name: snapshot_date
+        windowChoice: max
+    - name: complaints_about_contact_90d_total
+      description: Complaints about marketing contact in the 90-day window, summed across people at one snapshot
+        date.
+      agg: sum
+      expr: complaints_about_contact_90d
+      createMetric: false
+      aggTimeDimension: snapshot_date
+      nonAdditiveDimension:
+        name: snapshot_date
+        windowChoice: max
+    - name: avg_fatigue_score
+      description: Mean fatigue score across the people on one snapshot date; a score is averaged, never summed.
+      agg: avg
+      expr: fatigue_score
+      createMetric: false
+      aggTimeDimension: snapshot_date
+    - name: persons_in_snapshot
+      description: Distinct people with a contact pressure reading on the snapshot date; a stock at one date, never
+        summed across dates.
+      agg: count_distinct
+      expr: person_id
+      createMetric: false
+      aggTimeDimension: snapshot_date
+    metrics:
+    - name: persons_over_cap
+      description: People whose contacts are above the policy cap on the snapshot date; the list the planner holds
+        back today.
+      type: simple
+      measure: persons_in_snapshot
+      filter: cap_exceeded_flag = true
+      owner: cvm-campaigns-journeys
+    - name: over_cap_share
+      description: Share of people on the snapshot date who are above the contact cap; a rising share signals campaigns
+        are overloading the base.
+      type: ratio
+      numerator: persons_over_cap
+      denominator: persons_in_snapshot
+      owner: cvm-campaigns-journeys
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per person, industry and snapshot_date, with marketing contacts over rolling 7-day and 30-day
+        windows, the top channel and the next permitted contact.
+      ai-instructions: 'One row per person, industry and snapshot_date: read the latest snapshot_date and never
+        sum rows across dates. Count people with count_distinct on person_id. fatigue_score is a pacing input for
+        caps, never a targeting or propensity feature, and cap_exceeded_flag never chooses who to target. quiet_until_date
+        is an outcome: never infer or state why a person is paused.'
+      ai-example-questions: How many people were above the contact cap on the latest snapshot date, by industry?
+        | Which channel carried the most marketing contacts to each person over the last 30 days? | How many people
+        are in a quiet period after a complaint on the latest snapshot date?
+      ai-synonyms: Contact Fatigue; Contact Pressure Log; Contact Cap Position
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/cvm-marketing/silver/dp074_contact_pressure_and_fatigue.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/cvm-marketing/silver/README.md
+consumes:
+- productId: silver.campaigns.contact_history_v1
+  exposeId: contact_history
+  versionConstraint: ^1.0.0
+  purpose: Contacts per person, industry and channel that count toward caps (counts_toward_cap_flag true, held-out
+    rows excluded), the events the rolling counts are built from.
+  tags:
+  - derivation-input
+- productId: bronze.identity.person_register_v1
+  exposeId: person_register
+  versionConstraint: ^1.0.0
+  purpose: Resolved person the pressure is held against; person_id is joined, never re-mastered here.
+  tags:
+  - derivation-input
+- productId: bronze.campaigns.contact_policy_register_v1
+  exposeId: contact_policy_register
+  versionConstraint: ^1.0.0
+  purpose: 'Contact policy in force on each date: caps per window, quiet rules and the policy version applied.'
+  tags:
+  - derivation-input
+- productId: bronze.campaigns.communication_and_offer_responses_v1
+  exposeId: communication_and_offer_responses
+  versionConstraint: ^1.0.0
+  purpose: Unsubscribe, objection and complaint responses in the 90-day window.
+  tags:
+  - derivation-input
+- productId: silver.identity.marketing_objection_and_suppression_register_v1
+  exposeId: marketing_objection_and_suppression_register
+  versionConstraint: ^1.0.0
+  purpose: Open time-limited suppressions that set quiet_until_date; their reason is never carried.
+  tags:
+  - derivation-input
+- productId: bronze.anchors.channel_code_list_v1
+  exposeId: channel_code_list
+  versionConstraint: ^1.0.0
+  purpose: Column top_channel_code is a foreign key into DP008, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.decisioning.offer_eligibility_results_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.campaigns.contact_history_v1
+    exposeId: contact_history
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.identity.person_register_v1
+    exposeId: person_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.campaigns.contact_policy_register_v1
+    exposeId: contact_policy_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.campaigns.communication_and_offer_responses_v1
+    exposeId: communication_and_offer_responses
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.identity.marketing_objection_and_suppression_register_v1
+    exposeId: marketing_objection_and_suppression_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.anchors.channel_code_list_v1
+    exposeId: channel_code_list
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived from the contact history, responses, suppressions and the contact
+      policy register)
+    taxonomy-lineage: DP073, DP070, DP045, DP071, DP035 -> DP074 -> DP088 and the decisioning engine contact check
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - cvm-campaigns-journeys
+    - cvm-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/cvm-marketing/silver/dp074_contact_pressure_and_fatigue.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/cvm-marketing/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/cvm-marketing/silver/dp074_contact_pressure_and_fatigue.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-consumer-marketing-and-privacy-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:cvm-crm-marketers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:cvm-cvm-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:cvm-data-protection-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:cvm-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:cvm-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:cvm-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:cvm-silver-campaigns-pipeline
+    permissions:
+    - write
+    - insert
+    - update

@@ -1,0 +1,820 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP146 | Ports and Terminals
+# Tier      : Consumer/Agent -> layer: gold
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_gold.ports_terminals.crane_productivity_by_shift (Delta)
+# Lineage   : Terminal operating system work queues, DP134, DP137, DP144 -> DP146 -> DP150 and the berth productivity, crane split and terminal SLA use cases
+# Grain     : One row per quay crane per vessel call per shift at a group container terminal, written once the crane's work queue for that call closes in that shift
+# Standards : SMDG Terminal Code List
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: gold.sl_ports_terminals.crane_productivity_by_shift_v1
+name: Crane Productivity by Shift
+description: 'The work of each quay crane on each vessel call in each shift at the group''s container terminals:
+  the crane''s work-queue start and stop from the terminal operating system, the gross crane hours between them,
+  the discharge, load and restow moves it completed in that window (from the move stream) and the quay gang that
+  worked it. It is the terminal''s moves-per-crane-hour KPI at the grain where productivity is lost. Stop hours
+  come from the crane cycle stream (DP137), whose codes say why.'
+domain: Ports and Terminals
+tags:
+- shipping-logistics
+- gold
+- consumer-aligned
+- ports-terminals
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp146
+  taxonomy-domain: ports_terminals
+  industry: shipping-logistics
+  layer: gold
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P2Y
+  owner-team: sl-ports
+  business-value: Without it the terminal sees berth productivity only per call and a month late, so it cannot tell
+    which crane, shift or gang lost moves per hour, and it orders cranes and gangs for the next ship on averages.
+  grain: One row per quay crane per vessel call per shift at a group container terminal, written once the crane's
+    work queue for that call closes in that shift
+  consumers: terminal-planners, port-operations-managers, finance-controllers, ai-agents
+  generated-by: industry-models
+  standards: SMDG Terminal Code List
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Gold
+  productType: CDP
+  owner:
+    team: sl-ports
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-ports'
+    oncall: sl-ports-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Ports and Terminals
+    subdomain: Quay and Yard Operations
+    businessCapability: moves per gross crane hour for each quay crane, vessel call and shift
+    valueStream: Operations
+exposes:
+- exposeId: crane_productivity_by_shift
+  title: Crane Productivity by Shift
+  description: 'Without it the terminal sees berth productivity only per call and a month late, so it cannot tell
+    which crane, shift or gang lost moves per hour, and it orders cranes and gangs for the next ship on averages.
+    Grain: One row per quay crane per vessel call per shift at a group container terminal, written once the crane''s
+    work queue for that call closes in that shift'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - gold
+  - consumer-aligned
+  - ports-terminals
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: internal
+    retention: P2Y
+    data-category: consumer-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_gold
+      schema: ports_terminals
+      table: crane_productivity_by_shift
+      region: eu-central-1
+      partitionBy:
+      - shift_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_gold
+  contract:
+    schema:
+    - name: crane_shift_id
+      type: STRING
+      required: true
+      description: Group surrogate for one quay crane's work on one vessel call in one shift, minted by the build
+        from the work-queue record; the four digits are the year of the shift
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Crane Shift ID
+      businessDefinition: One key per crane, call and shift, so a crane's moves and hours are counted once even
+        when the operating system re-sends or corrects the work queue.
+      validationRules:
+      - type: regex
+        constraint: ^CSH-[0-9]{4}-[0-9]{8}$
+        message: Value must match pattern ^CSH-[0-9]{4}-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: CSH-2026-00412771
+        synonyms: crane shift key; crane shift id; work queue shift
+    - name: terminal_id
+      type: STRING
+      required: true
+      description: Terminal Register (DP127) key of the group terminal where the crane worked the call
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Terminal ID
+      businessDefinition: Keeps crane productivity per terminal, the unit its service agreements and productivity
+        targets are set on; crane names repeat between terminals.
+      tags:
+      - foreign-key
+      labels:
+        example: TRM-0012
+        synonyms: terminal; terminal key
+        references: bronze.sl_ports_terminals.terminal_register_v1.terminal_id
+    - name: port_call_id
+      type: STRING
+      required: true
+      description: Port Call Register (DP126) key of the vessel call the crane worked in the shift
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Port Call ID
+      businessDefinition: Rolls crane shifts up to the call, so the crane split and each crane's rate can be read
+        against the call's berth hours and the ship worked.
+      tags:
+      - foreign-key
+      labels:
+        example: PC-2026-0004127
+        synonyms: vessel call; call key
+        references: bronze.sl_ports_terminals.port_call_register_v1.port_call_id
+    - name: equipment_id
+      type: STRING
+      required: true
+      description: Quay crane that worked the call, as DP134 carries it on DISCHARGE, LOAD and RESTOW moves; unique
+        within one terminal only, resolved to DP138 terminal_equipment_id on terminal_id plus equipment_id
+      sensitivity: internal
+      businessName: Equipment ID
+      businessDefinition: 'Which crane: ranks cranes on moves per hour, so a slow crane is serviced or replaced
+        and the crane split puts the fastest cranes on the longest bays.'
+      tags:
+      - dimension
+      labels:
+        example: QC-07
+        synonyms: quay crane; crane id; point of work
+    - name: shift_date
+      type: DATE
+      required: true
+      description: Calendar date on which the shift starts at the terminal, as the terminal rosters it (the same
+        date as the gang order's shift_date)
+      sensitivity: none
+      businessName: Shift Date
+      businessDefinition: Puts the crane's moves and hours in the shift's day, so a night shift that runs past midnight
+        is reported on the day it started.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-02'
+        synonyms: shift day; work date
+    - name: shift_code
+      type: STRING
+      required: true
+      description: Shift pattern the crane worked in, as the terminal's roster names it, for example early, late
+        or night (the same value as the gang order's shift_code)
+      sensitivity: internal
+      businessName: Shift Code
+      businessDefinition: Compares the same cranes across day and night shifts, where productivity often differs
+        with light, gangs and truck supply.
+      tags:
+      - dimension
+      labels:
+        example: EARLY
+        synonyms: shift; roster shift
+    - name: gang_order_id
+      type: STRING
+      required: false
+      description: Dock Labour Gang Order (DP144) key of the quay gang that worked the crane in the shift, as the
+        work-queue record names it; null when no gang was linked
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Gang Order ID
+      businessDefinition: Ties crane moves to the gang's ordered, worked and idle hours, so labour cost per move
+        and idle labour at a slow crane can be read together.
+      tags:
+      - foreign-key
+      labels:
+        example: GNG-2026-00412771
+        synonyms: gang order; quay gang
+        references: silver.sl_ports_terminals.dock_labour_gang_order_v1.gang_order_id
+    - name: work_queue_started_at
+      type: TIMESTAMP
+      required: true
+      description: 'Time (UTC) the crane''s work queue for the call started in this shift: the later of the queue''s
+        start in the operating system and the shift start'
+      sensitivity: internal
+      businessName: Work Queue Started At
+      businessDefinition: Opens the crane's gross time on the call; a long gap to the first lift shows a slow start
+        such as lashing, hatch covers or no trucks under the crane.
+      labels:
+        example: '2026-12-02T06:10:00Z'
+        synonyms: work queue start; crane start
+    - name: work_queue_ended_at
+      type: TIMESTAMP
+      required: true
+      description: 'Time (UTC) the crane''s work queue for the call stopped in this shift: the earlier of the queue''s
+        completion in the operating system and the shift end'
+      sensitivity: internal
+      businessName: Work Queue Ended At
+      businessDefinition: Closes the crane's gross time on the call in the shift; the row is written only once it
+        is set, so open queues never count hours without moves.
+      labels:
+        example: '2026-12-02T12:55:00Z'
+        synonyms: work queue stop; crane finish
+    - name: gross_crane_hours
+      type: DECIMAL(10,2)
+      required: true
+      description: 'Hours from work_queue_started_at to work_queue_ended_at: the crane''s assigned time on the call
+        in the shift, including every stop'
+      sensitivity: internal
+      businessName: Gross Crane Hours
+      businessDefinition: The denominator of gross crane productivity, as terminals and lines quote it; stops are
+        inside it, so a breakdown or a meal break lowers the rate.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Gross crane hours cannot be negative
+      labels:
+        example: '6.75'
+        synonyms: gross crane time; crane hours
+    - name: crane_stop_hours
+      type: DECIMAL(10,2)
+      required: true
+      description: 'Hours inside the window the crane stood still: DP137 paused_min of the crane''s cycles on the
+        call that started in the window, summed and divided by 60; 0 when it never stopped'
+      sensitivity: internal
+      businessName: Crane Stop Hours
+      businessDefinition: The part of gross crane hours lost to stops; set against the rate it shows whether a slow
+        shift lost time to stops (reasons in DP137) or worked slowly.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '0.85'
+        synonyms: stop hours; crane idle hours; pause hours
+    - name: productive_move_count
+      type: INTEGER
+      required: true
+      description: DISCHARGE plus LOAD moves the crane completed on the call inside the work-queue window, counted
+        on distinct DP134 terminal_move_id
+      sensitivity: internal
+      businessName: Productive Move Count
+      businessDefinition: The ship work the crane delivered; restows are left out, so a ship stowed badly by the
+        line does not look like a fast crane.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Move counts cannot be negative
+      labels:
+        example: '182'
+        synonyms: productive moves; crane moves; lifts
+    - name: discharge_move_count
+      type: INTEGER
+      required: true
+      description: DISCHARGE moves the crane completed on the call inside the work-queue window, from DP134
+      sensitivity: internal
+      businessName: Discharge Move Count
+      businessDefinition: Separates discharge from load work, because loading to the stowage plan runs slower and
+        a crane's rate depends on the mix it was given.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Move counts cannot be negative
+      labels:
+        example: '96'
+        synonyms: discharge moves; discharges
+    - name: load_move_count
+      type: INTEGER
+      required: true
+      description: LOAD moves the crane completed on the call inside the work-queue window, from DP134
+      sensitivity: internal
+      businessName: Load Move Count
+      businessDefinition: Load work under the crane; with the discharge count it explains a rate that differs only
+        because of the mix, before the crane or gang is blamed.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Move counts cannot be negative
+      labels:
+        example: '86'
+        synonyms: load moves; loads
+    - name: restow_move_count
+      type: INTEGER
+      required: true
+      description: RESTOW moves the crane completed on the call inside the work-queue window, from DP134; not part
+        of productive_move_count
+      sensitivity: internal
+      businessName: Restow Move Count
+      businessDefinition: Crane time spent re-handling boxes for the line's stowage; high counts are raised with
+        the line and billed, not charged to crane performance.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Move counts cannot be negative
+      labels:
+        example: '4'
+        synonyms: restows; restow moves
+    - name: moves_per_gross_hour
+      type: DECIMAL(10,2)
+      required: false
+      description: productive_move_count divided by gross_crane_hours for this row; null when gross_crane_hours
+        is 0
+      sensitivity: internal
+      businessName: Moves Per Gross Hour
+      businessDefinition: The crane's rate in this shift on this call, for ranking cranes and shifts; totals are
+        never built by averaging it.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A crane rate cannot be negative
+      labels:
+        example: '26.96'
+        synonyms: crane rate; gross crane productivity; GCP
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: crane_productivity_by_shift_key_unique
+        type: uniqueness
+        selector: crane_shift_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (crane_shift_id) must be unique per record.
+      - id: crane_productivity_by_shift_required_complete
+        type: completeness
+        selector: terminal_id,port_call_id,equipment_id,shift_date,shift_code,work_queue_started_at,work_queue_ended_at,gross_crane_hours,crane_stop_hours,productive_move_count,discharge_move_count,load_move_count,restow_move_count
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: crane_productivity_by_shift_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: crane_productivity_by_shift_crane_shift_id_valid
+        type: valid_values
+        selector: crane_shift_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CSH-[0-9]{4}-[0-9]{8}$.
+      - id: crane_productivity_by_shift_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: crane_productivity_by_shift_terminal_id_ref
+        type: valid_values
+        selector: terminal_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null terminal_id must exist in Terminal Register (DP127).
+      - id: crane_productivity_by_shift_port_call_id_ref
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null port_call_id must exist in Port Call Register (DP126).
+      - id: crane_productivity_by_shift_gang_order_id_ref
+        type: valid_values
+        selector: gang_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null gang_order_id must exist in Dock Labour Gang Order (DP144).
+      - id: crane_shift_moves_add_up
+        type: accuracy
+        selector: productive_move_count,discharge_move_count,load_move_count
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: productive_move_count equals discharge_move_count plus load_move_count on every row; a gap
+          means a move type was mapped twice or lost.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-ports
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-terminal-planners
+      - group:sl-port-operations-managers
+      - group:sl-finance-controllers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-gold-ports_terminals-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Moves per gross crane hour for each quay crane, vessel call and shift within the Ports
+        and Terminals domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: crane_productivity_by_shift_semantic_model
+    description: 'Business semantics of Crane Productivity by Shift (DP146) for analysts, BI tools and AI agents.
+      Grain: One row per quay crane per vessel call per shift at a group container terminal, written once the crane''s
+      work queue for that call closes in that shift Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: shift_date
+    entities:
+    - name: crane_shift_id
+      type: primary
+      expr: crane_shift_id
+      description: Primary key. One row per quay crane per vessel call per shift at a group container terminal,
+        written once the crane's work queue for that call closes in that shift
+    - name: terminal_id
+      type: foreign
+      expr: terminal_id
+      description: References Terminal Register (DP127); joins to its primary entity of the same name. Terminal
+        Register (DP127) key of the group terminal where the crane worked the call
+    - name: port_call_id
+      type: foreign
+      expr: port_call_id
+      description: References Port Call Register (DP126); joins to its primary entity of the same name. Port Call
+        Register (DP126) key of the vessel call the crane worked in the shift
+    - name: gang_order_id
+      type: foreign
+      expr: gang_order_id
+      description: References Dock Labour Gang Order (DP144); joins to its primary entity of the same name. Dock
+        Labour Gang Order (DP144) key of the quay gang that worked the crane in the shift, as the work-queue record
+        names it; null when no gang was linked
+    dimensions:
+    - name: equipment_id
+      type: categorical
+      expr: equipment_id
+      description: Quay crane that worked the call, as DP134 carries it on DISCHARGE, LOAD and RESTOW moves; unique
+        within one terminal only, resolved to DP138 terminal_equipment_id on terminal_id plus equipment_id
+    - name: shift_date
+      type: time
+      expr: shift_date
+      description: Calendar date on which the shift starts at the terminal, as the terminal rosters it (the same
+        date as the gang order's shift_date)
+      typeParams:
+        timeGranularity: day
+    - name: shift_code
+      type: categorical
+      expr: shift_code
+      description: Shift pattern the crane worked in, as the terminal's roster names it, for example early, late
+        or night (the same value as the gang order's shift_code)
+    measures:
+    - name: crane_shift_count
+      description: Count of distinct crane, call and shift rows in the selection.
+      agg: count_distinct
+      expr: crane_shift_id
+      createMetric: false
+      aggTimeDimension: shift_date
+    - name: productive_moves
+      description: Discharge and load moves across the selected crane shifts.
+      agg: sum
+      expr: productive_move_count
+      createMetric: false
+      aggTimeDimension: shift_date
+    - name: discharge_moves
+      description: Discharge moves across the selected crane shifts.
+      agg: sum
+      expr: discharge_move_count
+      createMetric: false
+      aggTimeDimension: shift_date
+    - name: load_moves
+      description: Load moves across the selected crane shifts.
+      agg: sum
+      expr: load_move_count
+      createMetric: false
+      aggTimeDimension: shift_date
+    - name: restow_moves
+      description: Restow moves across the selected crane shifts.
+      agg: sum
+      expr: restow_move_count
+      createMetric: false
+      aggTimeDimension: shift_date
+    - name: gross_crane_hours_total
+      description: Gross crane hours across the selected crane shifts, in hours.
+      agg: sum
+      expr: gross_crane_hours
+      createMetric: false
+      aggTimeDimension: shift_date
+    - name: median_moves_per_gross_hour
+      description: Median of the per-row crane rates, to show the typical crane shift beside the total rate.
+      agg: median
+      expr: moves_per_gross_hour
+      createMetric: false
+      aggTimeDimension: shift_date
+    - name: crane_stop_hours_total
+      description: Hours the selected cranes stood still inside their gross crane hours, in hours.
+      agg: sum
+      expr: crane_stop_hours
+      createMetric: false
+      aggTimeDimension: shift_date
+    metrics:
+    - name: gross_moves_per_crane_hour
+      description: Discharge and load moves per gross crane hour, a ratio of totals by crane, shift, terminal or
+        month; the terminal's headline crane productivity.
+      type: ratio
+      numerator: productive_moves
+      denominator: gross_crane_hours_total
+      owner: sl-ports
+    - name: restows_per_productive_move
+      description: Restows per discharge or load move; a rising value points at the line's stowage rather than at
+        the crane or gang.
+      type: ratio
+      numerator: restow_moves
+      denominator: productive_moves
+      owner: sl-ports
+    - name: crane_shifts_without_gang
+      description: Crane shifts with no quay gang linked, for which labour cost per move and idle gang hours at
+        the crane cannot be read.
+      type: simple
+      measure: crane_shift_count
+      filter: gang_order_id IS NULL
+      owner: sl-ports
+    - name: crane_stop_share
+      description: Share of gross crane hours the cranes stood still, by crane, shift or terminal; DP137 gives the
+        SMDG reason behind each stop.
+      type: ratio
+      numerator: crane_stop_hours_total
+      denominator: gross_crane_hours_total
+      owner: sl-ports
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per quay crane per vessel call per shift at a group container terminal, written once the crane's
+        work queue for that call closes in that shift
+      ai-instructions: One row per crane, call and shift, written when the crane's work queue closes for that shift.
+        Productivity is sum(productive_move_count) / sum(gross_crane_hours), never an average of moves_per_gross_hour.
+        Restows are not productive. crane_stop_hours sit inside gross hours. Group by terminal_id and equipment_id;
+        per line, join port_call_id to DP126.
+      ai-example-questions: Which quay cranes at terminal TRM-0012 made the fewest moves per gross crane hour in
+        November 2026? | How did moves per gross crane hour on port call PC-2026-0004127 differ between shifts?
+        | Which crane shifts last week had no quay gang linked?
+      ai-synonyms: Crane Productivity; Moves per Crane Hour; Quay Crane Shift Performance; Crane Shift Report
+  lifecycle:
+    state: preview
+    retention: P2Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/dp146_crane_productivity_by_shift.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/README.md
+consumes:
+- productId: bronze.sl_ports_terminals.terminal_container_move_stream_v1
+  exposeId: terminal_container_move_stream
+  versionConstraint: ^1.0.0
+  purpose: Completed quay moves (DISCHARGE, LOAD, RESTOW) of each crane on each call, counted inside the crane's
+    work-queue window.
+  tags:
+  - derivation-input
+- productId: silver.sl_ports_terminals.dock_labour_gang_order_v1
+  exposeId: dock_labour_gang_order
+  versionConstraint: ^1.0.0
+  purpose: Quay gang ordered for the call and shift that worked the crane, so moves can be read against gang hours.
+  tags:
+  - derivation-input
+- productId: bronze.sl_ports_terminals.quay_crane_cycle_stream_v1
+  exposeId: quay_crane_cycle_stream
+  versionConstraint: ^1.0.0
+  purpose: 'Crane cycles of each crane on the call that started inside the work-queue window: the minutes the crane
+    stood still (paused_min), summed into crane_stop_hours.'
+  tags:
+  - derivation-input
+- productId: bronze.sl_ports_terminals.terminal_register_v1
+  exposeId: terminal_register
+  versionConstraint: ^1.0.0
+  purpose: Column terminal_id is a foreign key into DP127, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_ports_terminals.port_call_register_v1
+  exposeId: port_call_register
+  versionConstraint: ^1.0.0
+  purpose: Column port_call_id is a foreign key into DP126, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_ports_terminals.terminal_sla_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_ports_terminals.terminal_container_move_stream_v1
+    exposeId: terminal_container_move_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_ports_terminals.dock_labour_gang_order_v1
+    exposeId: dock_labour_gang_order
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_ports_terminals.quay_crane_cycle_stream_v1
+    exposeId: quay_crane_cycle_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_ports_terminals.terminal_register_v1
+    exposeId: terminal_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_ports_terminals.port_call_register_v1
+    exposeId: port_call_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Terminal operating system crane work-queue records (incremental merge over Redpanda), joined
+      in a dbt model to the Terminal Container Move Stream (DP134), the Quay Crane Cycle Stream (DP137) and the
+      Dock Labour Gang Order (DP144)
+    taxonomy-lineage: Terminal operating system work queues, DP134, DP137, DP144 -> DP146 -> DP150 and the berth
+      productivity, crane split and terminal SLA use cases
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-ports
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P2Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/dp146_crane_productivity_by_shift.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/gold/dp146_crane_productivity_by_shift.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-terminal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-port-operations-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-gold-ports_terminals-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: crane_productivity_by_shift
+    rules:
+    - id: crane_shift_window_matches_hours
+      type: accuracy
+      selector: work_queue_started_at,work_queue_ended_at,gross_crane_hours,crane_stop_hours
+      threshold: 0.999
+      operator: '>='
+      severity: warn
+      description: work_queue_ended_at is after work_queue_started_at, gross_crane_hours equals their difference
+        within 0.01 hours and crane_stop_hours is at most gross_crane_hours; a breach means the window was clipped
+        to the wrong shift.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: work_queue_started_at (TIMESTAMP), work_queue_ended_at
+        (TIMESTAMP)'

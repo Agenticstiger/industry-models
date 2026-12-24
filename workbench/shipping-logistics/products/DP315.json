@@ -1,0 +1,352 @@
+{
+  "ref": "DP315",
+  "name": "Air Charter Register",
+  "layer": "silver",
+  "schema_name": "air_cargo",
+  "table": "air_charter_register",
+  "domain": "Air Cargo",
+  "domain_code": "air_cargo",
+  "subdomain": "Air Capacity",
+  "capability": "aircraft capacity the group charters, priced and filled flight by flight",
+  "value_stream": "Operations",
+  "owner_team": "sl-air",
+  "grain": "One row per chartered flight the group contracts: a full or part charter of an aircraft, or one flight of an ACMI-based programme, from origin to final destination airport",
+  "description": "Book of record of the aircraft capacity the group charters on its busiest air trades: one row per chartered flight, with the charter type, operator, the charter or capacity purchase agreement it sits under, the dated leg it departs on, the airports and date, the payload and volume contracted, the price in contract currency and in EUR, and the chargeable weight sold and weight flown on it. Each charter is a fixed cost the desk must fill, so capacity managers read cost per sold kilogram and fill flight by flight.",
+  "business_value": "Without it a charter's fixed price is never set against what was sold and flown on it, so an under-filled programme keeps running, cancellation charges go unseen and the season's choice between charters, allotments and spot rests on anecdote.",
+  "criticality": "medium",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P10Y",
+  "refresh": "daily",
+  "consumers": [
+    "capacity-and-yield-managers",
+    "air-cargo-operators",
+    "carrier-procurement-managers",
+    "finance-controllers",
+    "ai-agents"
+  ],
+  "standards": [
+    "ISO 4217 (currency codes)",
+    "ECB euro foreign exchange reference rates"
+  ],
+  "derived": true,
+  "build_schedule": "45 4 * * *",
+  "build_desc": "Daily dbt model on Databricks: takes the air contract system's charter agreements (a daily extract with no product of its own: one record per chartered flight with type, operator, payload, price and the master waybills assigned to it), matches each to its DP311 leg by operator, flight number, date and origin, sums the chargeable weight of issued house and direct DP312 waybills under the DP233 masters assigned, sums DP454 manifested weight of those waybills on the leg, converts the price at the DP407 ECB_REFERENCE rate of the flight date, and rebuilds the last 30 days.",
+  "consumes": [
+    [
+      "DP233",
+      "Air masters (AIR_CONSOL and BACK_TO_BACK) the desk assigned to each charter, which link the charter's master waybills to the house jobs sold on it."
+    ],
+    [
+      "DP312",
+      "Issued house and direct air waybills under those masters: their chargeable weight is the weight sold on the charter."
+    ],
+    [
+      "DP454",
+      "Airline manifest lines of the chartered leg for the charter's waybills: the only source of the weight actually flown."
+    ],
+    [
+      "DP407",
+      "ECB euro reference rates (rate type ECB_REFERENCE) on the flight date, used to convert the charter price to EUR."
+    ]
+  ],
+  "upstream_systems": "Derived daily in dbt from the air contract system's charter agreements (an unmastered daily extract), the Air Flight Leg Register (DP311), the Master Consolidation Register (DP233), the Air Waybill Register (DP312), the Air Flight Manifest Stream (DP454) and ECB rates (DP407), conformed to the Party, Location and Carrier Contract Registers",
+  "taxonomy_lineage": "Air contract system charter agreements, DP227, DP233, DP311, DP312, DP398, DP399, DP407, DP454 -> DP315 -> the air capacity buy-mix use case (no product reads it yet)",
+  "sectors": [
+    "air-cargo"
+  ],
+  "partition_by": [
+    "flight_date"
+  ],
+  "columns": [
+    {
+      "name": "air_charter_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "desc": "Group surrogate for one chartered flight (ACH-, the year the charter was contracted and a six-digit sequence), set when the charter is confirmed",
+      "bd": "The one key cost, fill and sold weight of a charter are reported on, so a re-timed or re-numbered charter flight stays one commitment.",
+      "example": "ACH-2026-000412",
+      "syn": "charter id; charter flight key; charter reference",
+      "semanticType": "identifier",
+      "regex": "^ACH-[0-9]{4}-[0-9]{6}$"
+    },
+    {
+      "name": "air_charter_type_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "FULL_CHARTER",
+        "PART_CHARTER",
+        "ACMI_PROGRAMME"
+      ],
+      "desc": "Kind of charter, from the group's list defined here: the whole aircraft, an agreed part of its capacity, or one flight of a programme run on an ACMI (wet lease) agreement",
+      "bd": "FULL_CHARTER buys the whole aircraft; PART_CHARTER a fixed share of it; ACMI_PROGRAMME pays the operator for aircraft, crew, maintenance and insurance, while fuel and airport costs fall on the group.",
+      "example": "FULL_CHARTER",
+      "syn": "charter type; charter kind"
+    },
+    {
+      "name": "air_charter_status",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "CONFIRMED",
+        "FLOWN",
+        "CANCELLED"
+      ],
+      "desc": "State of the charter in the air contract system: confirmed with the operator, flown (the leg has departed), or cancelled by either side",
+      "bd": "CONFIRMED is committed cost still to fill; FLOWN closes the fill and cost per kilogram; CANCELLED keeps only the cancellation charge owed under the agreement.",
+      "example": "FLOWN",
+      "syn": "charter status; charter state"
+    },
+    {
+      "name": "carrier_party_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP398.party_id",
+      "dim": true,
+      "sens": "internal",
+      "desc": "Party Register key of the airline or aircraft operator the charter is contracted with and that operates the flight",
+      "bd": "The operator the group pays for the charter and holds to the payload and timing agreed; charter cost and fill are compared operator by operator.",
+      "example": "PTY-000233104",
+      "syn": "operator; charter airline; carrier",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "carrier_contract_id",
+      "type": "STRING",
+      "req": false,
+      "fk": "DP227.carrier_contract_id",
+      "sens": "internal",
+      "desc": "Carrier Contract Register (DP227) header the flight is bought under: AIR_CHARTER for an ad hoc or ACMI programme charter agreement, AIR_CPA for a capacity purchase; null until the agreement is registered",
+      "bd": "Ties each charter to the agreement that fixes its price, volume and cancellation terms, so procurement sees a programme's whole commitment and audit checks the operator's invoice against it.",
+      "example": "CCN-2026-000412",
+      "syn": "charter agreement; capacity purchase agreement; contract",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "dated_flight_leg_id",
+      "type": "STRING",
+      "req": false,
+      "fk": "DP311.dated_flight_leg_id",
+      "sens": "internal",
+      "desc": "First dated flight leg the charter departs on, from the Air Flight Leg Register; null until the operator's flight is in the register",
+      "bd": "Links the charter to the flight's status, times and manifest, so flown weight and punctuality come from the same leg the airline reports.",
+      "example": "DFL-20261207-000412",
+      "syn": "flight leg; dated flight; charter flight",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "origin_location_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP399.location_id",
+      "dim": true,
+      "sens": "internal",
+      "desc": "Airport the chartered flight departs from, a Location Register row of type airport",
+      "bd": "Starts the trade the charter serves; with the destination it is the lane on which charter cost is compared with allotment and spot rates.",
+      "example": "LOC-000233",
+      "syn": "departure airport; origin station; gateway",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "destination_location_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP399.location_id",
+      "dim": true,
+      "sens": "internal",
+      "desc": "Final airport of the chartered flight, after any technical stop, a Location Register row of type airport",
+      "bd": "Ends the trade the charter serves and the hub where its cargo is broken down; a technical stop on the way does not split the charter.",
+      "example": "LOC-000871",
+      "syn": "arrival airport; destination station",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "flight_date",
+      "type": "DATE",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Scheduled departure date of the chartered flight in local time at the origin airport, as in the Air Flight Leg Register; the partition key",
+      "bd": "Places the charter in the week and season its cost and fill are reported in, the same day convention allotments use.",
+      "example": "2026-12-07",
+      "syn": "departure date; charter date; operating date"
+    },
+    {
+      "name": "contracted_payload_kg",
+      "type": "DECIMAL(18,3)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "Contracted payload cannot be negative",
+      "desc": "Payload in kilograms the operator commits to carry for the group on the flight and route, as the charter agreement states it",
+      "bd": "The capacity the group pays for whether it fills it or not; the denominator of charter fill.",
+      "example": "98000.000",
+      "syn": "contracted payload; chartered capacity; payload"
+    },
+    {
+      "name": "contracted_volume_m3",
+      "type": "DECIMAL(18,3)",
+      "req": false,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "Contracted volume cannot be negative",
+      "desc": "Usable cargo volume in cubic metres the agreement gives for the flight; null where it states none",
+      "bd": "Light e-commerce cargo fills the volume before the payload, so the desk checks both before selling more space.",
+      "example": "640.000",
+      "syn": "contracted volume; usable volume; cubic metres"
+    },
+    {
+      "name": "charter_price_amount",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "A charter price cannot be negative",
+      "desc": "Price owed to the operator for the flight in currency_code, fuel adjustment included; the block-hour charge for an ACMI flight; the cancellation charge if cancelled",
+      "bd": "What the operator invoices for the flight, the figure freight audit checks; on an ACMI flight the group's own fuel and airport costs come on other invoices.",
+      "example": "385000.00",
+      "syn": "charter price; charter rate; flight price"
+    },
+    {
+      "name": "currency_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "none",
+      "regex": "^[A-Z]{3}$",
+      "desc": "ISO 4217 currency of charter_price_amount, as the charter agreement states it",
+      "bd": "Air charters are often priced in USD while the group reports in EUR, so the price is read in its own currency before conversion.",
+      "example": "USD",
+      "syn": "charter currency; currency",
+      "semanticType": "currency_code"
+    },
+    {
+      "name": "charter_cost_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "Charter cost cannot be negative",
+      "desc": "charter_price_amount converted to EUR at the ECB euro reference rate (DP407, ECB_REFERENCE) of the flight date",
+      "bd": "The group-currency cost the desk must cover by selling space, comparable across operators and with allotment penalties in EUR.",
+      "example": "352750.00",
+      "syn": "charter cost in euro; EUR cost"
+    },
+    {
+      "name": "sold_chargeable_weight_kg",
+      "type": "DECIMAL(18,3)",
+      "req": true,
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "Sold weight cannot be negative",
+      "desc": "Chargeable kilograms on issued house and direct waybills (DP312) under the masters assigned to the charter; the weight sold so far until departure",
+      "bd": "What customers pay for on the charter; set against the cost it gives the cost per sold kilogram, and before departure the space still to sell.",
+      "example": "91250.000",
+      "syn": "sold weight; sold chargeable kg; revenue weight"
+    },
+    {
+      "name": "flown_weight_kg",
+      "type": "DECIMAL(18,3)",
+      "req": false,
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "Flown weight cannot be negative",
+      "desc": "Gross kilograms the operator manifested on the chartered leg for the charter's waybills (DP454); null until the flight is FLOWN and manifested",
+      "bd": "The weight that actually flew in capacity the group paid for, the numerator of charter fill and the check on what was sold.",
+      "example": "86420.500",
+      "syn": "flown weight; manifested weight; carried kg"
+    }
+  ],
+  "measures": [
+    {
+      "name": "charter_count",
+      "agg": "count_distinct",
+      "expr": "air_charter_id",
+      "desc": "Count of distinct chartered flights in the selection."
+    },
+    {
+      "name": "contracted_payload_kg_total",
+      "agg": "sum",
+      "expr": "contracted_payload_kg",
+      "desc": "Kilograms of payload contracted across the selected charters, once per chartered flight."
+    },
+    {
+      "name": "sold_chargeable_kg_total",
+      "agg": "sum",
+      "expr": "sold_chargeable_weight_kg",
+      "desc": "Chargeable kilograms sold to customers across the selected charters."
+    },
+    {
+      "name": "flown_kg_total",
+      "agg": "sum",
+      "expr": "flown_weight_kg",
+      "desc": "Gross kilograms flown across the selected charters, from the operators' manifests."
+    },
+    {
+      "name": "charter_cost_eur_total",
+      "agg": "sum",
+      "expr": "charter_cost_eur",
+      "desc": "EUR owed to operators across the selected charters, cancellation charges included."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "flown_charter_payload_kg",
+      "type": "simple",
+      "measure": "contracted_payload_kg_total",
+      "filter": "air_charter_status = 'FLOWN'",
+      "desc": "Payload contracted on charters that have flown, the capacity the group paid for and used or left empty."
+    },
+    {
+      "name": "charter_fill_share",
+      "type": "ratio",
+      "numerator": "flown_kg_total",
+      "denominator": "flown_charter_payload_kg",
+      "desc": "Flown kilograms over contracted payload on flown charters; below 1 is chartered capacity paid for and flown empty."
+    },
+    {
+      "name": "charter_cost_per_sold_kg_eur",
+      "type": "ratio",
+      "numerator": "charter_cost_eur_total",
+      "denominator": "sold_chargeable_kg_total",
+      "desc": "EUR of charter cost per chargeable kilogram sold, cancellation charges included; compared with allotment and spot buy rates per lane."
+    },
+    {
+      "name": "cancelled_charter_cost_eur",
+      "type": "simple",
+      "measure": "charter_cost_eur_total",
+      "filter": "air_charter_status = 'CANCELLED'",
+      "desc": "EUR of cancellation charges owed on charters that did not fly, committed capacity paid for and not used."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "air_charter_flown_weight_follows_status",
+      "type": "accuracy",
+      "selector": "air_charter_status,flown_weight_kg,dated_flight_leg_id",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Only FLOWN charters carry a flown weight, and every FLOWN charter has its dated leg; otherwise fill counts weight on flights that never left or loses flown ones."
+    },
+    {
+      "id": "air_charter_flown_within_payload",
+      "type": "accuracy",
+      "selector": "flown_weight_kg,contracted_payload_kg",
+      "threshold": 0.99,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Flown weight does not exceed the contracted payload by more than 5 percent; a higher figure means another customer's waybills were summed in or the payload was keyed wrong."
+    }
+  ],
+  "ai_instructions": "One row per chartered flight; count charters with count distinct. Kilograms and EUR add across charters. Read fill and cost per sold kilogram as ratios of totals on flown or cancelled charters (sold weight grows until departure). Compare charter types apart: ACMI prices exclude fuel and airport costs. Prices and payloads are confidential: quote totals outside the air desk.",
+  "ai_questions": "What was the charter fill share on the group's Asia-Europe charters in November 2026, by operator? | What did the group pay per sold chargeable kilogram on full charters out of its main Asian gateway this season? | Which confirmed charters departing next week have sold less than half their contracted payload?",
+  "ai_synonyms": "Charter Flights; Air Charter Programme; Freighter Charters; ACMI Flights"
+}

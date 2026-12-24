@@ -1,0 +1,326 @@
+{
+ "ref": "DP294",
+ "name": "Charge Capture Event Stream",
+ "layer": "bronze",
+ "schema_name": "revenue",
+ "table": "charge_capture_event_stream",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Charging, Billing and Claims",
+ "capability": "capture of billable and costable items at the point of care, as they happen",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per charge item a clinical or administrative source system records for a patient (a procedure, high-cost drug, implant, test, supplement or non-tariff service), append-only: a correction is a reversal row crediting the original item plus, where needed, a new item, never an update.",
+ "description": "Every charge item the theatre, implant-tracking, pharmacy, laboratory, imaging, ward and clinic systems and the billing office record for a patient (FHIR R5 ChargeItem): charge code and catalogue, billing units, service and entry times, encounter, performing cost centre, and the medicine or implant charged, append-only with reversals as credit rows. Invoices (DP311) bill from it, and charge reconciliation and patient-level costing read it; prices and billed status live in billing (DP311).",
+ "business_value": "Implants, high-cost drugs and supplements paid outside the DRG weight are billed only if captured: without one stream an item used in theatre but never charged is income lost, a late charge forces a corrected invoice, and costing misses what a case consumed.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "revenue-cycle-teams",
+  "costing-teams",
+  "theatre-teams",
+  "pharmacists",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "revenue-cycle-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 ChargeItem",
+  "Directive 2011/24/EU Article 4(2)(b)",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.charge-capture.charge-item.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Theatre, implant-tracking, pharmacy, laboratory, imaging, ward and clinic systems and the billing office's manual entry, posting charge items to the patient accounting engine (streamed over Redpanda)",
+ "taxonomy_lineage": "Point-of-care capture systems -> DP294 -> DP311; also read by DP301, DP312",
+ "sectors": [
+  "hospitals",
+  "outpatient",
+  "emergency",
+  "diagnostics",
+  "pharmacy"
+ ],
+ "columns": [
+  {
+   "name": "charge_item_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CHG-[0-9]{12}$",
+   "desc": "Charge item key assigned at landing from the capture system and its own item reference (FHIR ChargeItem.identifier), so a resent message lands once; a reversal row gets its own key",
+   "bd": "The item that reconciliation, invoices and costing count once: reconciliation matches activity to it, DP311 bills it, and a credit for it is a new item pointing back, so every correction leaves a trail.",
+   "example": "CHG-000418772301",
+   "syn": "charge item id; charge id; charge line"
+  },
+  {
+   "name": "capture_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "THEATRE",
+    "IMPLANT_TRACKING",
+    "PHARMACY",
+    "LABORATORY",
+    "IMAGING",
+    "WARD",
+    "CLINIC",
+    "EMERGENCY_DEPARTMENT",
+    "BILLING_OFFICE"
+   ],
+   "desc": "Capture point that recorded the item: theatre system, implant scanning at point of use, pharmacy, laboratory, imaging, ward, outpatient clinic or day unit, emergency department system, or billing office manual entry",
+   "bd": "Shows where leakage starts: each capture point owns its items, a point falling silent is a failed interface or skipped step, and BILLING_OFFICE rows are manual late entries, the costliest way to capture.",
+   "example": "IMPLANT_TRACKING",
+   "syn": "capture point; charge source"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient the item is charged for (FHIR ChargeItem.subject), resolved by the capture system",
+   "bd": "Ties the item to the person whose care it pays for, so it reaches the right invoice and cost record; personal data, so agents see counts only, never a patient's charges.",
+   "example": "PT-0004823117",
+   "syn": "patient; subject; enterprise patient id"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the admission, day case, attendance or visit the item belongs to (FHIR ChargeItem.encounter); null when the capture system could not resolve it",
+   "bd": "Puts the item on the case that is billed: an item without an encounter sits in suspense and reaches no invoice until patient accounting re-posts it on the right case.",
+   "example": "EN-20261030417",
+   "syn": "case; visit number; admission"
+  },
+  {
+   "name": "charge_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "phi",
+   "desc": "Billing code of the item exactly as the capture system sends it (FHIR ChargeItem.code): a supplementary payment, procedure, drug, implant or local service code from the catalogue in charge_code_system",
+   "bd": "What is charged, and so what is paid; the health system's price list and the national catalogues price it by code and edition. On a patient's row it reveals the treatment, so it is health data.",
+   "example": "SUP-1704.03",
+   "syn": "billing code; tariff item; charge item code"
+  },
+  {
+   "name": "charge_code_system",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "Catalogue and edition of charge_code as the billing engine labels it: the national supplementary payment catalogue, the national procedure classification or the health system's own service catalogue, with its year",
+   "bd": "Codes repeat across catalogues and change yearly, so an item is priced and reconciled only with its catalogue and edition; a code from last year's edition is a payer rejection waiting to happen.",
+   "example": "national supplementary payment catalogue 2026",
+   "syn": "charge catalogue; code system; catalogue edition"
+  },
+  {
+   "name": "charge_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BILLABLE",
+    "NOT_BILLABLE"
+   ],
+   "desc": "Billability the capture rules set (FHIR R5 ChargeItem.status, the two values capture points set): BILLABLE on its own, or NOT_BILLABLE because the case payment covers it; billed status is in DP311",
+   "bd": "Separates income items (outside the DRG weight, or non-tariff) from items captured for costing and activity only; a high-cost item marked NOT_BILLABLE is the first place to look for leakage.",
+   "example": "BILLABLE",
+   "syn": "billability; charge item status"
+  },
+  {
+   "name": "billing_unit_quantity",
+   "type": "DECIMAL(12,3)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Number of the charge code's billing units provided (FHIR ChargeItem.quantity), in the unit its catalogue sets for the code (items, milligrams, minutes or days); negative on a reversal row",
+   "bd": "Sets what is billed and what is costed; summed within one charge code it nets reversals to what was really provided, but never across codes, since their units differ.",
+   "example": "1.000",
+   "syn": "quantity; billing units; units charged"
+  },
+  {
+   "name": "occurrence_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the service was provided or the item used (FHIR ChargeItem.occurrence[x]: the dateTime, or the start of the Period), as the capture system recorded it",
+   "bd": "When the activity happened, which fixes the catalogue edition, the contract year and the case the item belongs to; reconciliation matches activity to charges on it.",
+   "example": "2026-10-28T09:42:00Z",
+   "syn": "service time; date of service"
+  },
+  {
+   "name": "entered_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the item was entered in the capture system (FHIR ChargeItem.enteredDate)",
+   "bd": "When billing could first know of the item; an entry after the case was invoiced forces a supplementary or corrected invoice and delays payment.",
+   "example": "2026-10-30T16:05:12Z",
+   "syn": "entry time; posting time"
+  },
+  {
+   "name": "occurrence_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of occurrence_at in the health system's local time zone; the partition key",
+   "bd": "Day the item counts in for daily capture volumes and charge lag; a late entry lands on the day of service, not the day it was keyed.",
+   "example": "2026-10-28",
+   "syn": "service date; date of service"
+  },
+  {
+   "name": "entry_lag_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "An item cannot be entered before the service; a negative lag is a clock or mapping fault.",
+   "desc": "Whole local calendar days from occurrence_date to the local date of entered_at, computed at landing; 0 when entered on the day of service",
+   "bd": "Charge lag, the capture timeliness measure: items entered days late miss the first invoice, and a rising lag at one capture point shows a broken workflow there.",
+   "example": "2",
+   "syn": "charge lag; entry delay"
+  },
+  {
+   "name": "cost_centre_id",
+   "type": "STRING",
+   "fk": "DP384.cost_centre_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CC-[0-9]{6}$",
+   "desc": "Cost Centre Register (DP384) key of the cost centre that performed the service or supplied the item (FHIR ChargeItem.costCenter); null when the capture system sends none",
+   "bd": "Credits income and assigns cost to the department that did the work, so service lines and patient-level costing see what each theatre, pharmacy or laboratory delivered.",
+   "example": "CC-410220",
+   "syn": "performing cost centre; cost center"
+  },
+  {
+   "name": "medication_id",
+   "type": "STRING",
+   "fk": "DP142.medication_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^MED-[0-9]{7}$",
+   "desc": "Medicinal Product Formulary (DP142) key of the medicine charged, on high-cost drug items (FHIR ChargeItem.product); null on every other item",
+   "bd": "Links a drug charge to the formulary product, so pharmacy issues and administrations reconcile with charges; on a patient's row it reveals treatment, so it is health data.",
+   "example": "MED-0041877",
+   "syn": "medicine; drug charged"
+  },
+  {
+   "name": "medical_device_id",
+   "type": "STRING",
+   "fk": "DP360.medical_device_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^MD-[0-9]{9}$",
+   "desc": "Medical Device UDI Register (DP360) key of the implant or device unit charged, as scanned at the point of use (FHIR ChargeItem.product); null on every other item",
+   "bd": "Ties an implant charge to its UDI, so implants used in theatre but never charged are found and a recall reaches the billed case; it reveals the procedure, so it is health data.",
+   "example": "MD-000384121",
+   "syn": "implant UDI; device charged; device unit"
+  },
+  {
+   "name": "reverses_charge_item_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CHG-[0-9]{12}$",
+   "desc": "charge_item_id of the earlier item this row credits; set only on reversal rows, which repeat the original's code, status and encounter with a negative quantity",
+   "bd": "Makes every correction traceable: invoices and reconciliation net the pair, and a high reversal rate at a capture point shows items keyed in error or on the wrong patient.",
+   "example": "CHG-000418772188",
+   "syn": "reversed charge; credited item"
+  }
+ ],
+ "partition_by": [
+  "occurrence_date"
+ ],
+ "measures": [
+  {
+   "name": "charge_item_count",
+   "agg": "count_distinct",
+   "expr": "charge_item_id",
+   "desc": "Count of distinct charge items, reversal rows included; filter reverses_charge_item_id IS NULL for items as first captured."
+  },
+  {
+   "name": "charged_encounter_count",
+   "agg": "count_distinct",
+   "expr": "encounter_id",
+   "desc": "Count of distinct encounters with an item in the filter; one case has many items, so never add it across days or capture sources."
+  },
+  {
+   "name": "net_charge_units",
+   "agg": "sum",
+   "expr": "billing_unit_quantity",
+   "desc": "Billing units net of reversals; sum within one charge_code and charge_code_system only, since units differ by code."
+  },
+  {
+   "name": "median_entry_lag_days",
+   "agg": "median",
+   "expr": "entry_lag_days",
+   "desc": "Median charge lag in days over the items in the filter; a median, never summed or averaged across capture sources."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "billable_charge_item_count",
+   "type": "simple",
+   "measure": "charge_item_count",
+   "filter": "charge_status = 'BILLABLE' AND reverses_charge_item_id IS NULL",
+   "desc": "Billable items as first captured, by occurrence_date, capture source and cost centre, reversal rows excluded; the denominator of the late-capture share."
+  },
+  {
+   "name": "late_billable_charge_item_count",
+   "type": "simple",
+   "measure": "charge_item_count",
+   "filter": "charge_status = 'BILLABLE' AND reverses_charge_item_id IS NULL AND entry_lag_days > 3",
+   "desc": "Billable items entered more than three days after the service (the default threshold, a local parameter); each risks missing the first invoice for its case."
+  },
+  {
+   "name": "late_billable_charge_share",
+   "type": "ratio",
+   "numerator": "late_billable_charge_item_count",
+   "denominator": "billable_charge_item_count",
+   "desc": "Share of billable items captured late, by capture source and month; the revenue cycle team's capture timeliness indicator."
+  },
+  {
+   "name": "unlinked_billable_charge_item_count",
+   "type": "simple",
+   "measure": "charge_item_count",
+   "filter": "charge_status = 'BILLABLE' AND reverses_charge_item_id IS NULL AND encounter_id IS NULL",
+   "desc": "Billable items captured without an encounter; each sits in suspense and reaches no invoice until patient accounting reverses it and re-posts it on the right case."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "charge_capture_reversal_integrity",
+   "type": "accuracy",
+   "selector": "reverses_charge_item_id,billing_unit_quantity,charge_code,charge_status,encounter_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "reverses_charge_item_id is set exactly when billing_unit_quantity is negative; it names an earlier item with the same charge_code, charge_status and encounter_id, and an item's reversals never exceed its quantity, so netting never leaves negative units."
+  },
+  {
+   "id": "charge_capture_source_silence",
+   "type": "anomaly_detection",
+   "selector": "capture_source,cost_centre_id,occurrence_date,charge_item_id",
+   "severity": "warn",
+   "description": "Flag a capture source and cost centre whose daily item count falls below half its median for the same weekday over the past eight weeks: usually a stopped interface or a skipped capture step, which becomes lost income unless found within days."
+  }
+ ],
+ "ai_instructions": "Append-only, one row per captured item: a correction is a reversal row with negative billing_unit_quantity and reverses_charge_item_id, so net units by summing within one charge_code, and item counts include items later reversed. Prices and billed status are in DP311. Patient, codes, medicines and devices are personal and health data: answer by capture source, cost centre and day.",
+ "ai_questions": "How many billable charge items did each capture source record yesterday? | What share of billable charge items in October 2026 was entered more than three days after the service, by capture source? | How many billable charge items were captured without an encounter in October 2026, by cost centre?",
+ "ai_synonyms": "Charge Capture Feed; Charge Item Stream; Charge Posting Log; Billable Item Capture"
+}

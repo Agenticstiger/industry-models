@@ -1,0 +1,848 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP493 | Data Governance, Anchors and Links
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.crm.household-membership.v1 -> Databricks Unity Catalog tc_bronze.anchors.household_membership (Delta)
+# Lineage   : CRM household membership records -> DP493 -> DP023 (customer's household), DP024 (household members' lines and accounts)
+# Grain     : One row per version of a membership of a customer, customer account or subscription in a household, as the CRM commits it by CDC; current_version_flag marks the membership's state, and valid_to closes a member who left.
+# Standards : TM Forum SID Customer; TM Forum TMF632 Party Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_anchors.household_membership_v1
+name: Household Membership
+description: One row per membership of a telco customer, customer account or subscription in a household, at each
+  CRM version of the membership, with its member type, role, the way it was linked, its validity dates and the reason
+  it ended. The Household Anchor (DP489) holds the household itself; this register holds who is in it, so a line
+  or a customer is counted once per household for converged and family offers and contact caps. A member who moves
+  out or whose line ceases is closed, not deleted.
+domain: Data Governance, Anchors and Links
+tags:
+- telecom
+- bronze
+- source-aligned
+- anchors
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp493
+  taxonomy-domain: anchors
+  industry: telecom
+  layer: bronze
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: tc-data-platform
+  business-value: Without it a family offer or contact cap counts one home's lines two or three times, and a household
+    that loses one member looks like a household that churned, so the wrong customers receive retention offers.
+  grain: One row per version of a membership of a customer, customer account or subscription in a household, as
+    the CRM commits it by CDC; current_version_flag marks the membership's state, and valid_to closes a member who
+    left.
+  consumers: customer-operations, retention-analysts, data-protection-officers
+  generated-by: industry-models
+  standards: TM Forum SID Customer; TM Forum TMF632 Party Management
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-data-platform
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-data-platform'
+    oncall: tc-data-platform-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Data Governance, Anchors and Links
+    subdomain: Horizontal Anchors
+    businessCapability: household membership of each telco customer, account and line, for one count per home
+    valueStream: Enterprise
+exposes:
+- exposeId: household_membership
+  title: Household Membership
+  description: 'Without it a family offer or contact cap counts one home''s lines two or three times, and a household
+    that loses one member looks like a household that churned, so the wrong customers receive retention offers.
+    Grain: One row per version of a membership of a customer, customer account or subscription in a household, as
+    the CRM commits it by CDC; current_version_flag marks the membership''s state, and valid_to closes a member
+    who left.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - anchors
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P7Y
+    data-category: source-aligned
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: anchors
+      table: household_membership
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: household_membership_id
+      type: STRING
+      required: true
+      description: Surrogate key of one membership of a telco record in a household, built from the household and
+        the member
+      sensitivity: internal
+      businessName: Household Membership ID
+      businessDefinition: Gives each membership one identity, so a member who leaves a household closes its row
+        rather than creating a second membership.
+      validationRules:
+      - type: regex
+        constraint: ^HMB-[0-9]{9}$
+        message: Value must match pattern ^HMB-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: HMB-000412877
+        synonyms: membership key; household membership id; membership record key
+    - name: household_id
+      type: STRING
+      required: true
+      description: Household the membership belongs to, as the Household Anchor (DP489) reads it from the CVM household
+      sensitivity: pii
+      businessName: Household ID
+      businessDefinition: Counts each telco line and customer once per household, so a converged or family offer
+        is not charged or capped twice for one home.
+      validationRules:
+      - type: regex
+        constraint: ^HH-[0-9]{7,10}$
+        message: Value must match pattern ^HH-[0-9]{7,10}$
+      tags:
+      - foreign-key
+      labels:
+        example: HH-0091234
+        synonyms: household key; home id; household reference
+        references: bronze.tc_anchors.household_anchor_v1.household_id
+    - name: member_type_code
+      type: STRING
+      required: true
+      description: 'Kind of telco record that is the member: CUSTOMER, ACCOUNT or SUBSCRIPTION; only the matching
+        key column is set'
+      sensitivity: internal
+      businessName: Member Type Code
+      businessDefinition: Says which register holds the member, so a count of households by line is never mixed
+        with a count of billing accounts.
+      validationRules:
+      - type: enum
+        constraint: CUSTOMER,ACCOUNT,SUBSCRIPTION
+        message: 'Value must be one of: CUSTOMER, ACCOUNT, SUBSCRIPTION'
+      tags:
+      - dimension
+      labels:
+        example: SUBSCRIPTION
+        synonyms: member type; membership kind
+    - name: customer_id
+      type: STRING
+      required: false
+      description: Member customer, set when the member type is CUSTOMER; null for an account or subscription membership
+      sensitivity: pii
+      businessName: Customer ID
+      businessDefinition: Shows which customer belongs to the household, which decides who receives household-level
+        notices and offers.
+      validationRules:
+      - type: regex
+        constraint: ^TEL-CUS-[0-9]{8}$
+        message: Value must match pattern ^TEL-CUS-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-CUS-00012345
+        synonyms: member customer; customer key
+        references: bronze.tc_customer.customer_register_v1.customer_id
+    - name: customer_account_id
+      type: STRING
+      required: false
+      description: Member billing account, set when the member type is ACCOUNT; null otherwise
+      sensitivity: pii
+      businessName: Customer Account ID
+      businessDefinition: Shows a billing account shared across a household, so one bill for several members is
+        counted once for the home.
+      validationRules:
+      - type: regex
+        constraint: ^TEL-ACC-[0-9]{8}$
+        message: Value must match pattern ^TEL-ACC-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00081234
+        synonyms: member account; billing account key
+        references: bronze.tc_customer.customer_account_register_v1.customer_account_id
+    - name: subscription_id
+      type: STRING
+      required: false
+      description: Member line or service, set when the member type is SUBSCRIPTION; null otherwise
+      sensitivity: pii
+      businessName: Subscription ID
+      businessDefinition: Counts each line once per household, the basis of family caps and converged discounts.
+      validationRules:
+      - type: regex
+        constraint: ^SUB-[0-9]{10}$
+        message: Value must match pattern ^SUB-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823117
+        synonyms: member line; subscription key; service key
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: member_role_code
+      type: STRING
+      required: true
+      description: 'Role the member plays in the household: CONTRACT_HOLDER, PAYER, USER or MINOR_USER'
+      sensitivity: internal
+      businessName: Member Role Code
+      businessDefinition: Separates who signs the contract from who uses the service, which decides who can agree
+        to an offer and who must be protected from one.
+      validationRules:
+      - type: enum
+        constraint: CONTRACT_HOLDER,PAYER,USER,MINOR_USER
+        message: 'Value must be one of: CONTRACT_HOLDER, PAYER, USER, MINOR_USER'
+      tags:
+      - dimension
+      labels:
+        example: PAYER
+        synonyms: member role; household role
+    - name: link_method_code
+      type: STRING
+      required: true
+      description: 'How the membership was linked: CONVERGED_CONTRACT, SAME_PREMISES or CUSTOMER_DECLARATION'
+      sensitivity: internal
+      businessName: Link Method Code
+      businessDefinition: 'Shows the strength of the link: a converged contract is evidence, a declaration can be
+        disputed, so household offers rest on the strongest link first.'
+      validationRules:
+      - type: enum
+        constraint: CONVERGED_CONTRACT,SAME_PREMISES,CUSTOMER_DECLARATION
+        message: 'Value must be one of: CONVERGED_CONTRACT, SAME_PREMISES, CUSTOMER_DECLARATION'
+      tags:
+      - dimension
+      labels:
+        example: CONVERGED_CONTRACT
+        synonyms: link basis; membership evidence
+    - name: valid_from
+      type: DATE
+      required: true
+      description: Date the membership started, as the CRM recorded it for the member's record
+      sensitivity: internal
+      businessName: Valid From
+      businessDefinition: Dates when the line or customer began to count toward the household, so a household count
+        for a past date is rebuilt correctly.
+      labels:
+        example: '2021-04-12'
+        synonyms: membership start; joined date
+    - name: valid_to
+      type: DATE
+      required: false
+      description: Date the membership ended; null while the membership is current
+      sensitivity: internal
+      businessName: Valid To
+      businessDefinition: Ends the membership when a member moves out, ceases or is regrouped, so a household count
+        excludes members who have left.
+      labels:
+        example: '2026-10-31'
+        synonyms: membership end; left date
+    - name: end_reason_code
+      type: STRING
+      required: false
+      description: 'Why the membership ended: MOVED_OUT, LINE_CEASED, REGROUPED or DECEASED; null while the membership
+        is current'
+      sensitivity: internal
+      businessName: End Reason Code
+      businessDefinition: Separates a member who left a household from a household that churned, which decides whether
+        a retention offer goes to the home or to the leaver.
+      validationRules:
+      - type: enum
+        constraint: MOVED_OUT,LINE_CEASED,REGROUPED,DECEASED
+        message: 'Value must be one of: MOVED_OUT, LINE_CEASED, REGROUPED, DECEASED'
+      tags:
+      - dimension
+      labels:
+        example: MOVED_OUT
+        synonyms: end reason; leaving reason
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the CRM version of the membership; the as-of date and the partition key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: 'Answers who was in a household on a past date: take each membership''s latest version
+        on or before that date.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-18'
+        synonyms: as of date; change date; version date
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the CRM emitted for this version of the membership
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: A DELETE retracts a membership entered in error; a move out is an UPDATE that sets valid_to,
+        so history is kept.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc operation; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the CRM committed this version of the membership
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Dates each change to a household, so a count or a contact cap can be judged as it stood
+        at that time.
+      labels:
+        example: '2026-11-18T03:12:44Z'
+        synonyms: commit time; change time
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each membership that is not a DELETE; the landing job sets it false
+        on every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for today''s households: without it a member who moved out is counted once per
+        version.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest record
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: household_membership_key_unique
+        type: uniqueness
+        selector: household_membership_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (household_membership_id, changed_at) must be unique per record.
+      - id: household_membership_required_complete
+        type: completeness
+        selector: household_id,member_type_code,member_role_code,link_method_code,valid_from,record_date,change_type,changed_at,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: household_membership_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: household_membership_household_membership_id_valid
+        type: valid_values
+        selector: household_membership_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^HMB-[0-9]{9}$.
+      - id: household_membership_household_id_valid
+        type: valid_values
+        selector: household_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^HH-[0-9]{7,10}$.
+      - id: household_membership_member_type_code_valid
+        type: valid_values
+        selector: member_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CUSTOMER, ACCOUNT, SUBSCRIPTION.'
+      - id: household_membership_customer_id_valid
+        type: valid_values
+        selector: customer_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TEL-CUS-[0-9]{8}$.
+      - id: household_membership_customer_account_id_valid
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TEL-ACC-[0-9]{8}$.
+      - id: household_membership_subscription_id_valid
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SUB-[0-9]{10}$.
+      - id: household_membership_member_role_code_valid
+        type: valid_values
+        selector: member_role_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CONTRACT_HOLDER, PAYER, USER, MINOR_USER.'
+      - id: household_membership_link_method_code_valid
+        type: valid_values
+        selector: link_method_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CONVERGED_CONTRACT, SAME_PREMISES, CUSTOMER_DECLARATION.'
+      - id: household_membership_end_reason_code_valid
+        type: valid_values
+        selector: end_reason_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MOVED_OUT, LINE_CEASED, REGROUPED, DECEASED.'
+      - id: household_membership_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: household_membership_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: household_membership_household_id_ref
+        type: valid_values
+        selector: household_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null household_id must exist in Household Anchor (DP489).
+      - id: household_membership_customer_id_ref
+        type: valid_values
+        selector: customer_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_id must exist in Customer Register (DP002).
+      - id: household_membership_customer_account_id_ref
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_account_id must exist in Customer Account Register (DP001).
+      - id: household_membership_subscription_id_ref
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null subscription_id must exist in Subscription Register (DP066).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-data-platform
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-customer-operations
+      - group:tc-retention-analysts
+      - group:tc-data-protection-officers
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-anchors-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - household_id
+        - customer_id
+        - customer_account_id
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-data-protection-officers
+        columns:
+        - household_id
+        - customer_id
+        - customer_account_id
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Household membership of each telco customer, account and line, for one count per home within
+        the Data Governance, Anchors and Links domain only; outputs must respect the product's classification and
+        sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: household_membership_semantic_model
+    description: 'Business semantics of Household Membership (DP493) for analysts, BI tools and AI agents. Grain:
+      One row per version of a membership of a customer, customer account or subscription in a household, as the
+      CRM commits it by CDC; current_version_flag marks the membership''s state, and valid_to closes a member who
+      left. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: household_membership_id
+      type: primary
+      expr: household_membership_id
+      description: Primary key. One row per version of a membership of a customer, customer account or subscription
+        in a household, as the CRM commits it by CDC; current_version_flag marks the membership's state, and valid_to
+        closes a member who left.
+    - name: household_id
+      type: foreign
+      expr: household_id
+      description: References Household Anchor (DP489); joins to its primary entity of the same name. Household
+        the membership belongs to, as the Household Anchor (DP489) reads it from the CVM household
+    - name: customer_id
+      type: foreign
+      expr: customer_id
+      description: References Customer Register (DP002); joins to its primary entity of the same name. Member customer,
+        set when the member type is CUSTOMER; null for an account or subscription membership
+    - name: customer_account_id
+      type: foreign
+      expr: customer_account_id
+      description: References Customer Account Register (DP001); joins to its primary entity of the same name. Member
+        billing account, set when the member type is ACCOUNT; null otherwise
+    - name: subscription_id
+      type: foreign
+      expr: subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Member
+        line or service, set when the member type is SUBSCRIPTION; null otherwise
+    dimensions:
+    - name: member_type_code
+      type: categorical
+      expr: member_type_code
+      description: 'Kind of telco record that is the member: CUSTOMER, ACCOUNT or SUBSCRIPTION; only the matching
+        key column is set'
+    - name: member_role_code
+      type: categorical
+      expr: member_role_code
+      description: 'Role the member plays in the household: CONTRACT_HOLDER, PAYER, USER or MINOR_USER'
+    - name: link_method_code
+      type: categorical
+      expr: link_method_code
+      description: 'How the membership was linked: CONVERGED_CONTRACT, SAME_PREMISES or CUSTOMER_DECLARATION'
+    - name: end_reason_code
+      type: categorical
+      expr: end_reason_code
+      description: 'Why the membership ended: MOVED_OUT, LINE_CEASED, REGROUPED or DECEASED; null while the membership
+        is current'
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the CRM version of the membership; the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the CRM emitted for this version of the membership
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each membership that is not a DELETE; the landing job sets it false
+        on every earlier version
+    measures:
+    - name: membership_count
+      description: Count of distinct memberships; filter current_version_flag = true to count each membership once.
+      agg: count_distinct
+      expr: household_membership_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: household_count
+      description: Count of distinct households that have at least one membership in the filter.
+      agg: count_distinct
+      expr: household_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: subscription_member_count
+      description: Count of distinct telco lines that are members of a household in the filter.
+      agg: count_distinct
+      expr: subscription_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: active_membership_count
+      description: Memberships open today across all households; the base of household-level counts.
+      type: simple
+      measure: membership_count
+      filter: current_version_flag = true AND valid_to IS NULL
+      owner: tc-data-platform
+    - name: active_household_count
+      description: Households with at least one open membership today, the unit for family and converged offers.
+      type: simple
+      measure: household_count
+      filter: current_version_flag = true AND valid_to IS NULL
+      owner: tc-data-platform
+    - name: active_line_member_count
+      description: Lines open today inside a household, each counted once; the figure a family cap is checked against.
+      type: simple
+      measure: subscription_member_count
+      filter: current_version_flag = true AND valid_to IS NULL AND member_type_code = 'SUBSCRIPTION'
+      owner: tc-data-platform
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per version of a membership of a customer, customer account or subscription in a household,
+        as the CRM commits it by CDC; current_version_flag marks the membership's state, and valid_to closes a member
+        who left.
+      ai-instructions: 'CDC versions: filter current_version_flag = true and valid_to IS NULL for today''s members;
+        for a past date take each membership''s latest version on or before it and drop DELETE rows. Count households
+        by household_id and lines by subscription_id, never by membership rows. Membership shows who lives together:
+        answer with counts only, never list members. No traffic or location data is held here.'
+      ai-example-questions: How many telco lines are in an open household membership on the latest record? | How
+        many households lost a member in the last quarter, by end reason? | Which link method holds most current
+        household memberships?
+      ai-synonyms: household membership; household roster; family membership
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp493_household_membership.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-household-membership
+  description: Continuously lands telco.crm.household-membership.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table tc_bronze.anchors.household_membership on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - household_membership
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.crm.household-membership.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/anchors/dlq/household_membership
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.crm.household-membership.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-household-membership-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_customer.customer_holding_summary_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_customer.household_holdings_and_revenue_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: CRM household membership (CDC over Redpanda), keyed through the Household Anchor DP489 and
+      the customer, account and subscription registers
+    taxonomy-lineage: CRM household membership records -> DP493 -> DP023 (customer's household), DP024 (household
+      members' lines and accounts)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-data-platform
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp493_household_membership.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp493_household_membership.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-customer-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-retention-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-protection-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-anchors-pipeline
+    permissions:
+    - write
+    - insert
+    - update

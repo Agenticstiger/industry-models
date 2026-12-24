@@ -1,0 +1,329 @@
+{
+ "ref": "DP237",
+ "name": "Allocation Utilisation Daily",
+ "layer": "silver",
+ "schema_name": "forwarding_commercial",
+ "table": "allocation_utilisation_daily",
+ "domain": "Forwarding, Pricing and Commercial",
+ "domain_code": "forwarding_commercial",
+ "subdomain": "Carrier Procurement and Capacity",
+ "capability": "daily use of committed carrier capacity against allocations and minimum volumes",
+ "value_stream": "Commercial",
+ "owner_team": "sl-commercial",
+ "grain": "One row per allocation or minimum quantity commitment line per day: use to date in the commitment period the day falls in, the projection to period end and the shortfall it implies; natural key (allocation_id, utilisation_date)",
+ "description": "Daily position of every carrier space allocation and minimum quantity commitment in DP225 (sea, road, rail and barge): the carrier, mode, lane group, unit and status, the commitment period the day falls in, the quantity committed, used to date and projected to period end, and the projected shortfall with its charge in EUR. Procurement sees early where space runs short and buying will go spot, and where unused commitment will be billed. Air allotments are measured in DP318.",
+ "business_value": "Without daily use against each commitment, buyers learn that an allocation ran short only when the desk buys spot, and that a minimum commitment fell short only when the carrier's dead-freight invoice arrives.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "carrier-procurement-managers",
+  "pricing-managers",
+  "forwarding-operators",
+  "finance-controllers",
+  "ai-agents"
+ ],
+ "standards": [
+  "UN/ECE Recommendation 19 (transport mode codes)",
+  "ECB euro foreign exchange reference rates"
+ ],
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "Daily dbt model on Databricks. For each DP225 line whose validity covers the day, takes the commitment period the day falls in (the ISO week for per-departure and weekly lines, the calendar month, or the whole validity) and the quantity committed for it (a per-departure quantity times the named service's departures that week, from the procurement system's sailing list). Used and booked-ahead quantities come from the carrier procurement system's allocation consumption extract (carrier bookings drawn on each line, in its unit, counted only on the line's named carrier_service_code or place pair; landing zone, no product yet), checked against DP233 masters on the same carrier, place pair and mode. The projection is the larger of use to date over the share of the period elapsed and use plus bookings ahead; the shortfall charge is converted at the DP407 ECB rate of the day.",
+ "consumes": [
+  ["DP225", "Each allocation and commitment line: type, mode, lane group, place pair, unit, quantity per period, validity, shortfall charge per unit and status."],
+  ["DP227", "Carrier of each line's contract and the contract's validity, so a line is measured only while its contract is in force."],
+  ["DP233", "Master shipments on the line's carrier, place pair and mode by departure date, to check the consumption extract and find bookings drawn on no allocation."],
+  ["DP407", "ECB euro reference rates (rate type ECB_REFERENCE) on the utilisation date, used to convert projected shortfall charges to EUR."]
+ ],
+ "upstream_systems": "Derived daily in dbt from the Capacity Allocation Register (DP225), the Carrier Contract Register (DP227) and the Master Consolidation Register (DP233), with the carrier procurement system's allocation consumption extract as a landing-zone input",
+ "taxonomy_lineage": "Carrier procurement system consumption extract, DP225, DP227, DP233, DP398, DP407 -> DP237 -> capacity procurement in tight markets use case; also read by DP246",
+ "sectors": [
+  "forwarding-customs"
+ ],
+ "partition_by": [
+  "utilisation_date"
+ ],
+ "unique": [
+  "allocation_utilisation_id",
+  "allocation_id",
+  "utilisation_date"
+ ],
+ "columns": [
+  {
+   "name": "allocation_utilisation_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ALU-[0-9]{4}-[0-9]{6}-[0-9]{8}$",
+   "desc": "Group surrogate of one line's daily position: ALU-, the year and sequence of the line's allocation_id and the utilisation date (YYYYMMDD), so key and natural key match one to one",
+   "bd": "Names one commitment's position on one day, so a spot-buying or renegotiation decision can cite the exact figures it was taken on.",
+   "example": "ALU-2026-000412-20261214",
+   "syn": "utilisation id; daily allocation position"
+  },
+  {
+   "name": "allocation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP225.allocation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ALC-[0-9]{4}-[0-9]{6}$",
+   "desc": "Capacity Allocation Register (DP225) key of the allocation or commitment line measured",
+   "bd": "Ties the day's use to one line of one carrier contract, so a shortfall is tested against that line's own terms.",
+   "example": "ALC-2026-000412",
+   "syn": "allocation id; commitment line"
+  },
+  {
+   "name": "utilisation_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Day the position is measured at, end of day (UTC); the as-of date and the partition key",
+   "bd": "Dates the position: use is read on one day, the latest or a period end, and never added across days.",
+   "example": "2026-12-14",
+   "syn": "utilisation date; position date; as-of date"
+  },
+  {
+   "name": "carrier_party_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP398.party_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Party Register (DP398) key of the carrier that granted the space or holds the commitment, from the line's contract in DP227",
+   "bd": "Shows which carriers' allocations run short in a tight market and which commitments the group is failing to fill.",
+   "example": "PTY-000418830",
+   "syn": "carrier; line; haulier"
+  },
+  {
+   "name": "capacity_commitment_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": ["SPACE_ALLOCATION", "MINIMUM_QUANTITY_COMMITMENT"],
+   "desc": "Kind of line, copied from DP225: space the carrier guarantees the group, or a minimum quantity the group promised to ship",
+   "bd": "SPACE_ALLOCATION running full means spot buying ahead; MINIMUM_QUANTITY_COMMITMENT running short means a shortfall bill at period end.",
+   "example": "MINIMUM_QUANTITY_COMMITMENT",
+   "syn": "commitment type; allocation or MQC"
+  },
+  {
+   "name": "transport_mode_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": ["1", "2", "3", "6", "8"],
+   "fk": "DP418.transport_mode_code",
+   "desc": "UN/ECE Recommendation 19 (DP418 list) one-digit mode of the line, copied from DP225 (1 sea, 2 rail, 3 road, 6 multimodal, 8 inland waterway); a subset of the canon list",
+   "bd": "Separates sea, rail, road and barge commitments, which fill and are settled differently; air allotments are measured in DP318.",
+   "example": "1",
+   "syn": "mode; transport mode"
+  },
+  {
+   "name": "lane_group_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Commercial lane group of the line, copied from DP225 (the pricing team's grouping of UN/LOCODE pairs; no governed list yet); UNMAPPED where none fits",
+   "bd": "Reads use per trade lane, where tight markets hit first, beside spot quotes and lane margin on the same lane group.",
+   "example": "EU-ASIA-NORTH",
+   "syn": "lane group; trade lane"
+  },
+  {
+   "name": "allocation_unit_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": ["TEU", "FEU", "LANE_METRE", "WAGON_SLOT", "TRAILER_LOAD", "TONNE"],
+   "desc": "Unit the committed, used and projected quantities are counted in, copied from DP225",
+   "bd": "TEU or FEU container space, LANE_METRE ro-ro deck, WAGON_SLOT rail, TRAILER_LOAD road, TONNE barge or bulk; quantities add only within one unit.",
+   "example": "FEU",
+   "syn": "allocation unit; commitment unit"
+  },
+  {
+   "name": "period_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "First day of the commitment period the day falls in: Monday of the ISO week for per-departure and weekly lines, the first of the month, or valid_from_date for a whole-period line",
+   "bd": "Opens the window use is counted in, so a weekly allocation is judged on this week's departures and a yearly commitment on the year to date.",
+   "example": "2026-01-01",
+   "syn": "period start; commitment period start"
+  },
+  {
+   "name": "period_end_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Last day of the commitment period the day falls in, capped at the line's valid_to_date; a shortfall is settled after it",
+   "bd": "The date by which unused commitment becomes a charge; buyers have until then to route cargo onto the line or renegotiate.",
+   "example": "2026-12-31",
+   "syn": "period end; commitment period end"
+  },
+  {
+   "name": "committed_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A committed quantity cannot be negative",
+   "desc": "Quantity allocated or committed for the whole period, in allocation_unit_code units, from DP225 allocated_quantity scaled to the period",
+   "bd": "The capacity the group can count on, or must fill, in the period: the base that use, projection and shortfall are measured against.",
+   "example": "2000.000",
+   "syn": "committed quantity; allocation; MQC quantity"
+  },
+  {
+   "name": "used_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A used quantity cannot be negative",
+   "desc": "Quantity on carrier bookings drawn on the line for departures from period start up to and including the day, cancelled and rolled bookings excluded, from the consumption extract",
+   "bd": "Space actually used so far; a space allocation used in full before the period ends is the point where the desk starts buying spot.",
+   "example": "1712.000",
+   "syn": "used quantity; consumed allocation; utilised units"
+  },
+  {
+   "name": "projected_period_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A projected quantity cannot be negative",
+   "desc": "Use expected by period end: the larger of used_quantity divided by the share of the period elapsed and used_quantity plus bookings already drawn for later departures",
+   "bd": "A transparent run-rate projection, not a statistical forecast; it shows weeks ahead whether the line will run short or be left unused.",
+   "example": "1868.000",
+   "syn": "projected use; forecast use; run rate"
+  },
+  {
+   "name": "projected_shortfall_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A shortfall cannot be negative",
+   "desc": "committed_quantity less projected_period_quantity where positive, else zero, in allocation_unit_code units",
+   "bd": "Commitment the group is on course not to use: cargo to win or redirect onto the line before period end, or a renegotiation to open.",
+   "example": "132.000",
+   "syn": "projected shortfall; unused commitment"
+  },
+  {
+   "name": "projected_shortfall_charge_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A shortfall charge cannot be negative",
+   "desc": "projected_shortfall_quantity times DP225 shortfall_charge_per_unit, converted at the ECB rate (DP407) of the day; zero where the line carries no charge",
+   "bd": "The dead freight or shortfall fee the group is on course to pay; finance accrues it and procurement weighs it against moving volume.",
+   "example": "33000.00",
+   "syn": "projected shortfall charge; dead freight exposure"
+  },
+  {
+   "name": "capacity_allocation_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": ["ACTIVE", "SUSPENDED", "EXPIRED", "CANCELLED"],
+   "desc": "Status of the line on the day, copied from DP225: in force, suspended by the carrier, past its end date, or cancelled",
+   "bd": "A SUSPENDED line is space a carrier withdrew, often in a tight market; only ACTIVE lines count as capacity the group holds.",
+   "example": "ACTIVE",
+   "syn": "allocation status; commitment status"
+  }
+ ],
+ "measures": [
+  {
+   "name": "allocation_count",
+   "agg": "count_distinct",
+   "expr": "allocation_id",
+   "desc": "Count of distinct allocation and commitment lines in the selection."
+  },
+  {
+   "name": "committed_quantity_total",
+   "agg": "sum",
+   "expr": "committed_quantity",
+   "non_additive": true,
+   "desc": "Committed quantity on one date; meaningful only within one allocation_unit_code and never added across dates."
+  },
+  {
+   "name": "used_quantity_total",
+   "agg": "sum",
+   "expr": "used_quantity",
+   "non_additive": true,
+   "desc": "Quantity used to date on one date; meaningful only within one allocation_unit_code and never added across dates."
+  },
+  {
+   "name": "projected_shortfall_charge_eur_total",
+   "agg": "sum",
+   "expr": "projected_shortfall_charge_eur",
+   "non_additive": true,
+   "desc": "Projected shortfall charges in EUR across lines on one date; never added across dates."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "exhausted_space_allocation_count",
+   "type": "simple",
+   "measure": "allocation_count",
+   "filter": "capacity_commitment_type_code = 'SPACE_ALLOCATION' AND capacity_allocation_status_code = 'ACTIVE' AND committed_quantity > 0 AND used_quantity >= committed_quantity",
+   "desc": "Active space allocations already used in full before their period ends: the lanes where further cargo goes to the spot market."
+  },
+  {
+   "name": "shortfall_risk_commitment_count",
+   "type": "simple",
+   "measure": "allocation_count",
+   "filter": "capacity_allocation_status_code = 'ACTIVE' AND projected_shortfall_charge_eur > 0",
+   "desc": "Active lines on course to leave chargeable commitment unused at period end: where cargo must be redirected or terms renegotiated."
+  },
+  {
+   "name": "projected_shortfall_cost_eur",
+   "type": "simple",
+   "measure": "projected_shortfall_charge_eur_total",
+   "filter": "capacity_allocation_status_code = 'ACTIVE'",
+   "desc": "Shortfall charges in EUR the group is on course to pay on active lines, read on one date; the overcommitment cost the use case cuts."
+  },
+  {
+   "name": "allocation_use_share",
+   "type": "ratio",
+   "numerator": "used_quantity_total",
+   "denominator": "committed_quantity_total",
+   "desc": "Used over committed quantity on one date, a ratio of totals within one unit and commitment type, by carrier, lane group or mode."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "allocation_utilisation_shortfall_arithmetic",
+   "type": "accuracy",
+   "selector": "committed_quantity,projected_period_quantity,projected_shortfall_quantity,used_quantity",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "projected_shortfall_quantity equals committed_quantity less projected_period_quantity where positive and zero otherwise, and projected_period_quantity is at least used_quantity."
+  },
+  {
+   "id": "allocation_utilisation_reconciles_to_masters",
+   "type": "accuracy",
+   "selector": "carrier_party_id,transport_mode_code,lane_group_code,capacity_commitment_type_code,capacity_allocation_status_code,utilisation_date,used_quantity",
+   "threshold": 0.98,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "Per carrier, mode and lane group, ACTIVE SPACE_ALLOCATION lines show used_quantity above zero by the end of any week in which DP233 masters of that carrier and mode, mapped to that lane group, departed; zero use beside departed masters means bookings were not tagged to an allocation.",
+   "tags": ["reconciliation"]
+  }
+ ],
+ "ai_instructions": "One row per line per day. Read one utilisation_date (the latest, or a period end); never add quantities or charges across dates. Add quantities only within one allocation_unit_code and capacity_commitment_type_code, and divide totals for shares, never average them. The projection is a run rate, not a forecast. Terms and charges are confidential: procurement, pricing, operations and finance only.",
+ "ai_questions": "Which active space allocations on the EU-ASIA-NORTH lane group were already used in full on 14 December 2026? | What shortfall charge in EUR is the group on course to pay on active minimum quantity commitments at the end of 2026? | What share of its committed FEU had carrier PTY-000418830 carried for the group by 14 December 2026?",
+ "ai_synonyms": "Allocation Utilisation; Daily Allocation Usage; MQC Tracking; Commitment Burn-down; Carrier Space Utilisation"
+}

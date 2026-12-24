@@ -1,0 +1,801 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP047 | Voyage Operations and Performance
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.voyage_operations.voyage_result_record (Delta)
+# Lineage   : Finance ledger voyage postings, DP032, DP042, DP043, DP050, DP126, DP365, DP378 -> DP047 -> DP078 and the voyage-margin views; also read by DP082
+# Grain     : One row per completed voyage, in its current state until the voyage result is closed
+# Standards : EU ETS, Directive 2003/87/EC; Regulation (EU) 2015/757 (EU MRV)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_voyage_operations.voyage_result_record_v1
+name: Voyage Result Record
+description: 'The profit and loss of each completed voyage, in its current state until the result is closed: one
+  row per voyage, with the revenue from freight, hire and demurrage (on liners, revenue allocated from bookings),
+  the bunker cost, port and canal costs from the disbursement accounts, commissions and the EU ETS cost of the voyage''s
+  in-scope emissions. It holds the sea, port and waiting days, so the margin and the time-charter equivalent per
+  day, the bulk and tanker headline, can be read for each voyage.'
+domain: Voyage Operations and Performance
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- voyage-operations
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp047
+  taxonomy-domain: voyage_operations
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-voyage
+  business-value: Without a voyage result, a speed, routing or waiting decision is judged on fuel tonnes alone,
+    not on the money it saved, and charter and liner pricing rest on guesses about what each voyage earned.
+  grain: One row per completed voyage, in its current state until the voyage result is closed
+  consumers: finance-controllers, chartering-managers, voyage-performance-analysts, pricing-managers, ai-agents
+  generated-by: industry-models
+  standards: EU ETS, Directive 2003/87/EC; Regulation (EU) 2015/757 (EU MRV)
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-voyage
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-voyage'
+    oncall: sl-voyage-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Voyage Operations and Performance
+    subdomain: Voyage Results and Port Costs
+    businessCapability: profit and loss of each completed voyage, with time-charter equivalent
+    valueStream: Fleet
+exposes:
+- exposeId: voyage_result_record
+  title: Voyage Result Record
+  description: 'Without a voyage result, a speed, routing or waiting decision is judged on fuel tonnes alone, not
+    on the money it saved, and charter and liner pricing rest on guesses about what each voyage earned. Grain: One
+    row per completed voyage, in its current state until the voyage result is closed'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - voyage-operations
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: voyage_operations
+      table: voyage_result_record
+      region: eu-central-1
+      partitionBy:
+      - completed_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: voyage_result_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one voyage result, minted when the voyage completes and kept when the
+        result is re-closed
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Voyage Result ID
+      businessDefinition: The key the margin and time-charter equivalent are read from; one result per voyage, so
+        a re-closed result replaces its figures rather than adding to them.
+      validationRules:
+      - type: regex
+        constraint: ^VRS-[0-9]{8}$
+        message: Value must match pattern ^VRS-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: VRS-00412771
+        synonyms: result key; voyage P&L key
+    - name: voyage_id
+      type: STRING
+      required: true
+      description: Voyage Register (DP032) key of the completed voyage the result belongs to
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Voyage ID
+      businessDefinition: Ties the money to the voyage that earned and spent it, so a speed or waiting decision
+        is valued on the right voyage.
+      tags:
+      - foreign-key
+      labels:
+        example: VOY-0004127
+        synonyms: voyage key
+        references: bronze.sl_voyage_operations.voyage_register_v1.voyage_id
+    - name: completed_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) the voyage completed, the business as-of date of the result and its partition
+        key
+      sensitivity: none
+      businessName: Completed Date
+      businessDefinition: Places the voyage in the period its result is booked to, so monthly and quarterly margin
+        reports do not mix voyages still open with closed ones.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-29'
+        synonyms: completion date; voyage end date
+    - name: revenue_basis_code
+      type: STRING
+      required: true
+      description: 'How the revenue was obtained: INVOICED_CHARTER where freight, hire or demurrage was invoiced
+        for the voyage, ALLOCATED_FROM_BOOKINGS where a liner voyage''s revenue is allocated from the bookings it
+        carried'
+      sensitivity: none
+      businessName: Revenue Basis Code
+      businessDefinition: Liner revenue is an allocation, not an invoice, so the margin on a liner voyage is an
+        estimate the finance team must label as such.
+      validationRules:
+      - type: enum
+        constraint: INVOICED_CHARTER,ALLOCATED_FROM_BOOKINGS
+        message: 'Value must be one of: INVOICED_CHARTER, ALLOCATED_FROM_BOOKINGS'
+      tags:
+      - dimension
+      labels:
+        example: ALLOCATED_FROM_BOOKINGS
+        synonyms: revenue basis; revenue method
+    - name: revenue_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Freight, hire and demurrage revenue of the voyage in EUR from the finance ledger''s voyage postings:
+        invoiced for charters, allocated from bookings on liner voyages'
+      sensitivity: confidential
+      businessName: Revenue Eur
+      businessDefinition: The top line of the voyage P&L; with the cost lines it shows what each voyage earned in
+        money.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Revenue cannot be negative
+      labels:
+        example: '1842500.00'
+        synonyms: voyage revenue; freight income
+    - name: bunker_cost_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Cost in EUR of the bunker stems delivered during the voyage, from the Bunker Stem Register cost_eur
+        on the voyage's port calls
+      sensitivity: confidential
+      businessName: Bunker Cost Eur
+      businessDefinition: Bunkers are the largest voyage cost; the bunker desk's buying shows up here, and a stem
+        charged to the wrong voyage moves money between them.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Bunker cost cannot be negative
+      labels:
+        example: '276825.00'
+        synonyms: fuel cost; bunker spend
+    - name: port_and_canal_cost_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Port, pilotage, towage, mooring, agency and canal cost of the voyage in EUR, summed from the
+        final disbursement account lines (line_amount_eur) of its calls
+      sensitivity: confidential
+      businessName: Port And Canal Cost Eur
+      businessDefinition: Port costs vary by call and by service, so the voyage result shows which port's charges
+        erode the margin; the disbursement lines explain each figure.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Port cost cannot be negative
+      labels:
+        example: '184300.00'
+        synonyms: port costs; disbursements
+    - name: commission_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Address and brokerage commissions on the voyage's revenue, in EUR, from the finance ledger's
+        voyage postings as the charter or booking terms set them
+      sensitivity: confidential
+      businessName: Commission Eur
+      businessDefinition: Commissions come off the margin before any decision is judged; a voyage fixed on a high
+        commission rate earns less than its freight suggests.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Commission cannot be negative
+      labels:
+        example: '36850.00'
+        synonyms: brokerage; address commission
+    - name: ets_cost_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'EU ETS cost of the voyage in EUR: in-scope emissions from the ship emissions ledger (DP378),
+        after the surrender phase-in for the emissions year, valued at the group''s allowance price (DP365)'
+      sensitivity: confidential
+      businessName: Ets Cost Eur
+      businessDefinition: The carbon cost of the voyage, which a speed or routing change lowers and a charter that
+        passes it on recovers; it grows with every EU leg.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: ETS cost cannot be negative
+      labels:
+        example: '58200.00'
+        synonyms: carbon cost; allowance cost
+    - name: voyage_cost_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Total voyage cost in EUR: bunker, port and canal, commission and EU ETS cost added together'
+      sensitivity: confidential
+      businessName: Voyage Cost Eur
+      businessDefinition: The cost base the margin is taken from; the bunker cost is inside it, so a fuel saving
+        is visible here as a lower cost.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Voyage cost cannot be negative
+      labels:
+        example: '556175.00'
+        synonyms: total cost; voyage expenses
+    - name: margin_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Voyage margin in EUR: revenue_eur less voyage_cost_eur; negative on a loss-making voyage'
+      sensitivity: confidential
+      businessName: Margin Eur
+      businessDefinition: What the voyage made or lost in money; the figure a speed, routing or waiting decision
+        is judged on.
+      labels:
+        example: '1286325.00'
+        synonyms: voyage margin; result
+    - name: sea_days
+      type: DECIMAL(10,2)
+      required: true
+      description: 'Days under way at sea: the voyage''s DP050 SEA_PASSAGE and CANAL_TRANSIT hours divided by 24'
+      sensitivity: internal
+      businessName: Sea Days
+      businessDefinition: The sailing time the speed decision buys; with port and waiting days it gives the days
+        the time-charter equivalent is spread over.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Days cannot be negative
+      labels:
+        example: '21.40'
+        synonyms: sea time days; days at sea
+    - name: port_days
+      type: DECIMAL(10,2)
+      required: true
+      description: 'Days in port operations: the voyage''s DP050 MANOEUVRING, AT_BERTH, SHIP_TO_SHIP, BUNKERING_CALL
+        and OTHER_NON_CARGO_CALL hours divided by 24'
+      sensitivity: internal
+      businessName: Port Days
+      businessDefinition: Time in port is when the cargo operation and the port costs run; a long port stay on a
+        short voyage shows in the margin at once.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Days cannot be negative
+      labels:
+        example: '4.20'
+        synonyms: port days; days in port
+    - name: waiting_days
+      type: DECIMAL(10,2)
+      required: true
+      description: 'Days at anchor, drifting or waiting for a canal: the voyage''s DP050 AT_ANCHOR, DRIFTING and
+        CANAL_WAITING hours divided by 24'
+      sensitivity: internal
+      businessName: Waiting Days
+      businessDefinition: Waiting is the cost a speed decision can trade; the waiting days show what slow steaming
+        to a berth time saved or missed.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Days cannot be negative
+      labels:
+        example: '1.10'
+        synonyms: anchorage days; waiting time
+    - name: voyage_days
+      type: DECIMAL(10,2)
+      required: true
+      description: 'Total days of the voyage: sea_days plus port_days plus waiting_days, the voyage''s span in the
+        DP050 ledger'
+      sensitivity: internal
+      businessName: Voyage Days
+      businessDefinition: The denominator of the time-charter equivalent per day, the headline rate bulk and tanker
+        operators compare across voyages.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Days cannot be negative
+      labels:
+        example: '26.70'
+        synonyms: total days; voyage duration
+    - name: reconciled_flag
+      type: BOOLEAN
+      required: true
+      description: True when revenue and cost agree to the ERP postings for the voyage; false while postings are
+        open or disputed
+      sensitivity: internal
+      businessName: Reconciled Flag
+      businessDefinition: Only reconciled results should set a charter rate or a bonus; an unreconciled margin is
+        an estimate and the flag says so.
+      labels:
+        example: 'true'
+        synonyms: reconciled; ERP agreed
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: voyage_result_record_key_unique
+        type: uniqueness
+        selector: voyage_result_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (voyage_result_id) must be unique per record.
+      - id: voyage_result_record_required_complete
+        type: completeness
+        selector: voyage_id,completed_date,revenue_basis_code,revenue_eur,bunker_cost_eur,port_and_canal_cost_eur,commission_eur,ets_cost_eur,voyage_cost_eur,margin_eur,sea_days,port_days,waiting_days,voyage_days,reconciled_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: voyage_result_record_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: voyage_result_record_voyage_result_id_valid
+        type: valid_values
+        selector: voyage_result_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VRS-[0-9]{8}$.
+      - id: voyage_result_record_revenue_basis_code_valid
+        type: valid_values
+        selector: revenue_basis_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INVOICED_CHARTER, ALLOCATED_FROM_BOOKINGS.'
+      - id: voyage_result_record_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: voyage_result_record_voyage_id_ref
+        type: valid_values
+        selector: voyage_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null voyage_id must exist in Voyage Register (DP032).
+      - id: voyage_result_cost_adds_up
+        type: accuracy
+        selector: voyage_cost_eur,bunker_cost_eur,port_and_canal_cost_eur,commission_eur,ets_cost_eur
+        threshold: 0.999
+        operator: '>='
+        severity: error
+        description: voyage_cost_eur equals bunker, port and canal, commission and ETS cost added together, and
+          margin_eur equals revenue_eur less voyage_cost_eur, to the cent.
+      - id: voyage_result_days_add_up
+        type: accuracy
+        selector: voyage_days,sea_days,port_days,waiting_days
+        threshold: 0.999
+        operator: '>='
+        severity: error
+        description: voyage_days equals sea_days plus port_days plus waiting_days, so the time-charter equivalent
+          is taken over the whole voyage.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-voyage
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-finance-controllers
+      - group:sl-chartering-managers
+      - group:sl-voyage-performance-analysts
+      - group:sl-pricing-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-voyage_operations-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Profit and loss of each completed voyage, with time-charter equivalent within the Voyage
+        Operations and Performance domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: voyage_result_record_semantic_model
+    description: 'Business semantics of Voyage Result Record (DP047) for analysts, BI tools and AI agents. Grain:
+      One row per completed voyage, in its current state until the voyage result is closed Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: completed_date
+    entities:
+    - name: voyage_result_id
+      type: primary
+      expr: voyage_result_id
+      description: Primary key. One row per completed voyage, in its current state until the voyage result is closed
+    - name: voyage_id
+      type: foreign
+      expr: voyage_id
+      description: References Voyage Register (DP032); joins to its primary entity of the same name. Voyage Register
+        (DP032) key of the completed voyage the result belongs to
+    dimensions:
+    - name: completed_date
+      type: time
+      expr: completed_date
+      description: Calendar date (UTC) the voyage completed, the business as-of date of the result and its partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: revenue_basis_code
+      type: categorical
+      expr: revenue_basis_code
+      description: 'How the revenue was obtained: INVOICED_CHARTER where freight, hire or demurrage was invoiced
+        for the voyage, ALLOCATED_FROM_BOOKINGS where a liner voyage''s revenue is allocated from the bookings it
+        carried'
+    measures:
+    - name: voyage_result_count
+      description: Count of distinct completed voyage results in the selection.
+      agg: count_distinct
+      expr: voyage_result_id
+      createMetric: false
+      aggTimeDimension: completed_date
+    - name: revenue_eur
+      description: Total voyage revenue in EUR across the selected voyages.
+      agg: sum
+      expr: revenue_eur
+      createMetric: false
+      aggTimeDimension: completed_date
+    - name: bunker_cost_eur
+      description: Total bunker cost in EUR across the selected voyages.
+      agg: sum
+      expr: bunker_cost_eur
+      createMetric: false
+      aggTimeDimension: completed_date
+    - name: ets_cost_eur
+      description: Total EU ETS cost in EUR across the selected voyages.
+      agg: sum
+      expr: ets_cost_eur
+      createMetric: false
+      aggTimeDimension: completed_date
+    - name: margin_eur
+      description: Total voyage margin in EUR across the selected voyages; a sum of money, never of rates.
+      agg: sum
+      expr: margin_eur
+      createMetric: false
+      aggTimeDimension: completed_date
+    - name: voyage_days
+      description: Total days across the selected voyages, the denominator of the time-charter equivalent.
+      agg: sum
+      expr: voyage_days
+      createMetric: false
+      aggTimeDimension: completed_date
+    metrics:
+    - name: time_charter_equivalent_eur_per_day
+      description: Margin per voyage day in EUR across the selection, the time-charter equivalent; a ratio of totals,
+        never an average of voyage rates.
+      type: ratio
+      numerator: margin_eur
+      denominator: voyage_days
+      owner: sl-voyage
+    - name: unreconciled_voyage_count
+      description: Completed voyages whose revenue or cost is not yet agreed to the ERP; their margins are estimates
+        and should not set rates.
+      type: simple
+      measure: voyage_result_count
+      filter: reconciled_flag = false
+      owner: sl-voyage
+    - name: liner_allocated_voyage_count
+      description: Liner voyages whose revenue is allocated from bookings rather than invoiced, the voyages whose
+        margin is an estimate.
+      type: simple
+      measure: voyage_result_count
+      filter: revenue_basis_code = 'ALLOCATED_FROM_BOOKINGS'
+      owner: sl-voyage
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per completed voyage, in its current state until the voyage result is closed
+      ai-instructions: 'One row per completed voyage result; join on voyage_result_id. Sum money and days, but never
+        average a rate: use time_charter_equivalent_eur_per_day. Treat ALLOCATED_FROM_BOOKINGS revenue as an estimate
+        and filter unreconciled_voyage_count before quoting a margin. Figures are commercial and confidential: give
+        totals and ranges to the commercial team, not a single charter''s economics outside it.'
+      ai-example-questions: What was the time-charter equivalent per day across voyages completed in November 2026?
+        | Which completed voyages of vessel VSL-000412 are still unreconciled to the ERP? | How much EU ETS cost
+        did voyages with allocated liner revenue carry last quarter?
+      ai-synonyms: Voyage P&L; Voyage Margin Record; Voyage Result Book; TCE Record
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp047_voyage_result_record.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: bronze.sl_voyage_operations.voyage_register_v1
+  exposeId: voyage_register
+  versionConstraint: ^1.0.0
+  purpose: Voyage master, which sets the completed voyage, its ship and its charter or service.
+  tags:
+  - derivation-input
+- productId: silver.sl_voyage_operations.bunker_stem_register_v1
+  exposeId: bunker_stem_register
+  versionConstraint: ^1.0.0
+  purpose: Delivered bunker stems whose cost_eur, on the voyage's port calls, is the voyage's bunker cost.
+  tags:
+  - derivation-input
+- productId: silver.sl_voyage_operations.port_disbursement_account_register_v1
+  exposeId: port_disbursement_account_register
+  versionConstraint: ^1.0.0
+  purpose: 'Final disbursement account lines in EUR (line_amount_eur) of the voyage''s calls: the port and canal
+    cost.'
+  tags:
+  - derivation-input
+- productId: silver.sl_voyage_operations.voyage_days_ledger_v1
+  exposeId: voyage_days_ledger
+  versionConstraint: ^1.0.0
+  purpose: 'Voyage days ledger: the voyage''s closed activity periods, summed into sea, port and waiting hours and
+    divided by 24 for sea_days, port_days and waiting_days.'
+  tags:
+  - derivation-input
+- productId: bronze.sl_ports_terminals.port_call_register_v1
+  exposeId: port_call_register
+  versionConstraint: ^1.0.0
+  purpose: The voyage's port calls, on which the bunker stems (DP042) delivered to the voyage are found.
+  tags:
+  - derivation-input
+- productId: silver.sl_emissions.ship_emissions_ledger_v1
+  exposeId: ship_emissions_ledger
+  versionConstraint: ^1.0.0
+  purpose: 'Ship emissions of the voyage''s legs and port stays with their EU ETS share: the in-scope tonnes the
+    ETS cost is priced on.'
+  tags:
+  - derivation-input
+- productId: bronze.sl_emissions.carbon_price_series_v1
+  exposeId: carbon_price_series
+  versionConstraint: ^1.0.0
+  purpose: 'EU allowance price series: the price per tonne CO2e the in-scope emissions are valued at.'
+  tags:
+  - derivation-input
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_chartering_commercial.fleet_employment_schedule_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_chartering_commercial.pool_distribution_statement_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_voyage_operations.voyage_register_v1
+    exposeId: voyage_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_voyage_operations.bunker_stem_register_v1
+    exposeId: bunker_stem_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_voyage_operations.port_disbursement_account_register_v1
+    exposeId: port_disbursement_account_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_voyage_operations.voyage_days_ledger_v1
+    exposeId: voyage_days_ledger
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_ports_terminals.port_call_register_v1
+    exposeId: port_call_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_emissions.ship_emissions_ledger_v1
+    exposeId: ship_emissions_ledger
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_emissions.carbon_price_series_v1
+    exposeId: carbon_price_series
+    relationship: aggregation
+    tags:
+    - derivation-input
+  labels:
+    upstream-systems: Derived in the lakehouse (dbt, daily) from the voyage, bunker stem, disbursement, leg, port
+      call and ship emissions registers and the carbon price series; revenue and commission from the finance ledger's
+      voyage postings, read as a dbt source
+    taxonomy-lineage: Finance ledger voyage postings, DP032, DP042, DP043, DP050, DP126, DP365, DP378 -> DP047 ->
+      DP078 and the voyage-margin views; also read by DP082
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-voyage
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp047_voyage_result_record.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp047_voyage_result_record.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-chartering-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-voyage-performance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-pricing-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-voyage_operations-pipeline
+    permissions:
+    - write
+    - insert
+    - update

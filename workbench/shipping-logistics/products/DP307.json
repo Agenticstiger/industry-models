@@ -1,0 +1,319 @@
+{
+ "ref": "DP307",
+ "name": "Air Allotment Utilisation Ledger",
+ "layer": "silver",
+ "schema_name": "air_cargo",
+ "table": "air_allotment_utilisation_ledger",
+ "domain": "Air Cargo",
+ "domain_code": "air_cargo",
+ "subdomain": "Air Capacity",
+ "capability": "air space the group holds, books, tenders, flies and releases, measured per flight leg",
+ "value_stream": "Operations",
+ "owner_team": "sl-air",
+ "grain": "One row per allotment line per dated flight leg, with the weight held, booked, tendered, flown and released against the release deadline",
+ "description": "Ledger of how the group uses the air space it buys from airlines: one row per allotment line per dated flight leg, with the weight held, the weight the desk booked and tendered into it, the weight and volume the airline flew for it, the weight released and when, whether unused space went back before the deadline, the EUR charge for unused space and whether the leg reconciles to waybills. Capacity managers and freight auditors use it to renew allotments and check each penalty against flown weight.",
+ "business_value": "Without a per-leg ledger the group pays for unused allotment space it never sees: penalties for late or missed releases go unchallenged, and allotment renewals are argued from memory instead of flown weight.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "capacity-and-yield-managers",
+  "air-cargo-operators",
+  "freight-auditors",
+  "finance-controllers",
+  "ai-agents"
+ ],
+ "standards": [
+  "IATA SSIM (schedule field names only)",
+  "IATA ONE Record 3.3.0"
+ ],
+ "upstream_systems": "Derived daily in dbt from the Air Capacity Allotment Register (DP308), the Air Flight Leg Register (DP311), the Air Flight Manifest Stream (DP454) and ECB rates (DP407), with the air contract system's per-leg bookings and releases (an unmastered daily extract)",
+ "taxonomy_lineage": "Air contract system, DP308, DP311, DP454, DP407 -> DP307 -> DP318",
+ "sectors": [
+  "air-cargo"
+ ],
+ "partition_by": [
+  "flight_date"
+ ],
+ "unique": [
+  "utilisation_id",
+  "air_allotment_id",
+  "dated_flight_leg_id"
+ ],
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Daily dbt model on Databricks: takes the air contract system's bookings, handovers and releases per allotment line and dated leg (a daily extract with no product of its own in R1), adds the held weight, release deadline and penalty terms of the DP308 line, takes flown weight and volume from the DP454 lines of the master and direct waybills booked on that allotment (a waybill booked on two lines of one leg counts on the hard block first), converts the penalty to EUR at the DP407 ECB reference rate of the flight date, and rebuilds the last 14 days.",
+ "consumes": [
+  [
+   "DP308",
+   "Allotment agreement lines: the space held per operating day, the release deadline hours and the penalty terms each dated leg is measured against."
+  ],
+  [
+   "DP454",
+   "Manifest lines of the waybills booked on each allotment: the only source of flown weight and volume per leg."
+  ],
+  [
+   "DP407",
+   "ECB euro reference rates (rate type ECB_REFERENCE) on the flight date, used to convert the penalty to EUR."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "utilisation_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Group surrogate for one allotment line on one dated flight leg (AUL- and nine digits), stable across daily rebuilds",
+   "bd": "The one key a utilisation review, a penalty dispute or a renewal decision points at for an allotment on a given flight, so the same space is never counted twice.",
+   "example": "AUL-000412771",
+   "syn": "utilisation key; allotment use key; ledger key",
+   "regex": "^AUL-[0-9]{9}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "air_allotment_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP308.air_allotment_id",
+   "sens": "internal",
+   "desc": "Allotment agreement line the space is held under, from the Air Capacity Allotment Register (DP308)",
+   "bd": "Names the airline contract and the release deadline the leg is judged against, so penalties trace to the agreed terms.",
+   "example": "AAL-2026-000412",
+   "syn": "allotment id; block space id; allotment key",
+   "semanticType": "identifier",
+   "regex": "^AAL-[0-9]{4}-[0-9]{6}$"
+  },
+  {
+   "name": "dated_flight_leg_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP311.dated_flight_leg_id",
+   "sens": "internal",
+   "desc": "Dated flight leg the allotment space is used on, from the Air Flight Leg Register",
+   "bd": "Ties held, tendered and flown weight to the one flight they belong to, so codeshare numbers and UTC dates cannot split a flight.",
+   "example": "DFL-20261207-000412",
+   "syn": "flight leg id; dated flight; flight key",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "flight_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Scheduled departure date of the dated flight leg in local time at the origin airport; the partition key",
+   "bd": "Places the space use on the day the flight operated, which is the day allotment renewals and penalties are reported for.",
+   "example": "2026-12-07",
+   "syn": "flight day; departure date; operating date"
+  },
+  {
+   "name": "held_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Booked weight cannot be negative",
+   "desc": "Weight of space the allotment line holds on this leg in kilograms: the DP308 held weight for the operating day",
+   "bd": "The space the group pays for on this leg; the base against which booked, flown and released weight show whether the commitment was used.",
+   "example": "5200.000",
+   "syn": "held space; allotted weight; block weight"
+  },
+  {
+   "name": "booked_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Weight the air desk booked on the leg against the allotment in kilograms, from the air contract system's bookings at departure",
+   "bd": "How much of the held space the desk sold: booked below held before the deadline is space to release; booked above held is cargo at risk of offload.",
+   "example": "5050.000",
+   "syn": "booked weight; sold into allotment; booked kg",
+   "range": ">= 0"
+  },
+  {
+   "name": "tendered_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Tendered weight cannot be negative",
+   "desc": "Weight the group handed over to the airline against the allotment on this leg in kilograms, as the air contract system records the handover",
+   "bd": "What the group actually delivered into the allotment; booked weight not tendered is a no-show the airline may still charge for.",
+   "example": "4870.500",
+   "syn": "tendered weight; weight handed over; tendered kg"
+  },
+  {
+   "name": "flown_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Flown weight cannot be negative",
+   "desc": "Weight the airline manifested as carried on this leg for the waybills booked on the allotment, in kilograms (DP454)",
+   "bd": "The weight the airline actually flew for the group; the independent check on tendered weight and the basis for judging the penalty.",
+   "example": "4844.000",
+   "syn": "flown weight; manifested weight; carried kg"
+  },
+  {
+   "name": "flown_volume_m3",
+   "type": "DECIMAL(18,3)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Volume the airline manifested on this leg for the waybills booked on the allotment, in cubic metres (DP454); null where the manifest states none",
+   "bd": "Light or bulky cargo fills an allotment by volume first, so flown against held volume shows a block that is full by space while its weight fill looks low.",
+   "example": "21.400",
+   "syn": "flown volume; manifested cubic metres",
+   "range": ">= 0"
+  },
+  {
+   "name": "released_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Released weight cannot be negative",
+   "desc": "Weight of held space handed back to the airline on this leg in kilograms, from the air contract system's release records; zero when nothing was released",
+   "bd": "Space given back in time is not charged; space given back late or not at all is the unused cost the penalty recovers.",
+   "example": "329.500",
+   "syn": "released space; returned space; released kg"
+  },
+  {
+   "name": "release_deadline_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time in UTC after which unused space can no longer be released without penalty: the leg's scheduled departure less the DP308 release deadline hours",
+   "bd": "The line between space the group can still return free and space it pays for; every release is judged against it.",
+   "example": "2026-12-05T18:00:00Z",
+   "syn": "release deadline; release cut-off; cut-off time"
+  },
+  {
+   "name": "released_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Time in UTC the released space was handed back to the airline; null when nothing was released",
+   "bd": "Proves when the group gave the space back, which is what an airline disputes when it bills unused space.",
+   "example": "2026-12-05T16:30:00Z",
+   "syn": "release time; hand-back time; released at"
+  },
+  {
+   "name": "released_before_deadline_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "desc": "True when space the leg did not use was handed back at or before the release deadline, or no space was left unused; false when unused space was released late or not at all",
+   "bd": "Separates legs where release discipline held, which cost nothing, from legs where the group pays for empty space; it drives the on-time release share.",
+   "example": "true",
+   "syn": "on-time release flag; released in time; timely release"
+  },
+  {
+   "name": "unused_space_penalty_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Penalty cannot be negative",
+   "desc": "Charge in EUR for held space neither used nor released in time: unused kilograms times the DP308 penalty per kg, converted at the DP407 ECB rate of the flight date",
+   "bd": "The cash cost of over-committed space; freight audit checks it against flown weight before the group accepts the airline's invoice.",
+   "example": "1840.00",
+   "syn": "unused space charge; no-show penalty; penalty eur"
+  },
+  {
+   "name": "reconciled_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the tendered weight on the leg has been matched to issued air waybills in the forwarding system",
+   "bd": "Only reconciled legs can be used to argue a penalty or a renewal, because unmatched weight may belong to another consignment.",
+   "example": "true",
+   "syn": "reconciled flag; matched to waybills; waybill match flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "utilisation_count",
+   "agg": "count_distinct",
+   "expr": "utilisation_id",
+   "desc": "Count of distinct allotment-leg rows in the selection."
+  },
+  {
+   "name": "held_kg_total",
+   "agg": "sum",
+   "expr": "held_weight_kg",
+   "desc": "Kilograms held on the selected allotment legs; each leg's space is held once, so legs and days add up."
+  },
+  {
+   "name": "booked_kg_total",
+   "agg": "sum",
+   "expr": "booked_weight_kg",
+   "desc": "Kilograms the desk booked against the selected allotment legs."
+  },
+  {
+   "name": "tendered_kg_total",
+   "agg": "sum",
+   "expr": "tendered_weight_kg",
+   "desc": "Kilograms handed over to the airlines against the selected allotment legs."
+  },
+  {
+   "name": "flown_kg_total",
+   "agg": "sum",
+   "expr": "flown_weight_kg",
+   "desc": "Kilograms flown on the selected allotment legs, per the airline manifest."
+  },
+  {
+   "name": "flown_m3_total",
+   "agg": "sum",
+   "expr": "flown_volume_m3",
+   "desc": "Cubic metres flown on the selected allotment legs where the manifest states volume."
+  },
+  {
+   "name": "released_kg_total",
+   "agg": "sum",
+   "expr": "released_weight_kg",
+   "desc": "Kilograms handed back on the selected allotment legs."
+  },
+  {
+   "name": "unused_space_penalty_total_eur",
+   "agg": "sum",
+   "expr": "unused_space_penalty_eur",
+   "desc": "EUR charged for unused space across the selected allotment legs."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "released_before_deadline_count",
+   "type": "simple",
+   "measure": "utilisation_count",
+   "filter": "released_before_deadline_flag = true",
+   "desc": "Allotment legs where unused space was released at or before the deadline, or no space was left unused."
+  },
+  {
+   "name": "released_before_deadline_share",
+   "type": "ratio",
+   "numerator": "released_before_deadline_count",
+   "denominator": "utilisation_count",
+   "desc": "Share of allotment legs where unused space went back before the deadline or none was left; low values mean the desk pays for space it holds and does not use."
+  },
+  {
+   "name": "flown_to_held_ratio",
+   "type": "ratio",
+   "numerator": "flown_kg_total",
+   "denominator": "held_kg_total",
+   "desc": "Flown weight over held weight across the selection; below 1 is space paid for and not flown."
+  },
+  {
+   "name": "penalty_cost_eur",
+   "type": "simple",
+   "measure": "unused_space_penalty_total_eur",
+   "desc": "Euro charged for unused allotment space; the cost the allotment review tries to bring down."
+  }
+ ],
+ "ai_instructions": "One row per allotment line per dated flight leg; count rows with count distinct. Held is the space bought, booked what the desk sold into it, flown what the airline manifested. Add kilograms across legs, and read flown to held as a ratio of totals, never a sum of per-leg ratios. Held weight, releases and penalties are confidential: quote totals outside the air desk.",
+ "ai_questions": "Which airlines had the lowest share of allotment legs released before the deadline on the group's Asia-Europe lanes in November 2026? | How much did the group pay in unused-space penalties on freighter allotments last quarter? | Which allotment legs departing this week have held weight that exceeds flown weight by more than a tenth?",
+ "ai_synonyms": "Allotment Utilisation Ledger; Air Space Utilisation; Block Space Usage"
+}

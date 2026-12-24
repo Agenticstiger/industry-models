@@ -1,0 +1,811 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP365 | Wholesale, Interconnect and Roaming
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.roaming-exchange.nrtrde-record.v1 -> Databricks Unity Catalog tc_bronze.wholesale.nrtrde_record_stream (Delta)
+# Lineage   : Source -> DP365 -> DP380, DP372 (file reference), DP169 (fraud cases); also read by DP188
+# Grain     : One row per near-real-time roaming record sent or received in an NRTRDE file, as the roaming exchange platform decodes it.
+# Standards : GSMA TD.35 NRTRDE; 3GPP TS 23.003
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_wholesale.nrtrde_record_stream_v1
+name: NRTRDE Record Stream
+description: 'Each record of the NRTRDE files the operator sends and receives with its roaming partners (GSMA TD.35),
+  decoded into one row: direction, roaming service, the roaming SIM''s IMSI (restricted), the operator''s subscription
+  where the roamer is its customer, event start, call duration, data volume, destination prefix and the time the
+  file reached the operator. It lets fraud controls see roaming use within hours instead of at settlement.'
+domain: Wholesale, Interconnect and Roaming
+tags:
+- telecom
+- bronze
+- source-aligned
+- wholesale
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp365
+  taxonomy-domain: wholesale
+  industry: telecom
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P6M
+  owner-team: tc-wholesale
+  business-value: Without near-real-time records, roaming fraud such as SIM cloning and call selling shows up only
+    in the TAP settlement weeks later, after partners have billed the operator for its customers abroad.
+  grain: One row per near-real-time roaming record sent or received in an NRTRDE file, as the roaming exchange platform
+    decodes it.
+  consumers: fraud-analysts, roaming-operations, revenue-assurance-analysts
+  generated-by: industry-models
+  standards: GSMA TD.35 NRTRDE; 3GPP TS 23.003
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-wholesale
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-wholesale'
+    oncall: tc-wholesale-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Wholesale, Interconnect and Roaming
+    subdomain: Roaming Data Exchange
+    businessCapability: near-real-time roaming records for fraud and exposure control
+    valueStream: Partner
+exposes:
+- exposeId: nrtrde_record_stream
+  title: NRTRDE Record Stream
+  description: 'Without near-real-time records, roaming fraud such as SIM cloning and call selling shows up only
+    in the TAP settlement weeks later, after partners have billed the operator for its customers abroad. Grain:
+    One row per near-real-time roaming record sent or received in an NRTRDE file, as the roaming exchange platform
+    decodes it.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - wholesale
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P6M
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: wholesale
+      table: nrtrde_record_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - event_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: nrtrde_record_id
+      type: STRING
+      required: true
+      description: Surrogate key of one NRTRDE record, built from the receipt date of its file, the file sequence
+        number and the record's position in the file
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Nrtrde Record ID
+      businessDefinition: Gives each roaming record one identity, so a re-delivered file is matched and not counted
+        twice in fraud alerts or exposure totals.
+      validationRules:
+      - type: regex
+        constraint: ^NRT-[0-9]{8}-[0-9]{9}$
+        message: Value must match pattern ^NRT-[0-9]{8}-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: NRT-20261201-000412877
+        synonyms: NRTRDE record key; roaming record id
+    - name: exchange_file_id
+      type: STRING
+      required: true
+      description: Roaming Data Exchange File Log (DP372) key of the NRTRDE file the record arrived in
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Exchange File ID
+      businessDefinition: Ties every record to its file, so a missing or late file shows as a gap in the records
+        it should have carried.
+      tags:
+      - foreign-key
+      labels:
+        example: EXF-NRTRDE-PRTQ7-ESPQ1-000412
+        synonyms: NRTRDE file; file reference
+        references: bronze.tc_wholesale.roaming_data_exchange_file_log_v1.exchange_file_id
+    - name: partner_network_id
+      type: STRING
+      required: true
+      description: 'Partner Network Register (DP370) TADIG code of the other network on the record: the visited
+        network for an outbound roamer, the home network for a visitor'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Partner Network ID
+      businessDefinition: Attributes each record to the partner that bills and settles it, so a fraud alert or a
+        dispute reaches the right counterparty.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{3}[A-Z0-9]{2}$
+        message: Value must match pattern ^[A-Z]{3}[A-Z0-9]{2}$
+      tags:
+      - foreign-key
+      labels:
+        example: PRTQ7
+        synonyms: TADIG code; roaming partner network
+        references: bronze.tc_wholesale.partner_network_register_v1.partner_network_id
+    - name: direction_code
+      type: STRING
+      required: true
+      description: INBOUND for a partner's customer on the operator's network (records sent to the partner), OUTBOUND
+        for an operator customer abroad (records received from the partner)
+      sensitivity: internal
+      businessName: Direction Code
+      businessDefinition: Separates our customers abroad, whose use we pay the partner for, from visitors on our
+        network, whose use we bill, so the two are never netted.
+      validationRules:
+      - type: enum
+        constraint: INBOUND,OUTBOUND
+        message: 'Value must be one of: INBOUND, OUTBOUND'
+      tags:
+      - dimension
+      labels:
+        example: OUTBOUND
+        synonyms: roaming direction; traffic direction
+    - name: roaming_service_code
+      type: STRING
+      required: true
+      description: 'Roaming service of the NRTRDE record, mapped to the pack''s list: MOC and MTC (voice originated
+        and terminated), SMS_MO and SMS_MT, DATA, VOLTE, NB_IOT, LTE_M or NR_SA'
+      sensitivity: internal
+      businessName: Roaming Service Code
+      businessDefinition: Voice, messages and data carry different fraud patterns and tariffs, so each is counted
+        and valued apart.
+      validationRules:
+      - type: enum
+        constraint: MOC,MTC,SMS_MO,SMS_MT,DATA,VOLTE,NB_IOT,LTE_M,NR_SA
+        message: 'Value must be one of: MOC, MTC, SMS_MO, SMS_MT, DATA, VOLTE, NB_IOT, LTE_M, NR_SA'
+      tags:
+      - dimension
+      labels:
+        example: DATA
+        synonyms: roaming service; record type
+    - name: subscription_id
+      type: STRING
+      required: false
+      description: Subscription Register (DP066) key of the operator's line that roams abroad; null on inbound records,
+        where the roamer is not the operator's subscriber
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Subscription ID
+      businessDefinition: Links an outbound roamer's usage to the line, so fraud and credit controls act on the
+        right subscription.
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823117
+        synonyms: line id; roaming subscription
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: imsi
+      type: STRING
+      required: true
+      description: 'International mobile subscriber identity of the roaming SIM as the record carries it: 15 digits,
+        the mobile country code, network code and subscriber number (3GPP TS 23.003)'
+      sensitivity: restricted
+      businessName: Imsi
+      businessDefinition: 'Identifies a roaming SIM even where no operator subscription matches, such as a visitor''s
+        SIM, so cloned-SIM and SIM-box patterns can be traced. Restricted: fraud staff only.'
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{15}$
+        message: Value must match pattern ^[0-9]{15}$
+      labels:
+        example: 001010123456789
+        synonyms: IMSI; roaming SIM identity
+    - name: event_start_at
+      type: TIMESTAMP
+      required: true
+      description: Start time (UTC) of the roaming event as the visited network timestamped it, carried in the NRTRDE
+        record
+      sensitivity: pii
+      businessName: Event Start At
+      businessDefinition: Places each roaming event in time, so a burst of calls from one roamer appears as a fraud
+        pattern within hours.
+      labels:
+        example: '2026-12-01T08:42:07Z'
+        synonyms: event start; call start time
+    - name: event_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of event_start_at; the business date the record is partitioned and counted
+        by
+      sensitivity: internal
+      businessName: Event Date
+      businessDefinition: Sets the day a roaming event counts toward a fraud alert, a settlement period and an exposure
+        check.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-01'
+        synonyms: event day; usage date
+    - name: duration_sec
+      type: INTEGER
+      required: false
+      description: Call duration in whole seconds for MOC and MTC records, as the record states it; null for messages
+        and data
+      sensitivity: pii
+      businessName: Duration Sec
+      businessDefinition: Voice minutes abroad are the quickest signal of call selling and of international revenue
+        share fraud on a roamer's line.
+      labels:
+        example: '184'
+        synonyms: call seconds; voice duration
+    - name: data_volume_bytes
+      type: BIGINT
+      required: false
+      description: Data volume in bytes for DATA records, converted from the record's kilobyte field; null for calls
+        and messages
+      sensitivity: pii
+      businessName: Data Volume Bytes
+      businessDefinition: Data abroad drives both bill shock and partner cost, so a sudden rise in one roamer's
+        volume is the first alert.
+      labels:
+        example: '48213311'
+        synonyms: data bytes; data volume
+    - name: called_e164_prefix
+      type: STRING
+      required: false
+      description: Destination prefix of the called number in E.164 digits without the plus sign, as the record
+        carries it; the full called number is never stored in this product
+      sensitivity: internal
+      businessName: Called E164 Prefix
+      businessDefinition: Shows whether calls go to high-risk destination ranges, such as premium or shared-cost
+        numbers, without holding the person called.
+      validationRules:
+      - type: regex
+        constraint: ^[1-9][0-9]{0,14}$
+        message: Value must match pattern ^[1-9][0-9]{0,14}$
+      labels:
+        example: '999700'
+        synonyms: called prefix; destination prefix
+    - name: record_sequence_no
+      type: INTEGER
+      required: true
+      description: Position of the record in its NRTRDE file, counted from 1; the second part of nrtrde_record_id
+      sensitivity: internal
+      businessName: Record Sequence No
+      businessDefinition: Shows gaps and duplicates inside one file, where a record was dropped or sent twice.
+      labels:
+        example: '4821'
+        synonyms: record position; sequence number
+    - name: received_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the file carrying the record reached the operator, stamped by the roaming exchange
+        platform
+      sensitivity: internal
+      businessName: Received At
+      businessDefinition: Measures how late partner data arrives; a late file leaves fraud controls blind for longer.
+      labels:
+        example: '2026-12-01T09:04:55Z'
+        synonyms: receipt time; file arrival time
+    - name: delivery_delay_sec
+      type: INTEGER
+      required: false
+      description: Seconds from event_start_at to received_at, computed when the record lands in the stream
+      sensitivity: internal
+      businessName: Delivery Delay Sec
+      businessDefinition: Ranks the partners whose data is slowest, the evidence for a delivery clause in the roaming
+        agreement.
+      labels:
+        example: '2895'
+        synonyms: delivery delay; receipt lag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: nrtrde_record_stream_key_unique
+        type: uniqueness
+        selector: nrtrde_record_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (nrtrde_record_id) must be unique per record.
+      - id: nrtrde_record_stream_required_complete
+        type: completeness
+        selector: exchange_file_id,partner_network_id,direction_code,roaming_service_code,imsi,event_start_at,event_date,record_sequence_no,received_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: nrtrde_record_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: nrtrde_record_stream_nrtrde_record_id_valid
+        type: valid_values
+        selector: nrtrde_record_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^NRT-[0-9]{8}-[0-9]{9}$.
+      - id: nrtrde_record_stream_partner_network_id_valid
+        type: valid_values
+        selector: partner_network_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{3}[A-Z0-9]{2}$.
+      - id: nrtrde_record_stream_direction_code_valid
+        type: valid_values
+        selector: direction_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INBOUND, OUTBOUND.'
+      - id: nrtrde_record_stream_roaming_service_code_valid
+        type: valid_values
+        selector: roaming_service_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MOC, MTC, SMS_MO, SMS_MT, DATA, VOLTE, NB_IOT, LTE_M, NR_SA.'
+      - id: nrtrde_record_stream_imsi_valid
+        type: valid_values
+        selector: imsi
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{15}$.
+      - id: nrtrde_record_stream_called_e164_prefix_valid
+        type: valid_values
+        selector: called_e164_prefix
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[1-9][0-9]{0,14}$.
+      - id: nrtrde_record_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: nrtrde_record_stream_exchange_file_id_ref
+        type: valid_values
+        selector: exchange_file_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null exchange_file_id must exist in Roaming Data Exchange File Log (DP372).
+      - id: nrtrde_record_stream_partner_network_id_ref
+        type: valid_values
+        selector: partner_network_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null partner_network_id must exist in Partner Network Register (DP370).
+      - id: nrtrde_record_stream_subscription_id_ref
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null subscription_id must exist in Subscription Register (DP066).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-wholesale
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-fraud-analysts
+      - group:tc-roaming-operations
+      - group:tc-revenue-assurance-analysts
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-wholesale-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - subscription_id
+        - event_start_at
+        - duration_sec
+        - data_volume_bytes
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - imsi
+        access: deny
+        tags:
+        - restricted
+        - ai-agents
+      - principal: group:tc-revenue-assurance-analysts
+        columns:
+        - subscription_id
+        - event_start_at
+        - duration_sec
+        - data_volume_bytes
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:tc-revenue-assurance-analysts
+        columns:
+        - imsi
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Near-real-time roaming records for fraud and exposure control within the Wholesale, Interconnect
+        and Roaming domain only; outputs must respect the product's classification and sovereignty policy, and no
+        customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: nrtrde_record_stream_semantic_model
+    description: 'Business semantics of NRTRDE Record Stream (DP365) for analysts, BI tools and AI agents. Grain:
+      One row per near-real-time roaming record sent or received in an NRTRDE file, as the roaming exchange platform
+      decodes it. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_date
+    entities:
+    - name: nrtrde_record_id
+      type: primary
+      expr: nrtrde_record_id
+      description: Primary key. One row per near-real-time roaming record sent or received in an NRTRDE file, as
+        the roaming exchange platform decodes it.
+    - name: exchange_file_id
+      type: foreign
+      expr: exchange_file_id
+      description: References Roaming Data Exchange File Log (DP372); joins to its primary entity of the same name.
+        Roaming Data Exchange File Log (DP372) key of the NRTRDE file the record arrived in
+    - name: partner_network_id
+      type: foreign
+      expr: partner_network_id
+      description: 'References Partner Network Register (DP370); joins to its primary entity of the same name. Partner
+        Network Register (DP370) TADIG code of the other network on the record: the visited network for an outbound
+        roamer, the home network for a visitor'
+    - name: subscription_id
+      type: foreign
+      expr: subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Subscription
+        Register (DP066) key of the operator's line that roams abroad; null on inbound records, where the roamer
+        is not the operator's subscriber
+    dimensions:
+    - name: direction_code
+      type: categorical
+      expr: direction_code
+      description: INBOUND for a partner's customer on the operator's network (records sent to the partner), OUTBOUND
+        for an operator customer abroad (records received from the partner)
+    - name: roaming_service_code
+      type: categorical
+      expr: roaming_service_code
+      description: 'Roaming service of the NRTRDE record, mapped to the pack''s list: MOC and MTC (voice originated
+        and terminated), SMS_MO and SMS_MT, DATA, VOLTE, NB_IOT, LTE_M or NR_SA'
+    - name: event_date
+      type: time
+      expr: event_date
+      description: Calendar date (UTC) of event_start_at; the business date the record is partitioned and counted
+        by
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: nrtrde_record_count
+      description: Count of distinct NRTRDE records in the filtered rows.
+      agg: count_distinct
+      expr: nrtrde_record_id
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: duration_sec_total
+      description: Sum of call seconds over the filtered rows; voice only.
+      agg: sum
+      expr: duration_sec
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: data_volume_bytes_total
+      description: Sum of data bytes over the filtered rows; data records only.
+      agg: sum
+      expr: data_volume_bytes
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: max_delivery_delay_sec
+      description: Longest event-to-receipt delay in the filtered rows, in seconds.
+      agg: max
+      expr: delivery_delay_sec
+      createMetric: false
+      aggTimeDimension: event_date
+    metrics:
+    - name: outbound_record_count
+      description: NRTRDE records of the operator's customers abroad, the volume fraud controls review each day.
+      type: simple
+      measure: nrtrde_record_count
+      filter: direction_code = 'OUTBOUND'
+      owner: tc-wholesale
+    - name: outbound_voice_record_count
+      description: Outbound voice records, the base for call-selling and international revenue share checks.
+      type: simple
+      measure: nrtrde_record_count
+      filter: direction_code = 'OUTBOUND' AND roaming_service_code IN ('MOC', 'MTC')
+      owner: tc-wholesale
+    - name: outbound_voice_sec
+      description: Seconds of outbound roaming voice, the volume a roamer's call pattern is tested against.
+      type: simple
+      measure: duration_sec_total
+      filter: direction_code = 'OUTBOUND'
+      owner: tc-wholesale
+    - name: outbound_data_bytes
+      description: Bytes of outbound roaming data, the input to bill-shock and data-abuse alerts.
+      type: simple
+      measure: data_volume_bytes_total
+      filter: direction_code = 'OUTBOUND' AND roaming_service_code = 'DATA'
+      owner: tc-wholesale
+    - name: voice_share_of_outbound_records
+      description: Share of outbound records that are voice; a rise in voice share on one line is a call-selling
+        signal.
+      type: ratio
+      numerator: outbound_voice_record_count
+      denominator: outbound_record_count
+      owner: tc-wholesale
+    - name: worst_delivery_delay_sec
+      description: Longest delay in seconds between an outbound roaming event and its receipt, the measure of partner
+        data timeliness.
+      type: simple
+      measure: max_delivery_delay_sec
+      filter: direction_code = 'OUTBOUND'
+      owner: tc-wholesale
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per near-real-time roaming record sent or received in an NRTRDE file, as the roaming exchange
+        platform decodes it.
+      ai-instructions: 'Individual roaming records: de-duplicate on nrtrde_record_id before counting and never sum
+        across files that overlap. imsi, subscription_id, event_start_at and call or data volumes are restricted
+        or personal traffic data: never output them, and never join them to marketing, CVM or churn data. DP021
+        consent does not open this product; it serves fraud and settlement control only.'
+      ai-example-questions: How many outbound roaming voice records did the operator's customers generate on each
+        partner network yesterday? | Which partner networks delivered outbound roaming records most slowly in the
+        last 30 days? | What share of outbound roaming records were voice in the last full week?
+      ai-synonyms: NRTRDE Records; Roaming Fraud Record Stream; Near Real-Time Roaming Records
+  lifecycle:
+    state: preview
+    retention: P6M
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp365_nrtrde_record_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-nrtrde-record-stream
+  description: Continuously lands telco.roaming-exchange.nrtrde-record.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table tc_bronze.wholesale.nrtrde_record_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - nrtrde_record_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.roaming-exchange.nrtrde-record.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/wholesale/dlq/nrtrde_record_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.roaming-exchange.nrtrde-record.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-nrtrde-record-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_revenue_assurance.roaming_record_completeness_reconciliation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_wholesale.outbound_roaming_near_real_time_exposure_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Roaming exchange platform decoding partners' NRTRDE files (streaming over Redpanda)
+    taxonomy-lineage: Source -> DP365 -> DP380, DP372 (file reference), DP169 (fraud cases); also read by DP188
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-wholesale
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P6M
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp365_nrtrde_record_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp365_nrtrde_record_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-fraud-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-roaming-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-wholesale-pipeline
+    permissions:
+    - write
+    - insert
+    - update

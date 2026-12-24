@@ -1,0 +1,366 @@
+{
+ "ref": "DP066",
+ "name": "Waiting List Validation Worklist",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "waiting_list_validation_worklist",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Waiting Lists and Pathway Clocks",
+ "capability": "flagging waiting list entries for administrative and clinical validation",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per open waiting list entry flagged for validation in a weekly validation run (entry plus run date, the DP052 census date), with its main flag reason, wait and guarantee position, and the validation outcome that the entry's later DP032 versions record; an entry flagged again in a later run is a new item.",
+ "description": "Weekly work queue of open waiting list entries that need checking: entries not validated within the interval, follow-ups past their clinically indicated date, possible duplicates, patients possibly treated or deceased, and waits nearing a maximum-wait guarantee. Each item holds the entry, patient, clock, wait, days to the limit, harm-review need and the outcome later entry versions record. Validation teams, clinicians and harm reviews work from it; the interval (England: 12 weeks, then every 12) is a parameter.",
+ "business_value": "Without a governed worklist validators chase entries in spreadsheets, treated, duplicate and deceased patients stay on lists, long waiters miss clinical harm review, and guarantee breaches surface only after the limit that obliges the system to fund care elsewhere.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "patient-administration",
+  "clinicians",
+  "quality-and-safety-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration",
+  "clinicians"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Task",
+  "Directive 2011/24/EU Article 8(5)",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP006, DP010, DP028, DP031, DP032, DP050, DP052 -> DP066 -> validation teams and harm reviews",
+ "sectors": [
+  "outpatient",
+  "hospitals",
+  "diagnostics",
+  "mental-health"
+ ],
+ "derived": true,
+ "build_schedule": "0 6 * * *",
+ "build_desc": "Daily dbt model on Databricks. On each run date (the weekly DP052 census date) it tests every open entry against the flag rules, keeps the highest-precedence reason per entry and inserts one item per flagged entry; every day it refreshes validated_date and entry_status of open items from the current DP032 versions until each entry is validated or closed.",
+ "consumes": [
+  [
+   "DP052",
+   "Open entries at the weekly census: list and clock weeks waited, days to the maximum wait, booked date, due date and last validation date."
+  ],
+  [
+   "DP032",
+   "Current entry versions after the run: open entries for duplicate tests, and the validation date and removal status that close an item."
+  ],
+  [
+   "DP050",
+   "Running clocks with their waiting-time standard and limit, so guarantee-risk flags follow the national rule set."
+  ],
+  [
+   "DP010",
+   "Current patient versions: deceased status and merges, so deceased patients are flagged and duplicates are found across merged identities."
+  ],
+  [
+   "DP028",
+   "Encounters after listing in the same organisation and care setting, read as evidence that the patient may already have been treated."
+  ],
+  [
+   "DP031",
+   "Completed theatre cases linked to the entry (waiting_list_entry_id): the surest sign an open entry was treated, whose encounter becomes the evidence."
+  ]
+ ],
+ "unique": [
+  "validation_item_id",
+  "waiting_list_entry_id",
+  "validation_run_date"
+ ],
+ "partition_by": [
+  "validation_run_date"
+ ],
+ "columns": [
+  {
+   "name": "validation_item_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^VI-[0-9]{8}-[0-9]{9}$",
+   "desc": "Key of one entry's validation item in one run: VI-, the run date as yyyymmdd and the nine digits of waiting_list_entry_id, derived from the natural key",
+   "bd": "The reference a validator or clinician records against a call, letter or harm review, so each check traces to the run and flag that asked for it.",
+   "example": "VI-20261122-000183244",
+   "syn": "validation item; worklist item id"
+  },
+  {
+   "name": "validation_run_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date of the weekly validation run that flagged the entry, equal to the DP052 census date the flags were tested on; the partition key",
+   "bd": "Groups items into the weekly queue validators work through, and starts the clock on how quickly flagged entries are validated or closed.",
+   "example": "2026-11-22",
+   "syn": "run date; worklist date"
+  },
+  {
+   "name": "waiting_list_entry_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP032.waiting_list_entry_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WL-[0-9]{9}$",
+   "desc": "Waiting List Register (DP032) key of the open entry flagged for validation",
+   "bd": "The wait being checked; validators update this entry in the PAS, and its later versions show whether it was validated, kept or removed.",
+   "example": "WL-000183244",
+   "syn": "list entry id; waiter id"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the waiting patient, the surviving identity after merges at the run date",
+   "bd": "Who the validator must contact or the clinician must review; all of a patient's flagged entries are worked together so one call settles them.",
+   "example": "PT-0004823117",
+   "syn": "patient number; EMPI id"
+  },
+  {
+   "name": "rtt_pathway_id",
+   "type": "STRING",
+   "fk": "DP050.rtt_pathway_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RTT-[0-9]{10}$",
+   "desc": "Referral to Treatment Pathway Clock (DP050) key of the running clock the entry's wait counts on; null for entries no waiting-time standard covers",
+   "bd": "Links the item to the clock a guarantee is judged on, so a validator removing or pausing an entry sees which pathway and standard the decision affects.",
+   "example": "RTT-0000418722",
+   "syn": "pathway clock; RTT pathway"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the provider holding the list at the run date, as in DP052",
+   "bd": "The hospital, community or mental health service whose validation team works the item and who answers for the guarantee.",
+   "example": "ORG-000147",
+   "syn": "provider; list holder"
+  },
+  {
+   "name": "list_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OUTPATIENT_FIRST",
+    "FOLLOW_UP",
+    "DIAGNOSTIC",
+    "DAY_CASE",
+    "INPATIENT",
+    "COMMUNITY"
+   ],
+   "desc": "Kind of list the entry is on at the run date, exactly as DP032 records it",
+   "bd": "Routes the item: FOLLOW_UP items go to clinical review against the due date, first-visit, test and procedure lists to administrative validation first.",
+   "example": "FOLLOW_UP",
+   "syn": "waiting list type; list category"
+  },
+  {
+   "name": "clinical_priority",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "Clinical priority category on the entry at the run date, in the national or local scheme the PAS holds (for example P2), as in DP052",
+   "bd": "Orders the queue within a reason: urgent categories are validated and reviewed first, and a validation may re-prioritise the entry.",
+   "example": "P2",
+   "syn": "clinical urgency; priority category"
+  },
+  {
+   "name": "flag_reason",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PATIENT_DECEASED",
+    "POSSIBLY_TREATED",
+    "POSSIBLE_DUPLICATE",
+    "GUARANTEE_AT_RISK",
+    "FOLLOW_UP_OVERDUE",
+    "VALIDATION_DUE"
+   ],
+   "desc": "Main reason the run flagged the entry, the first that applies in this order of precedence; the rules and their windows are parameters of the build",
+   "bd": "PATIENT_DECEASED in DP010; POSSIBLY_TREATED by a later encounter or linked theatre case; POSSIBLE_DUPLICATE open entry; GUARANTEE_AT_RISK limit near, unbooked; FOLLOW_UP_OVERDUE; VALIDATION_DUE.",
+   "example": "VALIDATION_DUE",
+   "syn": "flag reason; validation reason"
+  },
+  {
+   "name": "flag_evidence_encounter_id",
+   "type": "STRING",
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the encounter after listing that raised a POSSIBLY_TREATED flag, or of a completed DP031 theatre case linked to the entry; null for other reasons",
+   "bd": "Shows the validator the admission, day case or clinic visit that may already have been the treatment, so the entry is checked against the record before the patient is called.",
+   "example": "EN-20261030417",
+   "syn": "evidence encounter; possible treatment encounter"
+  },
+  {
+   "name": "list_weeks_waited",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weeks waited cannot be negative",
+   "desc": "Completed weeks from added_to_list_date (DP032) to the run date, as DP052 computes it for the census",
+   "bd": "Time on the list whatever the clock; it sets the validation interval and harm review for lists no waiting-time standard covers.",
+   "example": "26",
+   "syn": "weeks on list; list wait"
+  },
+  {
+   "name": "waiting_time_standard_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "Code of the national waiting-time standard the entry's clock runs under (DP050), from the health system's rule set (for example RTT_18_WEEKS); null without a running clock",
+   "bd": "Says which guarantee and limit the item is worked against; items under different standards are counted apart, since each has its own limit and pause rules.",
+   "example": "RTT_18_WEEKS",
+   "syn": "waiting-time standard; guarantee; applicable rule"
+  },
+  {
+   "name": "days_to_maximum_wait",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Days left at the run date before the clock reaches its standard's maximum_wait_days (DP050), as in DP052; zero on the limit day, negative once passed; null without a clock",
+   "bd": "Sets the deadline: an unbooked patient near the limit must be offered treatment or an alternative provider before it passes, or the guarantee obliges care elsewhere.",
+   "example": "21",
+   "syn": "days to limit; days to breach"
+  },
+  {
+   "name": "harm_review_required_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the wait has reached the harm-review threshold or passed the maximum wait, or a follow-up is overdue beyond its tolerance; thresholds are clinical governance parameters",
+   "bd": "Sends the item to a clinician to check whether the delay has harmed the patient (for example after 52 weeks, a local parameter); harm found goes to incident review.",
+   "example": "false",
+   "syn": "harm review; clinical harm check"
+  },
+  {
+   "name": "validated_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "last_validated_date of the entry's current DP032 version when it is on or after validation_run_date; null while the entry has not been validated since the run",
+   "bd": "Shows that the item was worked: the patient or a clinician confirmed the need, and the days from run date to this date measure how quickly the queue is cleared.",
+   "example": "2026-11-27",
+   "syn": "date validated; validation completed"
+  },
+  {
+   "name": "entry_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WAITING",
+    "SUSPENDED",
+    "REMOVED_TREATED",
+    "REMOVED_TREATED_ELSEWHERE",
+    "REMOVED_NOT_REQUIRED",
+    "REMOVED_PATIENT_DECLINED",
+    "REMOVED_DECEASED",
+    "REMOVED_DUPLICATE",
+    "REMOVED_UNABLE_TO_CONTACT"
+   ],
+   "desc": "Status of the entry in its current DP032 version at the latest build, with DP032's code list; refreshed daily while the entry is open",
+   "bd": "WAITING or SUSPENDED: still open. A REMOVED_* value shows how the entry closed after the flag, so removals found by validation are counted by reason.",
+   "example": "WAITING",
+   "syn": "entry status; current status"
+  }
+ ],
+ "measures": [
+  {
+   "name": "item_count",
+   "agg": "count_distinct",
+   "expr": "validation_item_id",
+   "desc": "Count of distinct validation items; read one validation_run_date at a time."
+  },
+  {
+   "name": "entry_count",
+   "agg": "count_distinct",
+   "expr": "waiting_list_entry_id",
+   "desc": "Count of distinct waiting list entries flagged in the selection; across runs an entry counts once."
+  },
+  {
+   "name": "median_list_weeks_waited",
+   "agg": "median",
+   "expr": "list_weeks_waited",
+   "desc": "Median completed weeks on the list of the selected items, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "validated_or_closed_items",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "validated_date IS NOT NULL OR entry_status NOT IN ('WAITING', 'SUSPENDED')",
+   "desc": "Items worked since the run: the entry was validated or has closed, whatever the reason."
+  },
+  {
+   "name": "validation_completion_share",
+   "type": "ratio",
+   "numerator": "validated_or_closed_items",
+   "denominator": "item_count",
+   "desc": "Share of a run's flagged items validated or closed so far, by organisation, list type or flag reason; the pace of the validation programme."
+  },
+  {
+   "name": "validation_removal_items",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "entry_status IN ('REMOVED_TREATED_ELSEWHERE', 'REMOVED_NOT_REQUIRED', 'REMOVED_PATIENT_DECLINED', 'REMOVED_DECEASED', 'REMOVED_DUPLICATE', 'REMOVED_UNABLE_TO_CONTACT') OR (flag_reason = 'POSSIBLY_TREATED' AND entry_status = 'REMOVED_TREATED')",
+   "desc": "Flagged items whose entry was removed because care was no longer needed, wanted or possible here, or was found already given: what validation took off the lists."
+  },
+  {
+   "name": "open_guarantee_risk_items",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "flag_reason = 'GUARANTEE_AT_RISK' AND entry_status IN ('WAITING', 'SUSPENDED')",
+   "desc": "Items flagged as nearing the maximum wait whose entry is still open: patients who need a date or an alternative provider offer now."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "waiting_list_validation_worklist_flagged_from_open_census",
+   "type": "accuracy",
+   "selector": "waiting_list_entry_id,validation_run_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every item matches a DP052 row with the same waiting_list_entry_id and census_date equal to validation_run_date, so only entries open at the census are flagged."
+  },
+  {
+   "id": "waiting_list_validation_worklist_reason_fields_consistent",
+   "type": "accuracy",
+   "selector": "flag_reason,flag_evidence_encounter_id,list_type,days_to_maximum_wait,rtt_pathway_id,waiting_time_standard_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "flag_evidence_encounter_id is set exactly on POSSIBLY_TREATED items, FOLLOW_UP_OVERDUE items are on FOLLOW_UP lists, and GUARANTEE_AT_RISK items carry an rtt_pathway_id, a waiting_time_standard_code and days_to_maximum_wait."
+  }
+ ],
+ "ai_instructions": "One row per flagged entry per weekly run: read one validation_run_date at a time; an entry flagged again is a new item, so use entry_count across runs. validated_date and entry_status refresh daily. Count guarantee items per waiting_time_standard_code. Patients are personal data: answer with counts by organisation, list type, reason, priority and status; never list or identify a patient.",
+ "ai_questions": "How many entries did the latest validation run flag at each organisation, by flag reason? | What share of the items flagged four weeks ago has been validated or closed, by list type? | How many open flagged items need a clinical harm review at each organisation?",
+ "ai_synonyms": "Validation Worklist; Waiting List Validation Queue; List Validation Items; Waiting List Clean-Up Worklist"
+}

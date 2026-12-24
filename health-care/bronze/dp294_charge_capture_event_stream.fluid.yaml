@@ -1,0 +1,984 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP294 | Clinical Coding, Costing and Revenue
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.charge-capture.charge-item.v1 -> Databricks Unity Catalog hc_bronze.revenue.charge_capture_event_stream (Delta)
+# Lineage   : Point-of-care capture systems -> DP294 -> DP311; also read by DP301, DP312
+# Grain     : One row per charge item a clinical or administrative source system records for a patient (a procedure, high-cost drug, implant, test, supplement or non-tariff service), append-only: a correction is a reversal row crediting the original item plus, where needed, a new item, never an update.
+# Standards : HL7 FHIR R5 ChargeItem; Directive 2011/24/EU Article 4(2)(b); Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_revenue.charge_capture_event_stream_v1
+name: Charge Capture Event Stream
+description: 'Every charge item the theatre, implant-tracking, pharmacy, laboratory, imaging, ward and clinic systems
+  and the billing office record for a patient (FHIR R5 ChargeItem): charge code and catalogue, billing units, service
+  and entry times, encounter, performing cost centre, and the medicine or implant charged, append-only with reversals
+  as credit rows. Invoices (DP311) bill from it, and charge reconciliation and patient-level costing read it; prices
+  and billed status live in billing (DP311).'
+domain: Clinical Coding, Costing and Revenue
+tags:
+- health-care
+- bronze
+- source-aligned
+- revenue
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp294
+  taxonomy-domain: revenue
+  industry: health-care
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-revenue-cycle
+  business-value: 'Implants, high-cost drugs and supplements paid outside the DRG weight are billed only if captured:
+    without one stream an item used in theatre but never charged is income lost, a late charge forces a corrected
+    invoice, and costing misses what a case...'
+  grain: 'One row per charge item a clinical or administrative source system records for a patient (a procedure,
+    high-cost drug, implant, test, supplement or non-tariff service), append-only: a correction is a reversal row
+    crediting the original item plus, where...'
+  consumers: revenue-cycle-teams, costing-teams, theatre-teams, pharmacists, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 ChargeItem; Directive 2011/24/EU Article 4(2)(b); Regulation (EU) 2016/679 (GDPR) Article
+    9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-revenue-cycle
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-revenue-cycle'
+    oncall: hc-revenue-cycle-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Coding, Costing and Revenue
+    subdomain: Charging, Billing and Claims
+    businessCapability: capture of billable and costable items at the point of care, as they happen
+    valueStream: Episode to Payment
+exposes:
+- exposeId: charge_capture_event_stream
+  title: Charge Capture Event Stream
+  description: 'Implants, high-cost drugs and supplements paid outside the DRG weight are billed only if captured:
+    without one stream an item used in theatre but never charged is income lost, a late charge forces a corrected
+    invoice, and costing misses what a case consumed. Grain: One row per charge item a clinical or administrative
+    source system records for a patient (a procedure, high-cost drug, implant, test, supplement or non-tariff service),
+    append-only: a correction is a reversal row crediting the original item plus, where needed, a new item, never
+    an update.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - revenue
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: revenue
+      table: charge_capture_event_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - occurrence_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: charge_item_id
+      type: STRING
+      required: true
+      description: Charge item key assigned at landing from the capture system and its own item reference (FHIR
+        ChargeItem.identifier), so a resent message lands once; a reversal row gets its own key
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Charge Item ID
+      businessDefinition: 'The item that reconciliation, invoices and costing count once: reconciliation matches
+        activity to it, DP311 bills it, and a credit for it is a new item pointing back, so every correction leaves
+        a trail.'
+      validationRules:
+      - type: regex
+        constraint: ^CHG-[0-9]{12}$
+        message: Value must match pattern ^CHG-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: CHG-000418772301
+        synonyms: charge item id; charge id; charge line
+    - name: capture_source
+      type: STRING
+      required: true
+      description: 'Capture point that recorded the item: theatre system, implant scanning at point of use, pharmacy,
+        laboratory, imaging, ward, outpatient clinic or day unit, emergency department system, or billing office
+        manual entry'
+      sensitivity: internal
+      businessName: Capture Source
+      businessDefinition: 'Shows where leakage starts: each capture point owns its items, a point falling silent
+        is a failed interface or skipped step, and BILLING_OFFICE rows are manual late entries, the costliest way
+        to capture.'
+      validationRules:
+      - type: enum
+        constraint: THEATRE,IMPLANT_TRACKING,PHARMACY,LABORATORY,IMAGING,WARD,CLINIC,EMERGENCY_DEPARTMENT,BILLING_OFFICE
+        message: 'Value must be one of: THEATRE, IMPLANT_TRACKING, PHARMACY, LABORATORY, IMAGING, WARD, CLINIC,
+          EMERGENCY_DEPARTMENT, BILLING_OFFICE'
+      tags:
+      - dimension
+      labels:
+        example: IMPLANT_TRACKING
+        synonyms: capture point; charge source
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient the item is charged for (FHIR ChargeItem.subject),
+        resolved by the capture system
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Ties the item to the person whose care it pays for, so it reaches the right invoice and
+        cost record; personal data, so agents see counts only, never a patient's charges.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient; subject; enterprise patient id
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: encounter_id
+      type: STRING
+      required: false
+      description: Encounter Register (DP028) key of the admission, day case, attendance or visit the item belongs
+        to (FHIR ChargeItem.encounter); null when the capture system could not resolve it
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Encounter ID
+      businessDefinition: 'Puts the item on the case that is billed: an item without an encounter sits in suspense
+        and reaches no invoice until patient accounting re-posts it on the right case.'
+      validationRules:
+      - type: regex
+        constraint: ^EN-[0-9]{11}$
+        message: Value must match pattern ^EN-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: EN-20261030417
+        synonyms: case; visit number; admission
+        references: bronze.hc_access.encounter_register_v1.encounter_id
+    - name: charge_code
+      type: STRING
+      required: true
+      description: 'Billing code of the item exactly as the capture system sends it (FHIR ChargeItem.code): a supplementary
+        payment, procedure, drug, implant or local service code from the catalogue in charge_code_system'
+      sensitivity: phi
+      businessName: Charge Code
+      businessDefinition: What is charged, and so what is paid; the health system's price list and the national
+        catalogues price it by code and edition. On a patient's row it reveals the treatment, so it is health data.
+      labels:
+        example: SUP-1704.03
+        synonyms: billing code; tariff item; charge item code
+    - name: charge_code_system
+      type: STRING
+      required: true
+      description: 'Catalogue and edition of charge_code as the billing engine labels it: the national supplementary
+        payment catalogue, the national procedure classification or the health system''s own service catalogue,
+        with its year'
+      sensitivity: none
+      businessName: Charge Code System
+      businessDefinition: Codes repeat across catalogues and change yearly, so an item is priced and reconciled
+        only with its catalogue and edition; a code from last year's edition is a payer rejection waiting to happen.
+      tags:
+      - dimension
+      labels:
+        example: national supplementary payment catalogue 2026
+        synonyms: charge catalogue; code system; catalogue edition
+    - name: charge_status
+      type: STRING
+      required: true
+      description: 'Billability the capture rules set (FHIR R5 ChargeItem.status, the two values capture points
+        set): BILLABLE on its own, or NOT_BILLABLE because the case payment covers it; billed status is in DP311'
+      sensitivity: internal
+      businessName: Charge Status
+      businessDefinition: Separates income items (outside the DRG weight, or non-tariff) from items captured for
+        costing and activity only; a high-cost item marked NOT_BILLABLE is the first place to look for leakage.
+      validationRules:
+      - type: enum
+        constraint: BILLABLE,NOT_BILLABLE
+        message: 'Value must be one of: BILLABLE, NOT_BILLABLE'
+      tags:
+      - dimension
+      labels:
+        example: BILLABLE
+        synonyms: billability; charge item status
+    - name: billing_unit_quantity
+      type: DECIMAL(12,3)
+      required: true
+      description: Number of the charge code's billing units provided (FHIR ChargeItem.quantity), in the unit its
+        catalogue sets for the code (items, milligrams, minutes or days); negative on a reversal row
+      sensitivity: internal
+      businessName: Billing Unit Quantity
+      businessDefinition: Sets what is billed and what is costed; summed within one charge code it nets reversals
+        to what was really provided, but never across codes, since their units differ.
+      labels:
+        example: '1.000'
+        synonyms: quantity; billing units; units charged
+    - name: occurrence_at
+      type: TIMESTAMP
+      required: true
+      description: 'Time (UTC) the service was provided or the item used (FHIR ChargeItem.occurrence[x]: the dateTime,
+        or the start of the Period), as the capture system recorded it'
+      sensitivity: internal
+      businessName: Occurrence At
+      businessDefinition: When the activity happened, which fixes the catalogue edition, the contract year and the
+        case the item belongs to; reconciliation matches activity to charges on it.
+      labels:
+        example: '2026-10-28T09:42:00Z'
+        synonyms: service time; date of service
+    - name: entered_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the item was entered in the capture system (FHIR ChargeItem.enteredDate)
+      sensitivity: internal
+      businessName: Entered At
+      businessDefinition: When billing could first know of the item; an entry after the case was invoiced forces
+        a supplementary or corrected invoice and delays payment.
+      labels:
+        example: '2026-10-30T16:05:12Z'
+        synonyms: entry time; posting time
+    - name: occurrence_date
+      type: DATE
+      required: true
+      description: Calendar date of occurrence_at in the health system's local time zone; the partition key
+      sensitivity: internal
+      businessName: Occurrence Date
+      businessDefinition: Day the item counts in for daily capture volumes and charge lag; a late entry lands on
+        the day of service, not the day it was keyed.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-28'
+        synonyms: service date; date of service
+    - name: entry_lag_days
+      type: INTEGER
+      required: true
+      description: Whole local calendar days from occurrence_date to the local date of entered_at, computed at landing;
+        0 when entered on the day of service
+      sensitivity: internal
+      businessName: Entry Lag Days
+      businessDefinition: 'Charge lag, the capture timeliness measure: items entered days late miss the first invoice,
+        and a rising lag at one capture point shows a broken workflow there.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: An item cannot be entered before the service; a negative lag is a clock or mapping fault.
+      labels:
+        example: '2'
+        synonyms: charge lag; entry delay
+    - name: cost_centre_id
+      type: STRING
+      required: false
+      description: Cost Centre Register (DP384) key of the cost centre that performed the service or supplied the
+        item (FHIR ChargeItem.costCenter); null when the capture system sends none
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Cost Centre ID
+      businessDefinition: Credits income and assigns cost to the department that did the work, so service lines
+        and patient-level costing see what each theatre, pharmacy or laboratory delivered.
+      validationRules:
+      - type: regex
+        constraint: ^CC-[0-9]{6}$
+        message: Value must match pattern ^CC-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: CC-410220
+        synonyms: performing cost centre; cost center
+        references: bronze.hc_governance.cost_centre_register_v1.cost_centre_id
+    - name: medication_id
+      type: STRING
+      required: false
+      description: Medicinal Product Formulary (DP142) key of the medicine charged, on high-cost drug items (FHIR
+        ChargeItem.product); null on every other item
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Medication ID
+      businessDefinition: Links a drug charge to the formulary product, so pharmacy issues and administrations reconcile
+        with charges; on a patient's row it reveals treatment, so it is health data.
+      validationRules:
+      - type: regex
+        constraint: ^MED-[0-9]{7}$
+        message: Value must match pattern ^MED-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: MED-0041877
+        synonyms: medicine; drug charged
+        references: bronze.hc_medicines.medicinal_product_formulary_v1.medication_id
+    - name: medical_device_id
+      type: STRING
+      required: false
+      description: Medical Device UDI Register (DP360) key of the implant or device unit charged, as scanned at
+        the point of use (FHIR ChargeItem.product); null on every other item
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Medical Device ID
+      businessDefinition: Ties an implant charge to its UDI, so implants used in theatre but never charged are found
+        and a recall reaches the billed case; it reveals the procedure, so it is health data.
+      validationRules:
+      - type: regex
+        constraint: ^MD-[0-9]{9}$
+        message: Value must match pattern ^MD-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: MD-000384121
+        synonyms: implant UDI; device charged; device unit
+        references: bronze.hc_workforce.medical_device_udi_register_v1.medical_device_id
+    - name: reverses_charge_item_id
+      type: STRING
+      required: false
+      description: charge_item_id of the earlier item this row credits; set only on reversal rows, which repeat
+        the original's code, status and encounter with a negative quantity
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Reverses Charge Item ID
+      businessDefinition: 'Makes every correction traceable: invoices and reconciliation net the pair, and a high
+        reversal rate at a capture point shows items keyed in error or on the wrong patient.'
+      validationRules:
+      - type: regex
+        constraint: ^CHG-[0-9]{12}$
+        message: Value must match pattern ^CHG-[0-9]{12}$
+      labels:
+        example: CHG-000418772188
+        synonyms: reversed charge; credited item
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: charge_capture_event_stream_key_unique
+        type: uniqueness
+        selector: charge_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (charge_item_id) must be unique per record.
+      - id: charge_capture_event_stream_required_complete
+        type: completeness
+        selector: capture_source,patient_id,charge_code,charge_code_system,charge_status,billing_unit_quantity,occurrence_at,entered_at,occurrence_date,entry_lag_days
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: charge_capture_event_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: charge_capture_event_stream_charge_item_id_valid
+        type: valid_values
+        selector: charge_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CHG-[0-9]{12}$.
+      - id: charge_capture_event_stream_capture_source_valid
+        type: valid_values
+        selector: capture_source
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: THEATRE, IMPLANT_TRACKING, PHARMACY, LABORATORY, IMAGING, WARD, CLINIC,
+          EMERGENCY_DEPARTMENT, BILLING_OFFICE.'
+      - id: charge_capture_event_stream_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: charge_capture_event_stream_encounter_id_valid
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EN-[0-9]{11}$.
+      - id: charge_capture_event_stream_charge_status_valid
+        type: valid_values
+        selector: charge_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: BILLABLE, NOT_BILLABLE.'
+      - id: charge_capture_event_stream_cost_centre_id_valid
+        type: valid_values
+        selector: cost_centre_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CC-[0-9]{6}$.
+      - id: charge_capture_event_stream_medication_id_valid
+        type: valid_values
+        selector: medication_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MED-[0-9]{7}$.
+      - id: charge_capture_event_stream_medical_device_id_valid
+        type: valid_values
+        selector: medical_device_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MD-[0-9]{9}$.
+      - id: charge_capture_event_stream_reverses_charge_item_id_valid
+        type: valid_values
+        selector: reverses_charge_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CHG-[0-9]{12}$.
+      - id: charge_capture_event_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: charge_capture_event_stream_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: charge_capture_event_stream_encounter_id_ref
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null encounter_id must exist in Encounter Register (DP028).
+      - id: charge_capture_event_stream_cost_centre_id_ref
+        type: valid_values
+        selector: cost_centre_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null cost_centre_id must exist in Cost Centre Register (DP384).
+      - id: charge_capture_event_stream_medication_id_ref
+        type: valid_values
+        selector: medication_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null medication_id must exist in Medicinal Product Formulary (DP142).
+      - id: charge_capture_event_stream_medical_device_id_ref
+        type: valid_values
+        selector: medical_device_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null medical_device_id must exist in Medical Device UDI Register (DP360).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-revenue-cycle
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-revenue-cycle-teams
+      - group:hc-costing-teams
+      - group:hc-theatre-teams
+      - group:hc-pharmacists
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-revenue-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - charge_code
+        - medication_id
+        - medical_device_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-costing-teams
+        columns:
+        - patient_id
+        - charge_code
+        - medication_id
+        - medical_device_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-theatre-teams
+        columns:
+        - patient_id
+        - charge_code
+        - medication_id
+        - medical_device_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-pharmacists
+        columns:
+        - patient_id
+        - charge_code
+        - medication_id
+        - medical_device_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - charge_code
+        - medication_id
+        - medical_device_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Capture of billable and costable items at the point of care, as they happen within the
+        Clinical Coding, Costing and Revenue domain only; outputs must respect the product's classification and
+        sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: charge_capture_event_stream_semantic_model
+    description: 'Business semantics of Charge Capture Event Stream (DP294) for analysts, BI tools and AI agents.
+      Grain: One row per charge item a clinical or administrative source system records for a patient (a procedure,
+      high-cost drug, implant, test, supplement or non-tariff service), append-only: a correction is a reversal
+      row crediting the original item plus, where needed, a new item, never an update. Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: occurrence_date
+    entities:
+    - name: charge_item_id
+      type: primary
+      expr: charge_item_id
+      description: 'Primary key. One row per charge item a clinical or administrative source system records for
+        a patient (a procedure, high-cost drug, implant, test, supplement or non-tariff service), append-only: a
+        correction is a reversal row crediting the original item plus, where needed, a new item, never an update.'
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient the item is charged for (FHIR ChargeItem.subject), resolved by
+        the capture system
+    - name: encounter_id
+      type: foreign
+      expr: encounter_id
+      description: References Encounter Register (DP028); joins to its primary entity of the same name. Encounter
+        Register (DP028) key of the admission, day case, attendance or visit the item belongs to (FHIR ChargeItem.encounter);
+        null when the capture system could not resolve it
+    - name: cost_centre_id
+      type: foreign
+      expr: cost_centre_id
+      description: References Cost Centre Register (DP384); joins to its primary entity of the same name. Cost Centre
+        Register (DP384) key of the cost centre that performed the service or supplied the item (FHIR ChargeItem.costCenter);
+        null when the capture system sends none
+    - name: medication_id
+      type: foreign
+      expr: medication_id
+      description: References Medicinal Product Formulary (DP142); joins to its primary entity of the same name.
+        Medicinal Product Formulary (DP142) key of the medicine charged, on high-cost drug items (FHIR ChargeItem.product);
+        null on every other item
+    - name: medical_device_id
+      type: foreign
+      expr: medical_device_id
+      description: References Medical Device UDI Register (DP360); joins to its primary entity of the same name.
+        Medical Device UDI Register (DP360) key of the implant or device unit charged, as scanned at the point of
+        use (FHIR ChargeItem.product); null on every other item
+    dimensions:
+    - name: capture_source
+      type: categorical
+      expr: capture_source
+      description: 'Capture point that recorded the item: theatre system, implant scanning at point of use, pharmacy,
+        laboratory, imaging, ward, outpatient clinic or day unit, emergency department system, or billing office
+        manual entry'
+    - name: charge_code_system
+      type: categorical
+      expr: charge_code_system
+      description: 'Catalogue and edition of charge_code as the billing engine labels it: the national supplementary
+        payment catalogue, the national procedure classification or the health system''s own service catalogue,
+        with its year'
+    - name: charge_status
+      type: categorical
+      expr: charge_status
+      description: 'Billability the capture rules set (FHIR R5 ChargeItem.status, the two values capture points
+        set): BILLABLE on its own, or NOT_BILLABLE because the case payment covers it; billed status is in DP311'
+    - name: occurrence_date
+      type: time
+      expr: occurrence_date
+      description: Calendar date of occurrence_at in the health system's local time zone; the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: charge_item_count
+      description: Count of distinct charge items, reversal rows included; filter reverses_charge_item_id IS NULL
+        for items as first captured.
+      agg: count_distinct
+      expr: charge_item_id
+      createMetric: false
+      aggTimeDimension: occurrence_date
+    - name: charged_encounter_count
+      description: Count of distinct encounters with an item in the filter; one case has many items, so never add
+        it across days or capture sources.
+      agg: count_distinct
+      expr: encounter_id
+      createMetric: false
+      aggTimeDimension: occurrence_date
+    - name: net_charge_units
+      description: Billing units net of reversals; sum within one charge_code and charge_code_system only, since
+        units differ by code.
+      agg: sum
+      expr: billing_unit_quantity
+      createMetric: false
+      aggTimeDimension: occurrence_date
+    - name: median_entry_lag_days
+      description: Median charge lag in days over the items in the filter; a median, never summed or averaged across
+        capture sources.
+      agg: median
+      expr: entry_lag_days
+      createMetric: false
+      aggTimeDimension: occurrence_date
+    metrics:
+    - name: billable_charge_item_count
+      description: Billable items as first captured, by occurrence_date, capture source and cost centre, reversal
+        rows excluded; the denominator of the late-capture share.
+      type: simple
+      measure: charge_item_count
+      filter: charge_status = 'BILLABLE' AND reverses_charge_item_id IS NULL
+      owner: hc-revenue-cycle
+    - name: late_billable_charge_item_count
+      description: Billable items entered more than three days after the service (the default threshold, a local
+        parameter); each risks missing the first invoice for its case.
+      type: simple
+      measure: charge_item_count
+      filter: charge_status = 'BILLABLE' AND reverses_charge_item_id IS NULL AND entry_lag_days > 3
+      owner: hc-revenue-cycle
+    - name: late_billable_charge_share
+      description: Share of billable items captured late, by capture source and month; the revenue cycle team's
+        capture timeliness indicator.
+      type: ratio
+      numerator: late_billable_charge_item_count
+      denominator: billable_charge_item_count
+      owner: hc-revenue-cycle
+    - name: unlinked_billable_charge_item_count
+      description: Billable items captured without an encounter; each sits in suspense and reaches no invoice until
+        patient accounting reverses it and re-posts it on the right case.
+      type: simple
+      measure: charge_item_count
+      filter: charge_status = 'BILLABLE' AND reverses_charge_item_id IS NULL AND encounter_id IS NULL
+      owner: hc-revenue-cycle
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per charge item a clinical or administrative source system records for a patient (a procedure,
+        high-cost drug, implant, test, supplement or non-tariff service), append-only: a correction is a reversal
+        row crediting the original item plus, where needed, a new item, never an update.'
+      ai-instructions: 'Append-only, one row per captured item: a correction is a reversal row with negative billing_unit_quantity
+        and reverses_charge_item_id, so net units by summing within one charge_code, and item counts include items
+        later reversed. Prices and billed status are in DP311. Patient, codes, medicines and devices are personal
+        and health data: answer by capture source, cost centre and day.'
+      ai-example-questions: How many billable charge items did each capture source record yesterday? | What share
+        of billable charge items in October 2026 was entered more than three days after the service, by capture
+        source? | How many billable charge items were captured without an encounter in October 2026, by cost centre?
+      ai-synonyms: Charge Capture Feed; Charge Item Stream; Charge Posting Log; Billable Item Capture
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp294_charge_capture_event_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-charge-capture-event-stream
+  description: Continuously lands health.charge-capture.charge-item.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table hc_bronze.revenue.charge_capture_event_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - charge_capture_event_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.charge-capture.charge-item.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/revenue/dlq/charge_capture_event_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.charge-capture.charge-item.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-charge-capture-event-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.hc_revenue.activity_to_charge_reconciliation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_revenue.patient_and_payer_invoice_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_revenue.patient_level_cost_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Theatre, implant-tracking, pharmacy, laboratory, imaging, ward and clinic systems and the
+      billing office's manual entry, posting charge items to the patient accounting engine (streamed over Redpanda)
+    taxonomy-lineage: Point-of-care capture systems -> DP294 -> DP311; also read by DP301, DP312
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-revenue-cycle
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp294_charge_capture_event_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp294_charge_capture_event_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-costing-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-theatre-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-pharmacists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: charge_capture_event_stream
+    rules:
+    - id: charge_capture_reversal_integrity
+      type: accuracy
+      selector: reverses_charge_item_id,billing_unit_quantity,charge_code,charge_status,encounter_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: reverses_charge_item_id is set exactly when billing_unit_quantity is negative; it names an earlier
+        item with the same charge_code, charge_status and encounter_id, and an item's reversals never exceed its
+        quantity, so netting never leaves negative units.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: reverses_charge_item_id (STRING), charge_code
+        (STRING), charge_status (STRING), encounter_id (STRING)'
+    - id: charge_capture_source_silence
+      type: anomaly_detection
+      selector: capture_source,cost_centre_id,occurrence_date,charge_item_id
+      severity: warn
+      description: 'Flag a capture source and cost centre whose daily item count falls below half its median for
+        the same weekday over the past eight weeks: usually a stopped interface or a skipped capture step, which
+        becomes lost income unless found within days.'
+      notRunBecause: an anomaly check over a column list (a sequence per key)

@@ -1,0 +1,370 @@
+{
+  "ref": "DP197",
+  "name": "Shipment On-Time Performance",
+  "layer": "gold",
+  "schema_name": "shipments_visibility",
+  "table": "shipment_on_time_performance",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Arrival Prediction and Performance",
+  "capability": "on-time and in-full delivery per shipment against the frozen customer promise",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per delivered shipment (its final live leg has arrived; cancelled, deleted and customs-only jobs left out), keyed on shipment_id; final after delivery, restated for 60 days if late milestones, exceptions or claims arrive",
+  "description": "Delivery performance of every shipment that reached its destination: the customer promise frozen at booking (the DP437 baseline, moved only at the customer's request), the actual delivery, the signed delay, on time and in full, the first forecast and the first forecast that warned of lateness (DP198), and for late shipments the root cause, leg and owner of the main delay (DP188). Key account managers report on-time in full by customer and lane on it, and carrier managers score carriers.",
+  "business_value": "Without one on-time in-full record per delivered shipment, each office measures against a different promise, re-planned dates hide lateness, service-credit disputes are argued from emails, and carriers cannot be scored on the delays they cause.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P2Y",
+  "refresh": "daily",
+  "consumers": [
+    "key-account-managers",
+    "control-tower-analysts",
+    "carrier-procurement-managers",
+    "executives",
+    "ai-agents"
+  ],
+  "standards": [
+    "DCSA Track and Trace 2.2.0",
+    "UN/ECE Recommendation 19"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived, daily dbt) from the shipment master, leg register, plan baseline, shipment forecasts, milestones, exception register and cargo claims",
+  "taxonomy_lineage": "DP179, DP180, DP188, DP189, DP191, DP198, DP399, DP437 -> DP197 -> DP439",
+  "sectors": [
+    "forwarding-customs",
+    "liner-shipping",
+    "cross-industry",
+    "air-cargo",
+    "road-freight",
+    "rail-intermodal",
+    "short-sea-roro"
+  ],
+  "derived": true,
+  "build_schedule": "30 4 * * *",
+  "build_desc": "Daily dbt model on Databricks. Takes DP179 shipments not DELETE, not CANCELLED and not CUSTOMS_ONLY whose final live leg (highest DP180 leg_sequence, not DELETE) has arrived: actual delivery from DP198 actual_delivery_at, else that leg's actual (ACT) milestone in DP189, read as DP196 reads it. The promise is the final leg's DP437 baseline version (DP179's when the leg has none); first forecast and first late warning come from DP198; the main delay is the DP188 exception with the most impact_hours detected before delivery; in full reads DP188 and DP191. Shipments delivered in the last 60 days are rebuilt each run; older rows are final.",
+  "consumes": [
+    [
+      "DP180",
+      "Leg order (leg_sequence) and live status, to find the final live leg whose arrival is the delivery and whose baseline holds the promise."
+    ],
+    [
+      "DP437",
+      "The final leg's baseline plan version (baseline_flag): the promise frozen at booking and moved only by a customer request."
+    ],
+    [
+      "DP198",
+      "Shipment forecasts: the first issued forecast, the first forecast after the promise (the late warning) and the actual delivery merged when the shipment ends."
+    ],
+    [
+      "DP189",
+      "The final leg's actual (ACT) arrival milestone, the delivery of a shipment that was never forecast, and late ACT milestones that restate a delivery."
+    ],
+    [
+      "DP188",
+      "Exceptions on the shipment: the main delay's cause, leg and owner, and CARGO_DAMAGE_OR_LOSS causes that mark a delivery not in full."
+    ],
+    [
+      "DP191",
+      "LOSS, PARTIAL_LOSS and DAMAGE claims on the shipment received within 60 days of delivery and not withdrawn, which mark it not in full."
+    ],
+    [
+      "DP399",
+      "UN/LOCODE of the shipment's origin and destination, the inputs of the pricing team's lane-group mapping."
+    ]
+  ],
+  "columns": [
+    {
+      "name": "shipment_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "fk": "DP179.shipment_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^SHP-[0-9]{8}$",
+      "desc": "Shipment Master (DP179) key of the delivered shipment; the product holds one row per shipment, so the master's key is its own",
+      "bd": "The customer job the result belongs to; it joins the result to the legs, documents, charges and claims, and service credits are argued shipment by shipment.",
+      "example": "SHP-00412771",
+      "syn": "shipment id; job number; house shipment id"
+    },
+    {
+      "name": "ordering_customer_party_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP398.party_id",
+      "sens": "confidential",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$",
+      "desc": "Party Register (DP398) key of the customer who ordered the shipment, copied from DP179 at delivery; a surrogate, never a name",
+      "bd": "Groups on-time in full by account, the figure key account managers review with each customer; answers stay within the asking customer's own shipments.",
+      "example": "PTY-000412771",
+      "syn": "customer; bill-to party; account"
+    },
+    {
+      "name": "carrier_party_id",
+      "type": "STRING",
+      "fk": "DP398.party_id",
+      "sens": "confidential",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$",
+      "desc": "Party Register (DP398) key of the main carrier (the carrier of the leg that defines the service), copied from DP179 at delivery; null when none was chosen",
+      "bd": "Carrier scorecards and allocation reviews read on-time delivery by main carrier and lane; the party a delay sat with is in delay_owner_party_id.",
+      "example": "PTY-000418830",
+      "syn": "main carrier; ocean carrier; airline"
+    },
+    {
+      "name": "transport_mode_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "none",
+      "fk": "DP418.transport_mode_code",
+      "enum": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "desc": "Main mode the shipment was sold and managed under, a UN/ECE Recommendation 19 one-digit code copied from DP179",
+      "bd": "1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known. On-time results are compared within a mode, never across.",
+      "example": "1",
+      "syn": "main mode; mode of transport"
+    },
+    {
+      "name": "service_product_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "FCL",
+        "LCL",
+        "AIR",
+        "FTL",
+        "LTL",
+        "PARCEL",
+        "RORO_UNIT",
+        "RAIL_WAGONLOAD",
+        "BREAKBULK"
+      ],
+      "desc": "Service product the customer bought, copied from DP179 (its list; CUSTOMS_ONLY jobs move no goods, so they are left out)",
+      "bd": "FCL, LCL, AIR, FTL, LTL, PARCEL, RORO_UNIT, RAIL_WAGONLOAD or BREAKBULK: promises differ by product, so groupage and full loads are judged apart.",
+      "example": "FCL",
+      "syn": "product; service type"
+    },
+    {
+      "name": "lane_group_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "Commercial lane group the shipment's origin and destination (DP179, DP399 UN/LOCODE) map to in the pricing team's mapping (DP245's name; no governed list yet); UNMAPPED where none fits",
+      "bd": "On-time in full by trade lane, read beside lane margin on the same lane groups; a large UNMAPPED share means the mapping needs extending.",
+      "example": "EU-ASIA-NORTH",
+      "syn": "lane group; trade lane"
+    },
+    {
+      "name": "promised_delivery_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Delivery time (UTC) promised to the customer: the promise on the final leg's DP437 baseline version, else DP179's at delivery; null when no promise was given",
+      "bd": "The frozen commitment on-time is judged against: carrier and disruption re-plans never move it, only the customer's own request does, so lateness is not planned away.",
+      "example": "2026-12-18T16:00:00Z",
+      "syn": "promised delivery; committed delivery; customer promise"
+    },
+    {
+      "name": "first_predicted_delivery_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Predicted delivery (UTC) of the shipment's first forecast in DP198 (earliest issued_at); null when the shipment was never forecast",
+      "bd": "Set beside the promise it shows whether the promise was achievable from the start: a first forecast already past the promise points to the quote, not to operations.",
+      "example": "2026-12-17T20:00:00Z",
+      "syn": "first ETA; first forecast delivery; initial prediction"
+    },
+    {
+      "name": "first_late_warning_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Issue time (UTC) of the first DP198 forecast whose predicted delivery was after promised_delivery_at; null when no forecast showed the shipment late",
+      "bd": "How much notice the customer could be given: a late delivery first warned of after the promised time had passed was a surprise, the failure the ETA service exists to prevent.",
+      "example": "2026-12-15T07:40:00Z",
+      "syn": "first late warning; delay warning time; early warning"
+    },
+    {
+      "name": "actual_delivery_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Actual time (UTC) the shipment reached its destination: DP198 actual_delivery_at (the final leg's actual arrival), else that leg's ACT milestone in DP189; the partition key",
+      "bd": "The delivery the customer received and the date performance is reported in; a corrected ACT milestone within 60 days restates it.",
+      "example": "2026-12-19T02:30:00Z",
+      "syn": "actual delivery; delivered time; ATA destination"
+    },
+    {
+      "name": "delivery_delay_hours",
+      "type": "DECIMAL(10,2)",
+      "sens": "internal",
+      "range": ">= -9999 AND <= 9999",
+      "range_msg": "A delay of more than about 400 days is a keying error",
+      "desc": "Signed hours from promised_delivery_at to actual_delivery_at: positive when delivered after the promise, negative when early; null with no promise",
+      "bd": "How late or early the customer got the goods; the average by lane and carrier shows where promises are set too tight or carriers slip.",
+      "example": "10.50",
+      "syn": "delivery delay; hours late; lateness"
+    },
+    {
+      "name": "on_time_flag",
+      "type": "BOOLEAN",
+      "dim": true,
+      "sens": "internal",
+      "desc": "True when actual_delivery_at is on or before promised_delivery_at, the test DP198's on-time share applies; null with no promise",
+      "bd": "The plain on-time result per shipment, with no contract tolerance (the pack holds no forwarding service-level terms); counted only where a promise exists.",
+      "example": "false",
+      "syn": "on time; delivered on time"
+    },
+    {
+      "name": "in_full_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "False when DP188 holds a CARGO_DAMAGE_OR_LOSS exception on the shipment or DP191 a LOSS, PARTIAL_LOSS or DAMAGE claim not withdrawn, within 60 days of delivery; else true",
+      "bd": "Whether the customer got everything undamaged, as far as exceptions and claims show; a shortage nobody reported stays unseen, so failures are a floor, not a full count.",
+      "example": "true",
+      "syn": "in full; complete delivery; delivered complete"
+    },
+    {
+      "name": "exception_cause_code",
+      "type": "STRING",
+      "dim": true,
+      "sens": "none",
+      "enum": [
+        "CUSTOMS_OR_BORDER_CONTROL",
+        "DOCUMENT_MISSING_OR_WRONG",
+        "TEMPERATURE_OUT_OF_RANGE",
+        "EQUIPMENT_FAULT",
+        "CARGO_DAMAGE_OR_LOSS",
+        "PORT_CONGESTION",
+        "TERMINAL_OPERATIONS",
+        "WEATHER",
+        "VESSEL_SCHEDULE_CHANGE",
+        "CARGO_ROLLED",
+        "MISSED_CONNECTION",
+        "CARRIER_CAPACITY_OR_NO_SHOW",
+        "CUSTOMER_NOT_READY",
+        "UNDETERMINED"
+      ],
+      "desc": "Root cause of a late shipment's main delay: the cause of the DP188 exception with the most impact_hours before delivery (DP188's list); UNDETERMINED when none was recorded; null unless late",
+      "bd": "Ranks what makes deliveries late by customer, lane and carrier: congestion, rolled cargo, border control, missed connections, or a customer not ready, which is the customer's own delay.",
+      "example": "PORT_CONGESTION",
+      "syn": "delay cause; root cause; primary delay cause"
+    },
+    {
+      "name": "delay_shipment_leg_id",
+      "type": "STRING",
+      "fk": "DP180.shipment_leg_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^LEG-[0-9]{8}-[0-9]{2}$",
+      "desc": "Shipment Leg Register (DP180) key of the leg the main delay exception sits on; null unless late, or when that exception is not tied to a leg",
+      "bd": "Shows which leg made the shipment late (pre-carriage, main carriage or on-carriage), so scorecards and service-credit reviews land on the right leg and carrier.",
+      "example": "LEG-00412771-02",
+      "syn": "delay leg; late leg; leg causing delay"
+    },
+    {
+      "name": "delay_owner_party_id",
+      "type": "STRING",
+      "fk": "DP398.party_id",
+      "sens": "confidential",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$",
+      "desc": "Party Register (DP398) key of the party that had to act on the main delay exception (its DP188 owner_party_id): a carrier, terminal, authority, the customer or a group entity; null unless late",
+      "bd": "Who the delay sat with, a pointer for carrier scorecards and service-credit reviews; not a liability finding, which the contract and the claims process settle.",
+      "example": "PTY-000418830",
+      "syn": "delay owner; responsible party; delay party"
+    }
+  ],
+  "partition_by": [
+    "actual_delivery_at"
+  ],
+  "measures": [
+    {
+      "name": "delivered_shipment_count",
+      "agg": "count_distinct",
+      "expr": "shipment_id",
+      "desc": "Delivered shipments in the selection; one row each, so also the row count."
+    },
+    {
+      "name": "delivery_delay_hours_avg",
+      "agg": "avg",
+      "expr": "delivery_delay_hours",
+      "desc": "Mean signed delay in hours against the promise over shipments that had one; never summed."
+    },
+    {
+      "name": "delivery_delay_hours_median",
+      "agg": "median",
+      "expr": "delivery_delay_hours",
+      "desc": "Median signed delay in hours, robust to the few shipments stuck for weeks."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "on_time_in_full_shipment_count",
+      "type": "simple",
+      "measure": "delivered_shipment_count",
+      "filter": "on_time_flag = true AND in_full_flag = true",
+      "desc": "Delivered shipments with a promise that arrived on or before it and in full: the numerator of on-time in full."
+    },
+    {
+      "name": "promised_delivered_shipment_count",
+      "type": "simple",
+      "measure": "delivered_shipment_count",
+      "filter": "on_time_flag IS NOT NULL",
+      "desc": "Delivered shipments that carried a promise, the base of the on-time and on-time in-full shares."
+    },
+    {
+      "name": "on_time_in_full_share",
+      "type": "ratio",
+      "numerator": "on_time_in_full_shipment_count",
+      "denominator": "promised_delivered_shipment_count",
+      "desc": "Share of delivered shipments with a promise that were on time and in full: the figure the COO and key account managers steer by, per customer, lane and carrier."
+    },
+    {
+      "name": "late_without_warning_shipment_count",
+      "type": "simple",
+      "measure": "delivered_shipment_count",
+      "filter": "on_time_flag = false AND (first_late_warning_at IS NULL OR first_late_warning_at >= promised_delivery_at)",
+      "desc": "Late deliveries no forecast warned of before the promised time passed, so the customer could not be told in time."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "shipment_otp_promise_consistent",
+      "type": "accuracy",
+      "selector": "promised_delivery_at,actual_delivery_at,delivery_delay_hours,on_time_flag",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "error",
+      "description": "delivery_delay_hours and on_time_flag are null exactly when promised_delivery_at is; otherwise delivery_delay_hours equals actual_delivery_at minus promised_delivery_at in hours, and on_time_flag is true exactly when it is zero or less."
+    },
+    {
+      "id": "shipment_otp_delay_cause_only_when_late",
+      "type": "accuracy",
+      "selector": "on_time_flag,exception_cause_code,delay_shipment_leg_id,delay_owner_party_id",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "error",
+      "description": "exception_cause_code is set exactly when on_time_flag is false, and delay_shipment_leg_id and delay_owner_party_id are null unless it is set; an on-time shipment with a delay cause would distort the cause ranking."
+    }
+  ],
+  "ai_instructions": "One row per delivered shipment, final 60 days after delivery. Count shipments, not rows. Judge on time only where promised_delivery_at is set, against it, never a later plan. Average delay hours, never sum them. in_full_flag misses unreported shortages. delay_owner_party_id is who had to act, not a liability finding. Party ids are commercial: answer within the asking customer's own shipments.",
+  "ai_questions": "What was the on-time in-full share of customer PTY-000412771's sea shipments delivered in November 2026, by lane group? | Which delay causes made the most deliveries late last quarter, by main carrier? | How many late deliveries last month had no warning before the promised time passed?",
+  "ai_synonyms": "OTIF; On-Time In-Full; Delivery Performance; Shipment Punctuality"
+}

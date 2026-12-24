@@ -1,0 +1,334 @@
+{
+ "ref": "DP055",
+ "name": "Ground Rent Ledger",
+ "layer": "silver",
+ "schema_name": "real_estate",
+ "table": "ground_rent_ledger",
+ "domain": "Real Estate and Permitting",
+ "domain_code": "real_estate",
+ "subdomain": "Lease Administration",
+ "capability": "ground rent due-versus-paid reconciliation per lease and rent period",
+ "value_stream": "Site Rights Management",
+ "owner_team": "tm-real-estate",
+ "grain": "One row per ground or rooftop lease and rent period, holding the contractual rent due against the payments matched to it, its settlement status and hold reason, and any arrears, overpayment, duplicate or post-expiry payment.",
+ "description": "Rent ledger of every ground and rooftop lease, one row per rent period: the rent its terms and escalation clauses make due, the accounts-payable payments matched to it, arrears, overpayments, duplicates, payments after lease end and payment holds, in the lease currency. Event-sourced from ERP payable payment events and rebuilt against Landlord Contracts (DP007) and Lease Clause Abstracts (DP048). Real estate, payables and lease accounting rely on it; CPI resets are flagged for IFRS 16 remeasurement.",
+ "business_value": "Without it a missed, doubled or post-expiry rent payment is found when a landlord disputes access or an auditor asks; ground rent is the largest operating cost, paid to many landlords, a large part of them individuals, co-owners or estates.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "real-estate-managers",
+  "accounts-payable",
+  "lease-accountants",
+  "ai-agents"
+ ],
+ "standards": [
+  "IFRS 16 Leases",
+  "ISO 4217 currency codes"
+ ],
+ "topic": "towerco.erp.rent-payments.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "ERP accounts payable (payment events over Redpanda); DP007; DP048; DP021; DP025",
+ "taxonomy_lineage": "ERP AP + DP007, DP048, DP021, DP025 -> DP055 -> DP056",
+ "consumes": [
+  [
+   "DP007",
+   "Latest lease terms: annual rent, payment frequency, term dates and status that rent periods and post-expiry checks are built from."
+  ],
+  [
+   "DP048",
+   "Escalation and revenue-share clauses (basis, value, effective dates) that set each period's rent due."
+  ],
+  [
+   "DP021",
+   "Landlord payment holds and approved payees, which set the HELD status and its reason."
+  ],
+  [
+   "DP025",
+   "Published CPI values that the rent due of index-linked leases is reset from."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "rent_period_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Identifier of one rent period of one ground lease, minted from the lease and the period start date",
+   "bd": "Reference accounts payable, real estate and landlords use to settle or dispute one instalment; payments, holds and arrears claims for a period all resolve to it.",
+   "example": "RP-GL-IE-00317-01-20260701",
+   "syn": "rent instalment id; lease period id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "ground_lease_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP007.ground_lease_id",
+   "sens": "internal",
+   "desc": "Ground or rooftop lease the rent period belongs to, from Landlord Contracts (DP007)",
+   "bd": "Ties each instalment to the lease terms that set it, so arrears, overpayments and payments after a lease ended are traced to one land right and one site.",
+   "example": "GL-IE-00317-01",
+   "syn": "lease reference; land lease id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "landlord_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP021.landlord_id",
+   "sens": "confidential",
+   "desc": "Contracting landlord the rent is owed to, mastered in Landlord and Party Master (DP021)",
+   "bd": "Groups every instalment owed to one counterparty across sites, so a landlord in arrears on one lease is seen before renewal talks on another; co-owner and heir payees sit in DP021.",
+   "example": "LL-IE-00044",
+   "syn": "lessor id; landlord party",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "period_start_date",
+   "type": "DATE",
+   "req": true,
+   "desc": "First day of the occupancy period the rent pays for; the period runs until the next period of the same lease starts",
+   "bd": "Places the instalment in the lease's timeline: an annual rent paid in advance covers the year from this date, which lease accounting and monthly site cost allocate from.",
+   "example": "2026-07-01",
+   "syn": "period from; rent period start"
+  },
+  {
+   "name": "due_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Contractual date the period's rent falls due under the lease payment terms (DP007); the time axis of the ledger",
+   "bd": "The axis of payment assurance: rent falling due each month is planned and reported on it, and lateness and arrears ageing are counted from it.",
+   "example": "2026-07-01",
+   "syn": "rent due date; as of date"
+  },
+  {
+   "name": "rent_due_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Rent due cannot be negative.",
+   "desc": "Rent due for the period in the lease currency after escalation, computed from the lease terms (DP007) and escalation clauses (DP048), gross of tax withheld",
+   "bd": "What the TowerCo owes the landlord for the period, the benchmark every payment is matched against; summed per currency it is the ground-rent cash requirement by month.",
+   "example": "7200.00",
+   "syn": "rent due; contractual rent; instalment amount"
+  },
+  {
+   "name": "paid_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Paid amount cannot be negative.",
+   "desc": "Sum of accounts-payable payments matched to the period in the lease currency, gross of tax withheld; failed and reversed payments excluded",
+   "bd": "Cash actually released to the landlord or its approved payees for the period; against rent due it shows whether the landlord got what the lease requires, no more and no less.",
+   "example": "0.00",
+   "syn": "amount paid; settled amount"
+  },
+  {
+   "name": "arrears_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Arrears are floored at zero.",
+   "desc": "Rent due minus amount paid once the due date has passed, floored at zero, in the lease currency; zero before the due date",
+   "bd": "Unpaid rent the landlord can claim: arrears are the usual trigger for blocked site access and hostile renewals, so they are chased by age and landlord before any renewal talk.",
+   "example": "7200.00",
+   "syn": "unpaid rent; rent arrears"
+  },
+  {
+   "name": "overpaid_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Overpaid amount is floored at zero.",
+   "desc": "Amount paid above the rent due for the period, in the lease currency; zero when payments do not exceed the rent due",
+   "bd": "Leakage to recover or offset against the next instalment: duplicate payments, escalations applied twice and rent paid on ended leases all land here.",
+   "example": "0.00",
+   "syn": "overpayment; excess paid"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "regex": "^[A-Z]{3}$",
+   "sens": "none",
+   "desc": "ISO 4217 code of the lease currency that rent due, paid, arrears and overpaid amounts are stated in",
+   "bd": "Needed to read and add the amounts: rent in Ireland is in euro, and any period in another currency is converted to one reporting currency before totals across leases are read.",
+   "example": "EUR",
+   "syn": "lease currency",
+   "semanticType": "currency_code"
+  },
+  {
+   "name": "index_reset_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when the period's rent due differs from the previous period's because a price index, usually national CPI (DP025), was applied",
+   "bd": "Flags the IFRS 16 trigger: a change in payments driven by an index requires the lease liability to be remeasured when it takes effect, so lease accounting picks these periods up.",
+   "example": "false",
+   "syn": "CPI reset; indexation applied"
+  },
+  {
+   "name": "settlement_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "NOT_DUE",
+    "PAID",
+    "PART_PAID",
+    "UNPAID",
+    "OVERPAID",
+    "HELD"
+   ],
+   "desc": "Settlement state of the period: NOT_DUE, PAID in full, PART_PAID, UNPAID after the due date, OVERPAID, or HELD on purpose by accounts payable",
+   "bd": "The payment-assurance worklist: UNPAID and PART_PAID are arrears to clear, OVERPAID is recovery, and HELD needs its hold reason fixed before the landlord blocks access.",
+   "example": "HELD",
+   "syn": "payment status; settlement state"
+  },
+  {
+   "name": "hold_reason",
+   "type": "STRING",
+   "dim": true,
+   "sens": "confidential",
+   "enum": [
+    "KYC_PENDING",
+    "INHERITANCE",
+    "OWNERSHIP_DISPUTE",
+    "PAYMENT_RETURNED",
+    "LEASE_ENDED",
+    "OTHER"
+   ],
+   "desc": "Why payment is held when settlement_status is HELD, from the payables payment block or the landlord's hold in DP021; null otherwise",
+   "bd": "Routes the fix: KYC_PENDING to real estate for documents, INHERITANCE and OWNERSHIP_DISPUTE to legal for heirs or title, PAYMENT_RETURNED to treasury, LEASE_ENDED to a renew-or-vacate decision.",
+   "example": "INHERITANCE",
+   "syn": "payment block reason"
+  },
+  {
+   "name": "days_overdue",
+   "type": "INTEGER",
+   "range": ">= 0",
+   "range_msg": "Days overdue cannot be negative.",
+   "desc": "Days from the due date until the rent was paid in full, or until the as-of date while unpaid; zero when paid by the due date or not yet due",
+   "bd": "Ageing of the debt to the landlord: long-overdue rent on a multi-tenant site is escalated first, and repeated late payment weakens the TowerCo's hand at renewal.",
+   "example": "140",
+   "syn": "days late; arrears age"
+  },
+  {
+   "name": "duplicate_payment_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when two or more payments were matched to the period and together exceed the rent due",
+   "bd": "Catches a common payables leak on a fragmented landlord base: one instalment paid twice, often to two co-owners or by two payment systems after an acquisition.",
+   "example": "false",
+   "syn": "double payment"
+  },
+  {
+   "name": "paid_after_lease_end_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when rent was paid for a period starting after the lease expired or was terminated in Landlord Contracts (DP007)",
+   "bd": "Rent for land the TowerCo no longer holds a right to, or for a site already decommissioned: stop and recover it, or update the record if the lease was in fact renewed.",
+   "example": "false",
+   "syn": "post-expiry payment"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "ground_rent_ledger_balance_reconciles",
+   "type": "accuracy",
+   "selector": "rent_due_amount,paid_amount,arrears_amount,overpaid_amount",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Once the due date has passed, rent_due_amount minus paid_amount must equal arrears_amount minus overpaid_amount, and at most one of the two is above zero."
+  },
+  {
+   "id": "ground_rent_ledger_held_has_reason",
+   "type": "completeness",
+   "selector": "hold_reason",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every period with settlement_status HELD must carry a hold_reason; periods in any other status must leave it empty."
+  }
+ ],
+ "measures": [
+  {
+   "name": "rent_due_amount",
+   "agg": "sum",
+   "expr": "rent_due_amount",
+   "desc": "Total rent due across the selected periods, within one lease currency."
+  },
+  {
+   "name": "paid_amount",
+   "agg": "sum",
+   "expr": "paid_amount",
+   "desc": "Total rent paid across the selected periods, within one lease currency."
+  },
+  {
+   "name": "arrears_amount",
+   "agg": "sum",
+   "expr": "arrears_amount",
+   "desc": "Total past-due unpaid rent across the selected periods, within one lease currency."
+  },
+  {
+   "name": "overpaid_amount",
+   "agg": "sum",
+   "expr": "overpaid_amount",
+   "desc": "Total paid above rent due across the selected periods, within one lease currency."
+  },
+  {
+   "name": "rent_period_count",
+   "agg": "count_distinct",
+   "expr": "rent_period_id",
+   "desc": "Count of distinct lease rent periods."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "rent_arrears_total",
+   "type": "simple",
+   "measure": "arrears_amount",
+   "desc": "Rent past due and not paid, within one lease currency; the debt that puts site access and renewals at risk."
+  },
+  {
+   "name": "rent_overpayment_total",
+   "type": "simple",
+   "measure": "overpaid_amount",
+   "desc": "Rent paid above what the leases require, within one currency; the recovery figure of payment assurance."
+  },
+  {
+   "name": "periods_in_arrears_count",
+   "type": "simple",
+   "measure": "rent_period_count",
+   "filter": "arrears_amount > 0",
+   "desc": "Rent periods past due and not paid in full; the arrears worklist of real estate and payables."
+  },
+  {
+   "name": "leakage_period_count",
+   "type": "simple",
+   "measure": "rent_period_count",
+   "filter": "duplicate_payment_flag = true OR paid_after_lease_end_flag = true",
+   "desc": "Periods paid twice or paid after the lease ended; each one is a recovery case."
+  }
+ ],
+ "ai_instructions": "One row per lease rent period at its current settlement state. Amounts are in each period's currency_code: add them within one currency or after conversion. Arrears and overpayments add across periods; never net one landlord's overpayment against another's arrears. Rent and landlord terms are confidential: never quote them to tenants or to other landlords.",
+ "ai_questions": "Which leases have rent more than 90 days overdue, and why is payment held? | How much rent was paid twice or after the lease ended this year, by currency? | Which rent periods were reset by CPI indexation this quarter, and how much did their rent due change?",
+ "ai_synonyms": "Rent Ledger; Ground Rent Payments Ledger; Landlord Payment Ledger; Lease Rent Schedule",
+ "sectors": [
+  "macro-towers",
+  "build-to-suit"
+ ]
+}

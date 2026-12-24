@@ -1,0 +1,234 @@
+{
+ "ref": "DP042",
+ "name": "AMI Interval Reads",
+ "layer": "bronze",
+ "schema_name": "metering",
+ "table": "ami_interval_reads",
+ "domain": "Metering and Meter Data",
+ "domain_code": "metering",
+ "subdomain": "Head-end readings",
+ "capability": "raw smart-meter interval reads as received from the head-end, before validation",
+ "value_stream": "Meter to Settlement",
+ "owner_team": "eu-metering",
+ "grain": "One row per meter, channel and interval as received from a head-end or collector, before validation",
+ "description": "Every interval read the head-end systems and data concentrators send for the group's 4.5 million smart meters, held as received: the meter, the OBIS channel, the interval end in UTC, the value and unit as transmitted, the status word, the collection route and the receipt time. Nothing is corrected here. Validation and estimation derive the settled quarter-hour series from these rows, so any settled value can be traced to its device and clock. Metering and VEE teams and regulators rely on it.",
+ "business_value": "Without raw interval reads a disputed settlement quantity cannot be traced to the device and clock that produced it, and a missing interval cannot be told apart from a head-end fault, so estimated consumption gets billed without proof.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P3Y",
+ "refresh": "streaming",
+ "consumers": [
+  "metering-data-analysts",
+  "vee-engineers",
+  "network-regulatory-reporting",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "metering-data-analysts",
+  "vee-engineers"
+ ],
+ "standards": [
+  "IEC 62056-6-1 (OBIS)",
+  "IEC 61968-9 (meter reading and interval blocks)"
+ ],
+ "topic": "utility.ami.interval-read.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Head-end systems and data concentrators (streaming over Redpanda)",
+ "taxonomy_lineage": "Head-end systems -> DP042 -> DP058, DP059, DP062",
+ "partition_by": [
+  "reading_date"
+ ],
+ "sectors": [
+  "distribution"
+ ],
+ "columns": [
+  {
+   "name": "raw_interval_read_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one raw interval read, a hash of meter, channel, interval end and receipt time",
+   "bd": "Gives each received read its own identity, so a re-collected copy of the same interval is recognised and counted once.",
+   "example": "HE-1118-0b7f2c4e9a",
+   "syn": "raw read id; head-end record id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "meter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP040.meter_id",
+   "sens": "internal",
+   "desc": "Reporting meter device, from the Meter Device Register (DP040), as the head-end identifies it",
+   "bd": "Ties each read to the physical device, so a fault, a replacement or a firmware problem can be followed to the reads it produced.",
+   "example": "QXM0012345678",
+   "syn": "device id; meter serial; meter number"
+  },
+  {
+   "name": "reading_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "OBIS code of the channel read (READING_TYPE list in Metering Code Lists, DP007), for example 1-0:1.8.0 active energy import and 1-0:2.8.0 active energy export (IEC 62056-6-1)",
+   "bd": "Separates energy taken from the network from energy fed back into it, so import and export are settled and billed on separate lines.",
+   "example": "1-0:1.8.0",
+   "syn": "OBIS code; channel code"
+  },
+  {
+   "name": "interval_end_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "End of the metering interval in UTC, as the head-end stamps it from the device clock",
+   "bd": "Places the value in its quarter hour, which decides the settlement period the energy is charged to.",
+   "example": "2026-11-18T06:45:00Z",
+   "syn": "interval end; read timestamp; period end"
+  },
+  {
+   "name": "reading_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of interval_end_ts in UTC; the partition key of the raw read history",
+   "bd": "Lets one day of raw reads be replayed or re-validated without scanning every meter, which is how a disputed day is reopened.",
+   "example": "2026-11-18",
+   "syn": "read date; as-of date"
+  },
+  {
+   "name": "interval_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "range": ">= 15 AND <= 60",
+   "range_msg": "Interval length is 15, 30 or 60 minutes",
+   "sens": "none",
+   "desc": "Length of the metering interval in minutes, normally 15, 30 or 60",
+   "bd": "Tells a validator whether a value covers a quarter hour or a full hour, since mixing lengths in one total drops or double counts energy.",
+   "example": "15",
+   "syn": "interval length; period length"
+  },
+  {
+   "name": "raw_value",
+   "type": "DECIMAL(18,6)",
+   "req": true,
+   "sens": "pii",
+   "desc": "Value as the device transmitted it, before multiplier, unit conversion and validation, in unit_of_measure",
+   "bd": "Keeps the number exactly as sent, so a later change to a multiplier or unit can be traced back to the original reading.",
+   "example": "0.412350",
+   "syn": "meter value; as-sent value"
+  },
+  {
+   "name": "unit_of_measure",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "KWH",
+    "KVARH",
+    "V",
+    "M3",
+    "MWH",
+    "GJ"
+   ],
+   "sens": "none",
+   "desc": "Unit of raw_value as transmitted: kWh, kvarh, V, m3, MWh or GJ",
+   "bd": "Stops energy, reactive energy, voltage, water and heat from being added together, which would give a total that means nothing.",
+   "example": "KWH",
+   "syn": "unit; measurement unit"
+  },
+  {
+   "name": "device_status_word",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Profile status bits the meter sets for the interval, such as clock set, power down or register overflow, as a text code",
+   "bd": "Marks intervals a validator must not accept blindly, such as one after a power outage or a clock change on the device.",
+   "example": "CLOCK_SET;POWER_DOWN",
+   "syn": "status bits; profile status"
+  },
+  {
+   "name": "collection_path",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "SCHEDULED_PUSH",
+    "ON_DEMAND",
+    "BACKFILL",
+    "WMBUS_GATEWAY",
+    "DATA_CONCENTRATOR"
+   ],
+   "sens": "internal",
+   "desc": "Route by which the read reached the head-end: scheduled push, on-demand request, backfill, wireless M-Bus gateway or data concentrator",
+   "bd": "Separates routine reads from on-demand and backfilled reads, which arrive later and carry more gaps, so read performance is judged fairly.",
+   "example": "SCHEDULED_PUSH",
+   "syn": "collection route; read path"
+  },
+  {
+   "name": "head_end_system_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Code of the head-end or collection platform that delivered the read, as listed in the metering system landscape",
+   "bd": "Identifies the platform behind a late or failing feed, so a problem goes to one vendor and region rather than to the whole fleet.",
+   "example": "HE-NORTH-01",
+   "syn": "head-end; collector platform; source system"
+  },
+  {
+   "name": "received_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time the head-end received and stored the read, in UTC",
+   "bd": "The gap between interval end and receipt shows whether a read met the daily settlement cut-off or arrived too late to use.",
+   "example": "2026-11-18T07:02:41Z",
+   "syn": "receipt time; head-end receipt time"
+  },
+  {
+   "name": "meter_clock_offset_seconds",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Meter clock minus head-end time when the read was collected, in seconds; near zero when the device clock is synchronised",
+   "bd": "A large offset means the device may have stamped the interval against the wrong quarter hour, which moves energy into the neighbouring settlement period.",
+   "example": "-12",
+   "syn": "clock offset; clock drift"
+  }
+ ],
+ "measures": [
+  {
+   "name": "raw_read_count",
+   "agg": "count_distinct",
+   "expr": "raw_interval_read_id",
+   "desc": "Count of distinct raw interval reads received from the head-end systems."
+  },
+  {
+   "name": "reporting_meter_count",
+   "agg": "count_distinct",
+   "expr": "meter_id",
+   "desc": "Count of distinct meter devices that sent at least one raw read in the period."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "backfill_read_count",
+   "desc": "Reads that arrived as backfill after their interval had closed, a measure of head-end gaps that drive estimated consumption.",
+   "type": "simple",
+   "measure": "raw_read_count",
+   "filter": "collection_path = 'BACKFILL'"
+  },
+  {
+   "name": "raw_reads_per_reporting_meter",
+   "desc": "Raw reads received per reporting meter, a read-completeness indicator; a value well below the intervals in the period means gaps.",
+   "type": "ratio",
+   "numerator": "raw_read_count",
+   "denominator": "reporting_meter_count"
+  }
+ ],
+ "ai_instructions": "One row per raw read as received: never validated and never settlement-final, so use the validated interval series for consumption. Count reads with distinct raw_interval_read_id, because re-collections repeat a meter and interval. Never add raw_value across unit_of_measure or reading_type_code. Interval data reveals household routines and is restricted: use it for VEE and traceability only.",
+ "ai_questions": "How many raw interval reads did each head-end deliver on 18 November 2026? | Which meters sent backfilled reads for the interval ending 2026-11-18 06:45 UTC? | What clock offset did the device report on a given read?",
+ "ai_synonyms": "AMI raw reads; head-end interval data; smart meter raw data; interval telemetry"
+}

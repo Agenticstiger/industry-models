@@ -1,0 +1,858 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP421 | Reference Data and Anchors
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.mdm.identifier-crosswalk.v1 -> Databricks Unity Catalog sl_bronze.reference.identifier_crosswalk (Delta)
+# Lineage   : Master data management hub, DP001, DP127, DP398, DP399 -> DP421 -> no reader in R1; meant for inbound message and filing resolution, AIS matching and the S3 horizontal bindings
+# Grain     : One row per external identifier value per target entity (vessel, party, location or terminal) per validity period, current view keyed on crosswalk_id; at most one confirmed target per identifier type and value on any day
+# Standards : ISO 17442 (LEI); IMO Res. A.1215(34); UN/LOCODE; GS1 GLN
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_reference.identifier_crosswalk_v1
+name: Identifier Crosswalk
+description: 'The golden cross-reference of the group''s master keys: one row per external identifier value resolved
+  to one vessel, party, location or terminal, with the match method, status, validity and last check. It holds the
+  carrier codes (SCAC, SMDG liner, IATA, ERA) the Party Register does not, further VAT numbers, former MMSIs and
+  call signs, system-local codes and the horizontal packs'' keys, so every inbound message, filing and cross-pack
+  report resolves to one group key.'
+domain: Reference Data and Anchors
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- reference
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp421
+  taxonomy-domain: reference
+  industry: shipping-logistics
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-reference
+  business-value: 'Without it every system keeps its own code tables: the same carrier, ship or port is matched
+    by hand on about 40,000 port-call, gate and SOF records a year, rail messages fail on company codes, and the
+    horizontal packs cannot join to this pack''s parties.'
+  grain: One row per external identifier value per target entity (vessel, party, location or terminal) per validity
+    period, current view keyed on crosswalk_id; at most one confirmed target per identifier type and value on any
+    day
+  consumers: data-stewards, customs-brokers, sanctions-compliance-officers, rail-and-intermodal-planners, ai-agents
+  generated-by: industry-models
+  standards: ISO 17442 (LEI); IMO Res. A.1215(34); UN/LOCODE; GS1 GLN
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-reference
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-reference'
+    oncall: sl-reference-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Reference Data and Anchors
+    subdomain: Parties and Identifiers
+    businessCapability: resolve any external or system identifier to one group master key
+    valueStream: Data
+exposes:
+- exposeId: identifier_crosswalk
+  title: Identifier Crosswalk
+  description: 'Without it every system keeps its own code tables: the same carrier, ship or port is matched by
+    hand on about 40,000 port-call, gate and SOF records a year, rail messages fail on company codes, and the horizontal
+    packs cannot join to this pack''s parties. Grain: One row per external identifier value per target entity (vessel,
+    party, location or terminal) per validity period, current view keyed on crosswalk_id; at most one confirmed
+    target per identifier type and value on any day'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - reference
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: reference
+      table: identifier_crosswalk
+      region: eu-central-1
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: crosswalk_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one identifier mapping, XWK- and nine digits, minted by the master data
+        hub when the mapping is first proposed; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Crosswalk ID
+      businessDefinition: Cites one mapping in a steward review or an audit, so a corrected or closed mapping is
+        traced to the same row instead of a new one.
+      validationRules:
+      - type: regex
+        constraint: ^XWK-[0-9]{9}$
+        message: Value must match pattern ^XWK-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: XWK-000412771
+        synonyms: crosswalk key; mapping id; cross-reference id
+    - name: identifier_type_code
+      type: STRING
+      required: true
+      description: 'Identifier scheme, from the list this product owns: IMO_NUMBER, MMSI, CALL_SIGN, LEI, EORI,
+        VAT_NUMBER, SCAC, ERA_COMPANY_CODE, UNLOCODE, GLN and others; LOCAL_ and HORIZONTAL_ prefixes mark system
+        keys'
+      sensitivity: none
+      businessName: IDentifier Type Code
+      businessDefinition: Says which scheme a value belongs to, so equal characters in two schemes never collide;
+        carrier codes (SCAC, SMDG, IATA, ERA) live only here, as the Party Register holds no carrier code.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z][A-Z0-9_]{2,59}$
+        message: Value must match pattern ^[A-Z][A-Z0-9_]{2,59}$
+      tags:
+      - dimension
+      labels:
+        example: EORI
+        synonyms: identifier type; code scheme
+    - name: identifier_value
+      type: STRING
+      required: true
+      description: The identifier as issued, normalised at load (upper case, spaces removed), for example an EORI,
+        an MMSI, a SCAC or a system's customer number
+      sensitivity: pii
+      businessName: IDentifier Value
+      businessDefinition: The value inbound messages and filings carry; resolving it here returns the one group
+        key. Personal data where it identifies a sole trader (EORI, VAT or licence number).
+      labels:
+        example: NL000004127710
+        synonyms: external code; identifier; alias
+    - name: target_entity_code
+      type: STRING
+      required: true
+      description: Kind of master entity the identifier resolves to, a list this product owns; exactly the matching
+        key column is set on the row
+      sensitivity: none
+      businessName: Target Entity Code
+      businessDefinition: PARTY resolves to party_id, LOCATION to location_id, TERMINAL to terminal_id and VESSEL
+        to vessel_id; readers join only on the key this value names.
+      validationRules:
+      - type: enum
+        constraint: PARTY,LOCATION,TERMINAL,VESSEL
+        message: 'Value must be one of: PARTY, LOCATION, TERMINAL, VESSEL'
+      tags:
+      - dimension
+      labels:
+        example: PARTY
+        synonyms: target type; entity type
+    - name: party_id
+      type: STRING
+      required: false
+      description: Party Register (DP398) key the identifier resolves to; set on PARTY rows only
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Party ID
+      businessDefinition: The legal entity a LEI, EORI, extra VAT number, IMO company number or carrier code belongs
+        to; filings, bookings and screening resolve inbound codes to it.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000412771
+        synonyms: party key; counterparty id
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: location_id
+      type: STRING
+      required: false
+      description: Location Register (DP399) key the identifier resolves to; set on LOCATION rows only
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Location ID
+      businessDefinition: The place a UN/LOCODE, GLN, IATA airport, rail location or customs office code, or a system's
+        own site code, stands for; legs, events and filings resolve to it.
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000412
+        synonyms: location key; facility id
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: terminal_id
+      type: STRING
+      required: false
+      description: Terminal Register (DP127) key the identifier resolves to; set on TERMINAL rows only
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Terminal ID
+      businessDefinition: The terminal an SMDG terminal code (read with its port's UN/LOCODE) or a terminal system's
+        own code names; port calls, moves and gate records resolve to it.
+      tags:
+      - foreign-key
+      labels:
+        example: TRM-0012
+        synonyms: terminal key; terminal id
+        references: bronze.sl_ports_terminals.terminal_register_v1.terminal_id
+    - name: vessel_id
+      type: STRING
+      required: false
+      description: Vessel Register (DP001) key the identifier resolves to; set on VESSEL rows only
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: The ship an IMO number, MMSI or call sign, current or former, belongs to; AIS messages,
+        port calls and filings resolve to it, so a reflagged ship stays one ship.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: vessel key; ship id
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: match_method_code
+      type: STRING
+      required: true
+      description: How the mapping was established, a list this product owns, recorded by the master data hub
+      sensitivity: none
+      businessName: Match Method Code
+      businessDefinition: ISSUER_REGISTER checked against the issuer's register (GLEIF, VIES, the EORI check); SOURCE_ASSERTED
+        as a trusted source sent it; RULE_MATCH by matching rules; STEWARD_REVIEW decided by a steward.
+      validationRules:
+      - type: enum
+        constraint: ISSUER_REGISTER,SOURCE_ASSERTED,RULE_MATCH,STEWARD_REVIEW
+        message: 'Value must be one of: ISSUER_REGISTER, SOURCE_ASSERTED, RULE_MATCH, STEWARD_REVIEW'
+      tags:
+      - dimension
+      labels:
+        example: ISSUER_REGISTER
+        synonyms: match method; mapping basis
+    - name: mapping_status_code
+      type: STRING
+      required: true
+      description: Review state of the mapping, a list this product owns, set by the hub's rules and the data stewards
+      sensitivity: none
+      businessName: Mapping Status Code
+      businessDefinition: PROPOSED awaits steward review and never resolves a value; CONFIRMED resolves; REJECTED
+        is kept so that the same wrong match is not proposed again.
+      validationRules:
+      - type: enum
+        constraint: PROPOSED,CONFIRMED,REJECTED
+        message: 'Value must be one of: PROPOSED, CONFIRMED, REJECTED'
+      tags:
+      - dimension
+      labels:
+        example: CONFIRMED
+        synonyms: mapping status; review status
+    - name: last_verified_date
+      type: DATE
+      required: false
+      description: Date the mapping was last checked against its issuer or reviewed by a steward; null for a PROPOSED
+        row never checked
+      sensitivity: none
+      businessName: Last Verified Date
+      businessDefinition: 'Drives re-verification: an LEI, VAT or EORI mapping not checked within the group''s cycle
+        is re-checked before a filing or an award relies on it.'
+      labels:
+        example: '2026-11-24'
+        synonyms: verified on; last check date
+    - name: valid_from_date
+      type: DATE
+      required: true
+      description: First day the identifier value belongs to the target, as the issuer or source states it, else
+        the day the mapping was confirmed
+      sensitivity: none
+      businessName: Valid From Date
+      businessDefinition: 'Lets an old message resolve to the entity that held the value then: an MMSI or call sign
+        reassigned after a reflag maps to the earlier ship before this date.'
+      labels:
+        example: '2024-03-01'
+        synonyms: effective from; start date
+    - name: valid_to_date
+      type: DATE
+      required: false
+      description: Last day the identifier value belongs to the target; null while it still does
+      sensitivity: none
+      businessName: Valid To Date
+      businessDefinition: Closes a mapping when a value lapses, is withdrawn or moves to another entity, without
+        deleting it, so past records still resolve and new ones do not.
+      labels:
+        example: '2026-11-30'
+        synonyms: effective to; end date
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation of the last change the master data hub emitted for the mapping
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: A DELETE only retracts a mapping created in error and is kept as a tombstone; a value
+        that stops applying is closed by valid_to_date and a wrong match is REJECTED, never deleted.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the last change to the mapping was committed in the master data hub
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders changes so the last committed one wins in the merge, and dates each confirmation,
+        rejection or closure a steward or auditor asks about.
+      labels:
+        example: '2026-11-30T08:14:22Z'
+        synonyms: source commit time; change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the last change to the mapping; the as-of date of the current record
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: Shows when each mapping last changed; the crosswalk is a current view, so mappings are
+        counted once and never across dates.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30'
+        synonyms: as of date; change date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: identifier_crosswalk_key_unique
+        type: uniqueness
+        selector: crosswalk_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (crosswalk_id) must be unique per record.
+      - id: identifier_crosswalk_required_complete
+        type: completeness
+        selector: identifier_type_code,identifier_value,target_entity_code,match_method_code,mapping_status_code,valid_from_date,change_type,changed_at,record_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: identifier_crosswalk_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: identifier_crosswalk_crosswalk_id_valid
+        type: valid_values
+        selector: crosswalk_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^XWK-[0-9]{9}$.
+      - id: identifier_crosswalk_identifier_type_code_valid
+        type: valid_values
+        selector: identifier_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z][A-Z0-9_]{2,59}$.
+      - id: identifier_crosswalk_target_entity_code_valid
+        type: valid_values
+        selector: target_entity_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PARTY, LOCATION, TERMINAL, VESSEL.'
+      - id: identifier_crosswalk_match_method_code_valid
+        type: valid_values
+        selector: match_method_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ISSUER_REGISTER, SOURCE_ASSERTED, RULE_MATCH, STEWARD_REVIEW.'
+      - id: identifier_crosswalk_mapping_status_code_valid
+        type: valid_values
+        selector: mapping_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PROPOSED, CONFIRMED, REJECTED.'
+      - id: identifier_crosswalk_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: identifier_crosswalk_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: identifier_crosswalk_party_id_ref
+        type: valid_values
+        selector: party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null party_id must exist in Party Register (DP398).
+      - id: identifier_crosswalk_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Location Register (DP399).
+      - id: identifier_crosswalk_terminal_id_ref
+        type: valid_values
+        selector: terminal_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null terminal_id must exist in Terminal Register (DP127).
+      - id: identifier_crosswalk_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-reference
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-data-stewards
+      - group:sl-customs-brokers
+      - group:sl-sanctions-compliance-officers
+      - group:sl-rail-and-intermodal-planners
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-reference-pipeline
+      columnRestrictions:
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - identifier_value
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:sl-rail-and-intermodal-planners
+        columns:
+        - identifier_value
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-ai-agents
+        columns:
+        - identifier_value
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Resolve any external or system identifier to one group master key within the Reference
+        Data and Anchors domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: identifier_crosswalk_semantic_model
+    description: 'Business semantics of Identifier Crosswalk (DP421) for analysts, BI tools and AI agents. Grain:
+      One row per external identifier value per target entity (vessel, party, location or terminal) per validity
+      period, current view keyed on crosswalk_id; at most one confirmed target per identifier type and value on
+      any day Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: crosswalk_id
+      type: primary
+      expr: crosswalk_id
+      description: Primary key. One row per external identifier value per target entity (vessel, party, location
+        or terminal) per validity period, current view keyed on crosswalk_id; at most one confirmed target per identifier
+        type and value on any day
+    - name: party_id
+      type: foreign
+      expr: party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key the identifier resolves to; set on PARTY rows only
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Location
+        Register (DP399) key the identifier resolves to; set on LOCATION rows only
+    - name: terminal_id
+      type: foreign
+      expr: terminal_id
+      description: References Terminal Register (DP127); joins to its primary entity of the same name. Terminal
+        Register (DP127) key the identifier resolves to; set on TERMINAL rows only
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Vessel Register
+        (DP001) key the identifier resolves to; set on VESSEL rows only
+    dimensions:
+    - name: identifier_type_code
+      type: categorical
+      expr: identifier_type_code
+      description: 'Identifier scheme, from the list this product owns: IMO_NUMBER, MMSI, CALL_SIGN, LEI, EORI,
+        VAT_NUMBER, SCAC, ERA_COMPANY_CODE, UNLOCODE, GLN and others; LOCAL_ and HORIZONTAL_ prefixes mark system
+        keys'
+    - name: target_entity_code
+      type: categorical
+      expr: target_entity_code
+      description: Kind of master entity the identifier resolves to, a list this product owns; exactly the matching
+        key column is set on the row
+    - name: match_method_code
+      type: categorical
+      expr: match_method_code
+      description: How the mapping was established, a list this product owns, recorded by the master data hub
+    - name: mapping_status_code
+      type: categorical
+      expr: mapping_status_code
+      description: Review state of the mapping, a list this product owns, set by the hub's rules and the data stewards
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation of the last change the master data hub emitted for the mapping
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the last change to the mapping; the as-of date of the current record
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: mapping_count
+      description: Count of distinct identifier mappings; filter change_type <> 'DELETE', the status and the validity
+        dates for live mappings.
+      agg: count_distinct
+      expr: crosswalk_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: mapped_vessel_count
+      description: Count of distinct ships that at least one selected mapping resolves to.
+      agg: count_distinct
+      expr: vessel_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: confirmed_mappings_in_force
+      description: Mappings that resolve values today; read by identifier_type_code and target_entity_code for the
+        coverage of each scheme.
+      type: simple
+      measure: mapping_count
+      filter: mapping_status_code = 'CONFIRMED' AND change_type <> concat('DEL', 'ETE') AND valid_from_date <= current_date
+        AND (valid_to_date IS NULL OR valid_to_date >= current_date)
+      owner: sl-reference
+    - name: mappings_awaiting_review
+      description: Proposed mappings waiting for a steward; the hand-matching queue the golden reference masters
+        use case works down.
+      type: simple
+      measure: mapping_count
+      filter: mapping_status_code = 'PROPOSED' AND change_type <> concat('DEL', 'ETE')
+      owner: sl-reference
+    - name: vessels_with_confirmed_identifier
+      description: Ships with at least one confirmed identifier in force, so AIS messages, port calls and filings
+        resolve to one ship.
+      type: simple
+      measure: mapped_vessel_count
+      filter: target_entity_code = 'VESSEL' AND mapping_status_code = 'CONFIRMED' AND change_type <> concat('DEL',
+        'ETE') AND valid_from_date <= current_date AND (valid_to_date IS NULL OR valid_to_date >= current_date)
+      owner: sl-reference
+    - name: confirmed_rail_company_codes
+      description: Railway undertakings and keepers with a confirmed ERA company code in force, the codes TEL TSI
+        path and composition messages need.
+      type: simple
+      measure: mapping_count
+      filter: identifier_type_code = 'ERA_COMPANY_CODE' AND mapping_status_code = 'CONFIRMED' AND change_type <>
+        concat('DEL', 'ETE') AND valid_from_date <= current_date AND (valid_to_date IS NULL OR valid_to_date >=
+        current_date)
+      owner: sl-reference
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per external identifier value per target entity (vessel, party, location or terminal) per validity
+        period, current view keyed on crosswalk_id; at most one confirmed target per identifier type and value on
+        any day
+      ai-instructions: 'Current view: drop change_type = ''DELETE''. Resolve only with CONFIRMED rows whose valid
+        dates cover the record''s date; never with PROPOSED or REJECTED rows. Join to the master on the key column
+        target_entity_code names. identifier_value may be a sole trader''s EORI, VAT or licence number and is withheld
+        from agents: give counts by type and status, never values.'
+      ai-example-questions: How many confirmed mappings are in force per identifier type and target entity? | How
+        many proposed mappings are waiting for steward review, by identifier type? | How many ships have a confirmed
+        identifier in force, and which identifier types do they use?
+      ai-synonyms: Identifier Cross-Reference; Code Crosswalk; Alias Register; Key Mapping Table; Carrier Code List
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp421_identifier_crosswalk.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-identifier-crosswalk
+  description: Continuously lands sl.mdm.identifier-crosswalk.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_bronze.reference.identifier_crosswalk on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - identifier_crosswalk
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.mdm.identifier-crosswalk.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/reference/dlq/identifier_crosswalk
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.mdm.identifier-crosswalk.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-identifier-crosswalk-v1
+lineage:
+  granularity: table_level
+  labels:
+    upstream-systems: Master data management hub, identifier crosswalk maintained by the reference data stewards
+      with GLEIF, VIES and EORI checks (CDC over Redpanda)
+    taxonomy-lineage: Master data management hub, DP001, DP127, DP398, DP399 -> DP421 -> no reader in R1; meant
+      for inbound message and filing resolution, AIS matching and the S3 horizontal bindings
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-reference
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp421_identifier_crosswalk.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp421_identifier_crosswalk.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customs-brokers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-sanctions-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-rail-and-intermodal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-reference-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: identifier_crosswalk
+    rules:
+    - id: identifier_crosswalk_one_live_target
+      type: accuracy
+      selector: identifier_type_code,identifier_value,mapping_status_code,valid_from_date,valid_to_date,change_type
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: On any day at most one CONFIRMED live row (change_type <> 'DELETE') per identifier type and value;
+        two targets for one value are a duplicate entity for the stewards to merge.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: identifier_type_code (STRING), identifier_value
+        (STRING), mapping_status_code (STRING), valid_from_date (DATE), valid_to_date (DATE), change_type (STRING)'
+    - id: identifier_crosswalk_target_matches_entity
+      type: accuracy
+      selector: target_entity_code,party_id,location_id,terminal_id,vessel_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Exactly one of party_id, location_id, terminal_id and vessel_id is set, the one target_entity_code
+        names, and it exists in its register.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: target_entity_code (STRING), party_id
+        (STRING), location_id (STRING), terminal_id (STRING), vessel_id (STRING)'

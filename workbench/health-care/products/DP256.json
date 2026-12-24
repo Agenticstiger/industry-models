@@ -1,0 +1,368 @@
+{
+ "ref": "DP256",
+ "name": "Immunisation Coverage Indicator",
+ "layer": "gold",
+ "schema_name": "population",
+ "table": "immunisation_coverage_indicator",
+ "domain": "Population and Public Health",
+ "domain_code": "population",
+ "subdomain": "Screening and Immunisation Programmes",
+ "capability": "measuring vaccination coverage by antigen, dose, target group and area",
+ "value_stream": "Keep People Well",
+ "owner_team": "hc-population-health",
+ "grain": "One row per antigen series and dose, target group, area of residence, reporting period end, breakdown value and denominator source: the persons in the target group vaccinated by the evaluation point, over the target population.",
+ "description": "Vaccination coverage for the region and its areas: per antigen series and dose (or completed series), target group (a birth cohort reaching an age, or an age group such as 65 and over), area, period and gender or deprivation group, the persons vaccinated, the target population, the target, and provisional and small-cell flags. A daily dbt model builds it from schedule status, dose records, the registered population and denominators. National and ECDC returns, recall planning and the inequalities monitor read it.",
+ "business_value": "Without one governed figure per area and cohort, each provider reports its own coverage, national and ECDC returns disagree with the register, and pockets of low MMR or HPV uptake in deprived areas are found after an outbreak rather than before it.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "screening-and-immunisation-teams",
+  "public-health-teams",
+  "regulatory-reporting",
+  "population-health-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EC) No 851/2004 Article 5a, as amended by Regulation (EU) 2022/2370",
+  "Council Recommendation of 21 June 2024 on vaccine-preventable cancers (C/2024/4259)",
+  "Council Recommendation 2009/1019/EU on seasonal influenza vaccination",
+  "HL7 FHIR R5 MeasureReport"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from the immunisation schedule status, the immunisation register, the registered population and the population denominators)",
+ "taxonomy_lineage": "DP003, DP007, DP235, DP240, DP243, DP247, DP250 -> DP256 -> DP259, national immunisation coverage returns and ECDC reporting",
+ "sectors": [
+  "public-health",
+  "primary-care"
+ ],
+ "derived": true,
+ "build_schedule": "15 6 * * *",
+ "build_desc": "Daily dbt model on Databricks. For each coverage rule (antigen series, dose, target group) it selects the target group from the registered population by age and residence at the evaluation point, counts persons with enough doses valid under the DP240 rules by the target birthday or period end, takes denominators from the current DP247 release, adds gender and deprivation breakdowns, applies the small-cell rule and freezes a period once its late-reporting window closes.",
+ "consumes": [
+  [
+   "DP243",
+   "Each person's latest evaluation per antigen series: series completion and the doses required on the person's risk path, for the current period end."
+  ],
+  [
+   "DP235",
+   "Current COMPLETED dose records with their dates, transcribed history included, to count the doses given by a past target birthday or period end, which DP243 no longer holds."
+  ],
+  [
+   "DP240",
+   "Dose rules valid at each evaluation point (minimum age and interval, maximum age, accepted vaccines), applied to DP235 doses to judge their validity as at that date."
+  ],
+  [
+   "DP003",
+   "Members of the accepted-vaccine value sets the DP240 dose rules name, so a combination vaccine counts toward each disease series it covers."
+  ],
+  [
+   "DP250",
+   "The registered population period valid at the evaluation point (ACTIVE periods only): small area of residence, birth year and month and administrative gender."
+  ],
+  [
+   "DP247",
+   "Target populations by area, reference date, gender and single year of age from the current release (current_release_flag), for both denominator sources."
+  ]
+ ],
+ "unique": [
+  "coverage_indicator_id",
+  "period_end_date",
+  "reporting_period_type",
+  "antigen_series_code",
+  "dose_number",
+  "target_group",
+  "geo_area_id",
+  "breakdown_dimension",
+  "breakdown_value",
+  "denominator_source"
+ ],
+ "partition_by": [
+  "period_end_date"
+ ],
+ "columns": [
+  {
+   "name": "coverage_indicator_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ICV-[0-9a-f]{16}$",
+   "desc": "Surrogate key of one coverage line: ICV- plus the first 16 hex characters of the SHA-256 of the natural key (the other unique columns, joined by '|'); owned by this product",
+   "bd": "The reference an analyst quotes when a national body or ECDC queries a figure; a rebuild of the same line keeps the same key, so a restated figure never becomes a second line.",
+   "example": "ICV-3f9a1c07b2e4d856",
+   "syn": "coverage line id; indicator line key"
+  },
+  {
+   "name": "period_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last day of the reporting period: the as-at date to which doses, residence and the target population are counted; the partition key",
+   "bd": "Fixes the cut a figure belongs to; coverage is a stock at that date, so lines of different period ends are compared over time, never added together.",
+   "example": "2026-09-30",
+   "syn": "as-at date; period end"
+  },
+  {
+   "name": "reporting_period_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "MONTH",
+    "QUARTER",
+    "HALF_YEAR",
+    "YEAR"
+   ],
+   "desc": "Length of the reporting period ending on period_end_date: calendar month, quarter, half year or year, as DP139 uses the list",
+   "bd": "Sets the cohort window, since COHORT target groups count persons reaching the target age within the period; quarterly and annual lines of one area overlap and are never added.",
+   "example": "QUARTER",
+   "syn": "period type; reporting cycle"
+  },
+  {
+   "name": "antigen_series_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "regex": "^[A-Z][A-Z0-9_]{1,39}$",
+   "desc": "Target disease of the series, as DP240 and DP243 code it (MEASLES, PERTUSSIS, HPV, INFLUENZA); a seasonal series counts doses in the campaign season in force at period end",
+   "bd": "Names the protection measured, whatever product was given: a combination vaccine counts toward each disease it covers, so lines of different series are never added.",
+   "example": "MEASLES",
+   "syn": "antigen; vaccine series"
+  },
+  {
+   "name": "dose_number",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 1 AND <= 10",
+   "range_msg": "dose number in a series is 1 to 10",
+   "desc": "Dose counted: persons with at least this many valid doses in the series under the DP240 dose rules, as DP243 applies them; null on lines counting completed series (series_status COMPLETE)",
+   "bd": "Separates first-dose reach from completion, such as measles dose 1 against dose 2; the completed-series line counts schedules like HPV, whose dose count depends on the age at the first dose.",
+   "example": "2",
+   "syn": "dose; dose in series"
+  },
+  {
+   "name": "target_group",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Target group of the coverage rule: COHORT_<age> (M months, Y years) counts persons reaching that age in the period; AGE_<from>_PLUS or AGE_<from>_<to> counts persons of that age at period end",
+   "bd": "Who the figure is about, such as children reaching 24 months (COHORT_24M) or people aged 65 and over (AGE_65_PLUS); it sets the denominator, so groups are never added together.",
+   "example": "COHORT_5Y",
+   "syn": "target cohort; target population group"
+  },
+  {
+   "name": "geo_area_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP007.geo_area_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GEO-[0-9]{6}$",
+   "desc": "Public Health Geography and Deprivation Reference (DP007) key of the area the line covers: a small area, municipality, primary care catchment, NUTS 3 region or the whole region",
+   "bd": "Places the figure where outreach is planned; people count in their area of usual residence, so the school or pharmacy that vaccinated them never moves coverage between areas.",
+   "example": "GEO-104233",
+   "syn": "area; area of residence"
+  },
+  {
+   "name": "geo_area_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "SMALL_AREA",
+    "MUNICIPALITY",
+    "PRIMARY_CARE_CATCHMENT",
+    "NUTS3",
+    "NUTS2"
+   ],
+   "desc": "Level of the area as DP007 holds it for geo_area_id: census small area, municipality, primary care catchment, NUTS 3 region or NUTS 2 region (the whole region)",
+   "bd": "Areas of one level cover the region; lines of different levels overlap, so they are never added. Small-area lines serve inequality analysis and are often small cells.",
+   "example": "MUNICIPALITY",
+   "syn": "area level; geography level"
+  },
+  {
+   "name": "breakdown_dimension",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "NONE",
+    "ADMINISTRATIVE_GENDER",
+    "DEPRIVATION_QUINTILE"
+   ],
+   "desc": "Breakdown of the line, a subset of DP139's list: NONE for the area total, or the administrative gender, or the deprivation quintile of the small area of residence",
+   "bd": "Shows whether uptake falls unevenly across groups; lines of one dimension add up to the NONE line, and lines of different dimensions are never added together.",
+   "example": "NONE",
+   "syn": "breakdown; equity dimension"
+  },
+  {
+   "name": "breakdown_value",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Value within the dimension: administrative_gender codes (MALE, FEMALE, OTHER, UNKNOWN), quintiles 1 (most deprived) to 5 or UNKNOWN; ALL on NONE lines",
+   "bd": "The group a figure belongs to, such as girls (FEMALE) for the HPV target; UNKNOWN keeps each dimension adding up to the total when a residence area is missing.",
+   "example": "ALL",
+   "syn": "breakdown value; group"
+  },
+  {
+   "name": "denominator_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "REGISTERED_LIST",
+    "OFFICIAL_ESTIMATE"
+   ],
+   "desc": "Source of the target population, with DP247's list: the health system's registered list, or the statistical office's official population estimate",
+   "bd": "REGISTERED_LIST gives register-based coverage, never above 100 percent; OFFICIAL_ESTIMATE exposes people missing from the register. Both are shown, never added.",
+   "example": "REGISTERED_LIST",
+   "syn": "denominator source; population base"
+  },
+  {
+   "name": "vaccinated_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Registered persons in the target group and area with at least dose_number valid doses, or a completed series, by the evaluation point: the target birthday for COHORT groups, period end otherwise",
+   "bd": "The numerator of coverage; transcribed history counts, so people vaccinated abroad or by another provider are not taken for unvaccinated and recalled again.",
+   "example": "1834",
+   "syn": "vaccinated persons; numerator"
+  },
+  {
+   "name": "target_population_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Persons in the target group and area at the evaluation point from DP247, for the line's denominator source; people who died or left the region before it are excluded",
+   "bd": "The denominator of coverage, dated with the figure, so people who moved away and still sit on a practice list do not drag an area's coverage down.",
+   "example": "1962",
+   "syn": "target population; denominator"
+  },
+  {
+   "name": "target_pct",
+   "type": "DECIMAL(5,2)",
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "A target is a percentage from 0 to 100",
+   "desc": "Coverage target for the line in percent, from the national programme or an EU recommendation, such as 90 for HPV in girls by 2030 or 75 for influenza at 65 and over; null where none is set",
+   "bd": "The bar the figure is judged against; it sits on the line because targets change and apply to some groups only, such as the HPV target on the FEMALE line.",
+   "example": "95.00",
+   "syn": "coverage target; target share"
+  },
+  {
+   "name": "provisional_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True while the line is inside the late-reporting window after period_end_date (default 90 days, a parameter) and is still rebuilt daily as late and transcribed doses land",
+   "bd": "Warns that a recent figure will still rise; only lines with the flag false are frozen and sent to national bodies or ECDC, and only they are compared over time.",
+   "example": "false",
+   "syn": "provisional; not yet final"
+  },
+  {
+   "name": "small_cell_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when vaccinated_count, or target_population_count minus vaccinated_count, is between 1 and small_cell_threshold minus 1 (default threshold 10, a national parameter)",
+   "bd": "Marks lines, mostly small areas, where a few vaccinated or unvaccinated people could be singled out; they are suppressed in published figures and agent answers.",
+   "example": "false",
+   "syn": "small cell; suppression flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "vaccinated_persons",
+   "agg": "sum",
+   "expr": "vaccinated_count",
+   "non_additive": true,
+   "desc": "Vaccinated persons across the selected lines at one period end; add across areas of one geo_area_type within one series, dose, target group, breakdown and denominator source only."
+  },
+  {
+   "name": "target_population",
+   "agg": "sum",
+   "expr": "target_population_count",
+   "non_additive": true,
+   "desc": "Target population across the selected lines at one period end, with the same limits as vaccinated_persons; never added across period ends."
+  },
+  {
+   "name": "area_count",
+   "agg": "count_distinct",
+   "expr": "geo_area_id",
+   "desc": "Distinct areas in the selection; read within one geo_area_type, series, dose, target group and period end."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "vaccinated_in_scope",
+   "type": "simple",
+   "measure": "vaccinated_persons",
+   "filter": "breakdown_dimension = 'NONE'",
+   "desc": "Persons vaccinated on area total lines; for a group such as girls, filter the breakdown dimension and value instead."
+  },
+  {
+   "name": "target_population_in_scope",
+   "type": "simple",
+   "measure": "target_population",
+   "filter": "breakdown_dimension = 'NONE'",
+   "desc": "Target population on area total lines, the denominator of coverage for the same selection."
+  },
+  {
+   "name": "coverage_share",
+   "type": "ratio",
+   "numerator": "vaccinated_in_scope",
+   "denominator": "target_population_in_scope",
+   "desc": "Vaccination coverage: vaccinated persons over the target population, summed before dividing, for one series, dose, target group, period end and denominator source."
+  },
+  {
+   "name": "areas_below_target",
+   "type": "simple",
+   "measure": "area_count",
+   "filter": "breakdown_dimension = 'NONE' AND target_pct IS NOT NULL AND vaccinated_count * 100 < target_pct * target_population_count",
+   "desc": "Areas whose coverage is below the line's target: where catch-up clinics and outreach go first; read for one geo_area_type."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "immunisation_coverage_indicator_small_cell_applied",
+   "type": "accuracy",
+   "selector": "vaccinated_count,target_population_count,small_cell_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "small_cell_flag is true exactly when vaccinated_count, or target_population_count minus vaccinated_count, is between 1 and small_cell_threshold minus 1, so no line that could single out a person is shown as a number."
+  },
+  {
+   "id": "immunisation_coverage_indicator_reconciles",
+   "type": "accuracy",
+   "selector": "denominator_source,vaccinated_count,target_population_count,breakdown_dimension,breakdown_value",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On REGISTERED_LIST lines vaccinated_count never exceeds target_population_count, and for each series, dose, target group, area, period end and source the lines of each breakdown dimension add up to the NONE line."
+  }
+ ],
+ "ai_instructions": "Read one antigen series, dose, target group, period end, geo_area_type and denominator source at a time, with breakdown_dimension = 'NONE' for totals. Coverage is summed vaccinated over summed target population, never an average of rows; counts are stocks, never added across period ends. Suppress lines with small_cell_flag true (threshold default 10) and say when provisional_flag is true.",
+ "ai_questions": "What was second-dose measles coverage among children reaching five years in the third quarter of 2026, by municipality, against the target? | Which deprivation quintile had the lowest completed-series HPV coverage among girls reaching 15 in 2026? | How many municipalities were below the 75 percent influenza target for people aged 65 and over at the end of November 2026?",
+ "ai_synonyms": "Vaccination Coverage; Immunisation Uptake; Vaccine Coverage Rates; Immunisation Coverage Return; Coverage Statistics"
+}

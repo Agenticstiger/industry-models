@@ -1,0 +1,344 @@
+{
+ "ref": "DP146",
+ "name": "Crane Productivity by Shift",
+ "layer": "gold",
+ "schema_name": "ports_terminals",
+ "table": "crane_productivity_by_shift",
+ "domain": "Ports and Terminals",
+ "domain_code": "ports_terminals",
+ "subdomain": "Quay and Yard Operations",
+ "capability": "moves per gross crane hour for each quay crane, vessel call and shift",
+ "value_stream": "Operations",
+ "owner_team": "sl-ports",
+ "grain": "One row per quay crane per vessel call per shift at a group container terminal, written once the crane's work queue for that call closes in that shift",
+ "description": "The work of each quay crane on each vessel call in each shift at the group's container terminals: the crane's work-queue start and stop from the terminal operating system, the gross crane hours between them, the discharge, load and restow moves it completed in that window (from the move stream) and the quay gang that worked it. It is the terminal's moves-per-crane-hour KPI at the grain where productivity is lost. Stop hours come from the crane cycle stream (DP137), whose codes say why.",
+ "business_value": "Without it the terminal sees berth productivity only per call and a month late, so it cannot tell which crane, shift or gang lost moves per hour, and it orders cranes and gangs for the next ship on averages.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "hourly",
+ "consumers": [
+  "terminal-planners",
+  "port-operations-managers",
+  "finance-controllers",
+  "ai-agents"
+ ],
+ "standards": [
+  "SMDG Terminal Code List"
+ ],
+ "derived": true,
+ "build_schedule": "25 * * * *",
+ "build_desc": "Hourly dbt model on Databricks: each closed crane work-queue record from the terminal operating system (one crane, one call, one shift, clipped to the shift) is joined to the DP134 moves whose equipment_id is that crane (the quay crane on every DISCHARGE, LOAD and RESTOW move), port_call_id that call and move_at inside the window, counting terminal_move_type_code DISCHARGE, LOAD and RESTOW apart; the quay gang comes from DP144, and crane_stop_hours sums DP137 paused_min of the crane's cycles (terminal_id, equipment_id, port_call_id) that started in the window. Rows are rebuilt when moves are corrected. The terminal operating system's crane work-queue start and stop records land from sl.tos.crane-work-queue.v1 into the lakehouse landing zone and are read here; a bronze work-queue product is an R2 backlog item.",
+ "consumes": [
+  [
+   "DP134",
+   "Completed quay moves (DISCHARGE, LOAD, RESTOW) of each crane on each call, counted inside the crane's work-queue window."
+  ],
+  [
+   "DP144",
+   "Quay gang ordered for the call and shift that worked the crane, so moves can be read against gang hours."
+  ],
+  [
+   "DP137",
+   "Crane cycles of each crane on the call that started inside the work-queue window: the minutes the crane stood still (paused_min), summed into crane_stop_hours."
+  ]
+ ],
+ "upstream_systems": "Terminal operating system crane work-queue records (incremental merge over Redpanda), joined in a dbt model to the Terminal Container Move Stream (DP134), the Quay Crane Cycle Stream (DP137) and the Dock Labour Gang Order (DP144)",
+ "taxonomy_lineage": "Terminal operating system work queues, DP134, DP137, DP144 -> DP146 -> DP150 and the berth productivity, crane split and terminal SLA use cases",
+ "sectors": [
+  "ports-terminals"
+ ],
+ "partition_by": [
+  "shift_date"
+ ],
+ "columns": [
+  {
+   "name": "crane_shift_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CSH-[0-9]{4}-[0-9]{8}$",
+   "desc": "Group surrogate for one quay crane's work on one vessel call in one shift, minted by the build from the work-queue record; the four digits are the year of the shift",
+   "bd": "One key per crane, call and shift, so a crane's moves and hours are counted once even when the operating system re-sends or corrects the work queue.",
+   "example": "CSH-2026-00412771",
+   "syn": "crane shift key; crane shift id; work queue shift"
+  },
+  {
+   "name": "terminal_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP127.terminal_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Terminal Register (DP127) key of the group terminal where the crane worked the call",
+   "bd": "Keeps crane productivity per terminal, the unit its service agreements and productivity targets are set on; crane names repeat between terminals.",
+   "example": "TRM-0012",
+   "syn": "terminal; terminal key"
+  },
+  {
+   "name": "port_call_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP126.port_call_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Port Call Register (DP126) key of the vessel call the crane worked in the shift",
+   "bd": "Rolls crane shifts up to the call, so the crane split and each crane's rate can be read against the call's berth hours and the ship worked.",
+   "example": "PC-2026-0004127",
+   "syn": "vessel call; call key"
+  },
+  {
+   "name": "equipment_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Quay crane that worked the call, as DP134 carries it on DISCHARGE, LOAD and RESTOW moves; unique within one terminal only, resolved to DP138 terminal_equipment_id on terminal_id plus equipment_id",
+   "bd": "Which crane: ranks cranes on moves per hour, so a slow crane is serviced or replaced and the crane split puts the fastest cranes on the longest bays.",
+   "example": "QC-07",
+   "syn": "quay crane; crane id; point of work"
+  },
+  {
+   "name": "shift_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date on which the shift starts at the terminal, as the terminal rosters it (the same date as the gang order's shift_date)",
+   "bd": "Puts the crane's moves and hours in the shift's day, so a night shift that runs past midnight is reported on the day it started.",
+   "example": "2026-12-02",
+   "syn": "shift day; work date"
+  },
+  {
+   "name": "shift_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Shift pattern the crane worked in, as the terminal's roster names it, for example early, late or night (the same value as the gang order's shift_code)",
+   "bd": "Compares the same cranes across day and night shifts, where productivity often differs with light, gangs and truck supply.",
+   "example": "EARLY",
+   "syn": "shift; roster shift"
+  },
+  {
+   "name": "gang_order_id",
+   "type": "STRING",
+   "fk": "DP144.gang_order_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Dock Labour Gang Order (DP144) key of the quay gang that worked the crane in the shift, as the work-queue record names it; null when no gang was linked",
+   "bd": "Ties crane moves to the gang's ordered, worked and idle hours, so labour cost per move and idle labour at a slow crane can be read together.",
+   "example": "GNG-2026-00412771",
+   "syn": "gang order; quay gang"
+  },
+  {
+   "name": "work_queue_started_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the crane's work queue for the call started in this shift: the later of the queue's start in the operating system and the shift start",
+   "bd": "Opens the crane's gross time on the call; a long gap to the first lift shows a slow start such as lashing, hatch covers or no trucks under the crane.",
+   "example": "2026-12-02T06:10:00Z",
+   "syn": "work queue start; crane start"
+  },
+  {
+   "name": "work_queue_ended_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the crane's work queue for the call stopped in this shift: the earlier of the queue's completion in the operating system and the shift end",
+   "bd": "Closes the crane's gross time on the call in the shift; the row is written only once it is set, so open queues never count hours without moves.",
+   "example": "2026-12-02T12:55:00Z",
+   "syn": "work queue stop; crane finish"
+  },
+  {
+   "name": "gross_crane_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Gross crane hours cannot be negative",
+   "desc": "Hours from work_queue_started_at to work_queue_ended_at: the crane's assigned time on the call in the shift, including every stop",
+   "bd": "The denominator of gross crane productivity, as terminals and lines quote it; stops are inside it, so a breakdown or a meal break lowers the rate.",
+   "example": "6.75",
+   "syn": "gross crane time; crane hours"
+  },
+  {
+   "name": "crane_stop_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "desc": "Hours inside the window the crane stood still: DP137 paused_min of the crane's cycles on the call that started in the window, summed and divided by 60; 0 when it never stopped",
+   "bd": "The part of gross crane hours lost to stops; set against the rate it shows whether a slow shift lost time to stops (reasons in DP137) or worked slowly.",
+   "example": "0.85",
+   "syn": "stop hours; crane idle hours; pause hours"
+  },
+  {
+   "name": "productive_move_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Move counts cannot be negative",
+   "desc": "DISCHARGE plus LOAD moves the crane completed on the call inside the work-queue window, counted on distinct DP134 terminal_move_id",
+   "bd": "The ship work the crane delivered; restows are left out, so a ship stowed badly by the line does not look like a fast crane.",
+   "example": "182",
+   "syn": "productive moves; crane moves; lifts"
+  },
+  {
+   "name": "discharge_move_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Move counts cannot be negative",
+   "desc": "DISCHARGE moves the crane completed on the call inside the work-queue window, from DP134",
+   "bd": "Separates discharge from load work, because loading to the stowage plan runs slower and a crane's rate depends on the mix it was given.",
+   "example": "96",
+   "syn": "discharge moves; discharges"
+  },
+  {
+   "name": "load_move_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Move counts cannot be negative",
+   "desc": "LOAD moves the crane completed on the call inside the work-queue window, from DP134",
+   "bd": "Load work under the crane; with the discharge count it explains a rate that differs only because of the mix, before the crane or gang is blamed.",
+   "example": "86",
+   "syn": "load moves; loads"
+  },
+  {
+   "name": "restow_move_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Move counts cannot be negative",
+   "desc": "RESTOW moves the crane completed on the call inside the work-queue window, from DP134; not part of productive_move_count",
+   "bd": "Crane time spent re-handling boxes for the line's stowage; high counts are raised with the line and billed, not charged to crane performance.",
+   "example": "4",
+   "syn": "restows; restow moves"
+  },
+  {
+   "name": "moves_per_gross_hour",
+   "type": "DECIMAL(10,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A crane rate cannot be negative",
+   "desc": "productive_move_count divided by gross_crane_hours for this row; null when gross_crane_hours is 0",
+   "bd": "The crane's rate in this shift on this call, for ranking cranes and shifts; totals are never built by averaging it.",
+   "example": "26.96",
+   "syn": "crane rate; gross crane productivity; GCP"
+  }
+ ],
+ "measures": [
+  {
+   "name": "crane_shift_count",
+   "agg": "count_distinct",
+   "expr": "crane_shift_id",
+   "desc": "Count of distinct crane, call and shift rows in the selection."
+  },
+  {
+   "name": "productive_moves",
+   "agg": "sum",
+   "expr": "productive_move_count",
+   "desc": "Discharge and load moves across the selected crane shifts."
+  },
+  {
+   "name": "discharge_moves",
+   "agg": "sum",
+   "expr": "discharge_move_count",
+   "desc": "Discharge moves across the selected crane shifts."
+  },
+  {
+   "name": "load_moves",
+   "agg": "sum",
+   "expr": "load_move_count",
+   "desc": "Load moves across the selected crane shifts."
+  },
+  {
+   "name": "restow_moves",
+   "agg": "sum",
+   "expr": "restow_move_count",
+   "desc": "Restow moves across the selected crane shifts."
+  },
+  {
+   "name": "gross_crane_hours_total",
+   "agg": "sum",
+   "expr": "gross_crane_hours",
+   "desc": "Gross crane hours across the selected crane shifts, in hours."
+  },
+  {
+   "name": "median_moves_per_gross_hour",
+   "agg": "median",
+   "expr": "moves_per_gross_hour",
+   "desc": "Median of the per-row crane rates, to show the typical crane shift beside the total rate."
+  },
+  {
+   "name": "crane_stop_hours_total",
+   "agg": "sum",
+   "expr": "crane_stop_hours",
+   "desc": "Hours the selected cranes stood still inside their gross crane hours, in hours."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "gross_moves_per_crane_hour",
+   "type": "ratio",
+   "numerator": "productive_moves",
+   "denominator": "gross_crane_hours_total",
+   "desc": "Discharge and load moves per gross crane hour, a ratio of totals by crane, shift, terminal or month; the terminal's headline crane productivity."
+  },
+  {
+   "name": "restows_per_productive_move",
+   "type": "ratio",
+   "numerator": "restow_moves",
+   "denominator": "productive_moves",
+   "desc": "Restows per discharge or load move; a rising value points at the line's stowage rather than at the crane or gang."
+  },
+  {
+   "name": "crane_shifts_without_gang",
+   "type": "simple",
+   "measure": "crane_shift_count",
+   "filter": "gang_order_id IS NULL",
+   "desc": "Crane shifts with no quay gang linked, for which labour cost per move and idle gang hours at the crane cannot be read."
+  },
+  {
+   "name": "crane_stop_share",
+   "type": "ratio",
+   "numerator": "crane_stop_hours_total",
+   "denominator": "gross_crane_hours_total",
+   "desc": "Share of gross crane hours the cranes stood still, by crane, shift or terminal; DP137 gives the SMDG reason behind each stop."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "crane_shift_moves_add_up",
+   "type": "accuracy",
+   "selector": "productive_move_count,discharge_move_count,load_move_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "productive_move_count equals discharge_move_count plus load_move_count on every row; a gap means a move type was mapped twice or lost."
+  },
+  {
+   "id": "crane_shift_window_matches_hours",
+   "type": "accuracy",
+   "selector": "work_queue_started_at,work_queue_ended_at,gross_crane_hours,crane_stop_hours",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "work_queue_ended_at is after work_queue_started_at, gross_crane_hours equals their difference within 0.01 hours and crane_stop_hours is at most gross_crane_hours; a breach means the window was clipped to the wrong shift."
+  }
+ ],
+ "ai_instructions": "One row per crane, call and shift, written when the crane's work queue closes for that shift. Productivity is sum(productive_move_count) / sum(gross_crane_hours), never an average of moves_per_gross_hour. Restows are not productive. crane_stop_hours sit inside gross hours. Group by terminal_id and equipment_id; per line, join port_call_id to DP126.",
+ "ai_questions": "Which quay cranes at terminal TRM-0012 made the fewest moves per gross crane hour in November 2026? | How did moves per gross crane hour on port call PC-2026-0004127 differ between shifts? | Which crane shifts last week had no quay gang linked?",
+ "ai_synonyms": "Crane Productivity; Moves per Crane Hour; Quay Crane Shift Performance; Crane Shift Report"
+}

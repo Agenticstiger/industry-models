@@ -1,0 +1,808 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP357 | Parcel, Express and Last Mile
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.parcel_last_mile.sort_centre_hour_aggregate (Delta)
+# Lineage   : Hub sort control, DP339, DP340, DP344, DP348, DP399 -> DP357 -> DP461; the sort-centre throughput and linehaul fill use cases read it beside DP353
+# Grain     : One row per parcel network node (sort centre), outbound lane (sort-plan route group, or the reject output) and clock hour; natural key (network_node_id, route_group_code, hour_start_at)
+# Standards : GS1 EPCIS 2.0.1; GS1 CBV 2.0.0
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_parcel_last_mile.sort_centre_hour_aggregate_v1
+name: Sort Centre Hour Aggregate
+description: 'Hourly record of what each hub and depot sorted to each outbound lane: parcels planned and sorted,
+  missorts against the sort-plan version in force, label no-reads and address defects sent to the reject output,
+  and parcels sorted after the lane''s closing time, with the lane''s destination node and the operating shift.
+  Hub managers plan staff and peak capacity from it, and linehaul planners set trailer departures against each lane''s
+  output.'
+domain: Parcel, Express and Last Mile
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- parcel-last-mile
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp357
+  taxonomy-domain: parcel_last_mile
+  industry: shipping-logistics
+  layer: silver
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P2Y
+  owner-team: sl-parcel
+  business-value: Without throughput by hour and lane held as a record, peak volume overruns the sorters unseen
+    until trailers leave late, missorts after a sort-plan change are blamed on staff, and overtime and late sorts
+    at the group's hubs cannot be planned down.
+  grain: One row per parcel network node (sort centre), outbound lane (sort-plan route group, or the reject output)
+    and clock hour; natural key (network_node_id, route_group_code, hour_start_at)
+  consumers: parcel-network-managers, last-mile-dispatchers, transport-planners, data-scientists, ai-agents
+  generated-by: industry-models
+  standards: GS1 EPCIS 2.0.1; GS1 CBV 2.0.0
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-parcel
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-parcel'
+    oncall: sl-parcel-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Parcel, Express and Last Mile
+    subdomain: Network, Sortation and Linehaul
+    businessCapability: hourly sort throughput, missorts and no-reads per hub, depot and lane
+    valueStream: Customer
+exposes:
+- exposeId: sort_centre_hour_aggregate
+  title: Sort Centre Hour Aggregate
+  description: 'Without throughput by hour and lane held as a record, peak volume overruns the sorters unseen until
+    trailers leave late, missorts after a sort-plan change are blamed on staff, and overtime and late sorts at the
+    group''s hubs cannot be planned down. Grain: One row per parcel network node (sort centre), outbound lane (sort-plan
+    route group, or the reject output) and clock hour; natural key (network_node_id, route_group_code, hour_start_at)'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - parcel-last-mile
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: internal
+    retention: P2Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: parcel_last_mile
+      table: sort_centre_hour_aggregate
+      region: eu-central-1
+      partitionBy:
+      - hour_start_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: sort_hour_id
+      type: STRING
+      required: true
+      description: 'Group surrogate for one node, lane and hour: SRT- plus 10 digits, minted the first time the
+        combination is built and kept on every rebuild'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Sort Hour ID
+      businessDefinition: One key per lane-hour, so missorts found a day later update the same row instead of adding
+        a second one.
+      validationRules:
+      - type: regex
+        constraint: ^SRT-[0-9]{10}$
+        message: Value must match pattern ^SRT-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: SRT-0004127710
+        synonyms: sort hour id; lane-hour key
+    - name: network_node_id
+      type: STRING
+      required: true
+      description: Parcel Network Node Register (DP339) key of the hub or depot whose sorter or sort hall the row
+        counts
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Network Node ID
+      businessDefinition: Puts each hour's throughput, missorts and no-reads on the node whose shift plan, staffing
+        and sort capacity answer for them.
+      validationRules:
+      - type: regex
+        constraint: ^NODE-[0-9]{4}$
+        message: Value must match pattern ^NODE-[0-9]{4}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: NODE-0412
+        synonyms: sort centre; hub; depot
+        references: bronze.sl_parcel_last_mile.parcel_network_node_register_v1.network_node_id
+    - name: hour_start_at
+      type: TIMESTAMP
+      required: true
+      description: Start (UTC) of the clock hour the counts apply to; the time key and partition of the row
+      sensitivity: internal
+      businessName: Hour Start At
+      businessDefinition: Lines each hour's sort up with the inbound trailers that fed it and the outbound departures
+        it had to meet.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-04T22:00:00Z'
+        synonyms: hour; sort hour; hour start
+    - name: sort_shift_date
+      type: DATE
+      required: true
+      description: Local date, in the node's time zone (DP339 location, DP399), on which the sort shift that worked
+        the hour began
+      sensitivity: internal
+      businessName: Sort Shift Date
+      businessDefinition: Rolls a night sort that runs past midnight into one operating shift, the day hub managers
+        staff and report throughput on.
+      tags:
+      - dimension
+      labels:
+        example: '2026-12-04'
+        synonyms: shift date; operating date
+    - name: route_group_code
+      type: STRING
+      required: true
+      description: 'Outbound lane the counts belong to: the DP344 route group the sorter sent parcels to, or UNRESOLVED
+        for the reject output, where parcels no lane could take are counted'
+      sensitivity: internal
+      businessName: Route Group Code
+      businessDefinition: Shows which trailer or van groups overflow or run thin in each hour, and keeps reject
+        volume on a row of its own.
+      tags:
+      - dimension
+      labels:
+        example: RG-0388-07
+        synonyms: lane; route group; sort lane
+    - name: destination_network_node_id
+      type: STRING
+      required: false
+      description: 'Parcel Network Node Register (DP339) key of the node the lane feeds: the next hub, or the depot
+        itself for its van route groups; null on the UNRESOLVED row'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Destination Network Node ID
+      businessDefinition: Joins each lane's sorted volume to the linehaul trips on the same lane (DP353), so trailer
+        departures are planned from sort output.
+      validationRules:
+      - type: regex
+        constraint: ^NODE-[0-9]{4}$
+        message: Value must match pattern ^NODE-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: NODE-0388
+        synonyms: lane destination; next node
+        references: bronze.sl_parcel_last_mile.parcel_network_node_register_v1.network_node_id
+    - name: sort_plan_version
+      type: STRING
+      required: true
+      description: Version label of the node's sort plan in force at hour_start_at, from the Parcel Sort Plan Register
+        (DP344); plans switch at shift start, so an hour rarely spans two
+      sensitivity: internal
+      businessName: Sort Plan Version
+      businessDefinition: Shows the plan each hour ran on, so a jump in missorts just after a new version is traced
+        to the plan change, not to the sorter or the staff.
+      validationRules:
+      - type: regex
+        constraint: ^SPV-[0-9]{4}-[0-9]{4}-[0-9]{3}$
+        message: Value must match pattern ^SPV-[0-9]{4}-[0-9]{4}-[0-9]{3}$
+      tags:
+      - dimension
+      labels:
+        example: SPV-0412-2026-049
+        synonyms: plan version; sort plan release
+    - name: planned_parcel_count
+      type: INTEGER
+      required: false
+      description: Parcels the node's shift volume plan expected the lane to sort in the hour, from hub sort control;
+        null where the node does not plan by lane and hour
+      sensitivity: internal
+      businessName: Planned Parcel Count
+      businessDefinition: 'The plan the hour is judged against: volume above it is the overflow that drives overtime
+        and late sorts.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A parcel count cannot be negative
+      labels:
+        example: '2150'
+        synonyms: planned parcels; planned volume
+    - name: sorted_parcel_count
+      type: INTEGER
+      required: true
+      description: 'Parcels sorted to the lane in the hour: SORTED scans at the node (DP340) whose chute_code the
+        DP344 plan in force maps to the lane; zero on the UNRESOLVED row'
+      sensitivity: internal
+      businessName: Sorted Parcel Count
+      businessDefinition: The lane's hourly throughput; summed over lanes it is the node's sorted volume, set against
+        the shift plan and nominal sort capacity.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A parcel count cannot be negative
+      labels:
+        example: '2318'
+        synonyms: parcels sorted; throughput
+    - name: missorted_parcel_count
+      type: INTEGER
+      required: true
+      description: Parcels sorted to the lane in the hour that the plan version then in force sends to another lane,
+        found from the chute confirmation or the parcel's later scans (DP340)
+      sensitivity: internal
+      businessName: Missorted Parcel Count
+      businessDefinition: Each missort costs a re-sort and often the promised day; counted on the lane and hour
+        it happened, it points to a chute mapping or a loading error.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A parcel count cannot be negative
+      labels:
+        example: '11'
+        synonyms: missorts; mis-sorted parcels
+    - name: no_read_parcel_count
+      type: INTEGER
+      required: true
+      description: Parcels whose label the sorter could not read at induction, sent to the reject output (DP340
+        SORTED scans with scan_reason_code LABEL_NO_READ); on the UNRESOLVED row only
+      sensitivity: internal
+      businessName: No Read Parcel Count
+      businessDefinition: 'Label defects: a rising count points to poor label print or placement at a shipper, or
+        to a scanner fault, both fixed before peak.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A parcel count cannot be negative
+      labels:
+        example: '64'
+        synonyms: no-reads; unreadable labels
+    - name: address_defect_parcel_count
+      type: INTEGER
+      required: true
+      description: Parcels whose postcode no rule of the plan in force covers or whose address failed validation,
+        sent to the reject output (DP340 scan_reason_code ADDRESS_DEFECT); UNRESOLVED row only
+      sensitivity: internal
+      businessName: Address Defect Parcel Count
+      businessDefinition: Address defects need manual coding and usually miss their wave, so shippers with many
+        are asked to validate addresses when they create labels.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A parcel count cannot be negative
+      labels:
+        example: '23'
+        synonyms: address defects; unsortable addresses
+    - name: late_sorted_parcel_count
+      type: INTEGER
+      required: true
+      description: Parcels sorted to the lane in the hour after the lane's closing time in the shift volume plan
+        (when its trailer or van group is due to close), so they wait for a later departure
+      sensitivity: internal
+      businessName: Late Sorted Parcel Count
+      businessDefinition: 'The hourly symptom of an overrun sort: late parcels miss their trailer or van and, at
+        peak, their promised delivery day.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A parcel count cannot be negative
+      labels:
+        example: '37'
+        synonyms: late sorts; parcels after cut-off
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: sort_centre_hour_aggregate_key_unique
+        type: uniqueness
+        selector: sort_hour_id,network_node_id,route_group_code,hour_start_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (sort_hour_id, network_node_id, route_group_code, hour_start_at) must be unique
+          per record.
+      - id: sort_centre_hour_aggregate_required_complete
+        type: completeness
+        selector: network_node_id,hour_start_at,sort_shift_date,route_group_code,sort_plan_version,sorted_parcel_count,missorted_parcel_count,no_read_parcel_count,address_defect_parcel_count,late_sorted_parcel_count
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: sort_centre_hour_aggregate_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: sort_centre_hour_aggregate_sort_hour_id_valid
+        type: valid_values
+        selector: sort_hour_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SRT-[0-9]{10}$.
+      - id: sort_centre_hour_aggregate_network_node_id_valid
+        type: valid_values
+        selector: network_node_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^NODE-[0-9]{4}$.
+      - id: sort_centre_hour_aggregate_destination_network_node_id_valid
+        type: valid_values
+        selector: destination_network_node_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^NODE-[0-9]{4}$.
+      - id: sort_centre_hour_aggregate_sort_plan_version_valid
+        type: valid_values
+        selector: sort_plan_version
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPV-[0-9]{4}-[0-9]{4}-[0-9]{3}$.
+      - id: sort_centre_hour_aggregate_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: sort_centre_hour_aggregate_network_node_id_ref
+        type: valid_values
+        selector: network_node_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null network_node_id must exist in Parcel Network Node Register (DP339).
+      - id: sort_centre_hour_aggregate_destination_network_node_id_ref
+        type: valid_values
+        selector: destination_network_node_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null destination_network_node_id must exist in Parcel Network Node Register (DP339).
+      - id: sort_hour_subsets_within_sorted
+        type: accuracy
+        selector: sorted_parcel_count,missorted_parcel_count,late_sorted_parcel_count
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: missorted_parcel_count and late_sorted_parcel_count never exceed sorted_parcel_count on a row;
+          more would mean a parcel was counted on two lanes or two hours.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-parcel
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-parcel-network-managers
+      - group:sl-last-mile-dispatchers
+      - group:sl-transport-planners
+      - group:sl-data-scientists
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-parcel_last_mile-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Hourly sort throughput, missorts and no-reads per hub, depot and lane within the Parcel,
+        Express and Last Mile domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: sort_centre_hour_aggregate_semantic_model
+    description: 'Business semantics of Sort Centre Hour Aggregate (DP357) for analysts, BI tools and AI agents.
+      Grain: One row per parcel network node (sort centre), outbound lane (sort-plan route group, or the reject
+      output) and clock hour; natural key (network_node_id, route_group_code, hour_start_at) Exports to an Open
+      Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: hour_start_at
+    entities:
+    - name: sort_hour_id
+      type: primary
+      expr: sort_hour_id
+      description: Primary key. One row per parcel network node (sort centre), outbound lane (sort-plan route group,
+        or the reject output) and clock hour; natural key (network_node_id, route_group_code, hour_start_at)
+    - name: network_node_id
+      type: foreign
+      expr: network_node_id
+      description: References Parcel Network Node Register (DP339); joins to its primary entity of the same name.
+        Parcel Network Node Register (DP339) key of the hub or depot whose sorter or sort hall the row counts
+    - name: destination_network_node_id
+      type: foreign
+      expr: destination_network_node_id
+      description: 'References Parcel Network Node Register (DP339); joins to its primary entity of the same name.
+        Parcel Network Node Register (DP339) key of the node the lane feeds: the next hub, or the depot itself for
+        its van route groups; null on the UNRESOLVED row'
+    dimensions:
+    - name: hour_start_at
+      type: time
+      expr: hour_start_at
+      description: Start (UTC) of the clock hour the counts apply to; the time key and partition of the row
+      typeParams:
+        timeGranularity: hour
+    - name: sort_shift_date
+      type: categorical
+      expr: sort_shift_date
+      description: Local date, in the node's time zone (DP339 location, DP399), on which the sort shift that worked
+        the hour began
+    - name: route_group_code
+      type: categorical
+      expr: route_group_code
+      description: 'Outbound lane the counts belong to: the DP344 route group the sorter sent parcels to, or UNRESOLVED
+        for the reject output, where parcels no lane could take are counted'
+    - name: sort_plan_version
+      type: categorical
+      expr: sort_plan_version
+      description: Version label of the node's sort plan in force at hour_start_at, from the Parcel Sort Plan Register
+        (DP344); plans switch at shift start, so an hour rarely spans two
+    measures:
+    - name: lane_hour_count
+      description: Count of distinct node, lane and hour rows in the selection.
+      agg: count_distinct
+      expr: sort_hour_id
+      createMetric: false
+      aggTimeDimension: hour_start_at
+    - name: planned_parcels_total
+      description: Parcels the shift plans expected across the selected lanes and hours.
+      agg: sum
+      expr: planned_parcel_count
+      createMetric: false
+      aggTimeDimension: hour_start_at
+    - name: sorted_parcels_total
+      description: Parcels sorted to lanes across the selected lanes and hours.
+      agg: sum
+      expr: sorted_parcel_count
+      createMetric: false
+      aggTimeDimension: hour_start_at
+    - name: missorted_parcels_total
+      description: Missorted parcels across the selected lanes and hours.
+      agg: sum
+      expr: missorted_parcel_count
+      createMetric: false
+      aggTimeDimension: hour_start_at
+    - name: no_read_parcels_total
+      description: Label no-reads sent to the reject output across the selected nodes and hours.
+      agg: sum
+      expr: no_read_parcel_count
+      createMetric: false
+      aggTimeDimension: hour_start_at
+    - name: address_defect_parcels_total
+      description: Address defects sent to the reject output across the selected nodes and hours.
+      agg: sum
+      expr: address_defect_parcel_count
+      createMetric: false
+      aggTimeDimension: hour_start_at
+    - name: late_sorted_parcels_total
+      description: Parcels sorted after their lane's closing time across the selected lanes and hours.
+      agg: sum
+      expr: late_sorted_parcel_count
+      createMetric: false
+      aggTimeDimension: hour_start_at
+    metrics:
+    - name: sorted_to_plan_ratio
+      description: Parcels sorted against the shift plan, by node and hour; above 1 is overflow. Read only for nodes
+        that plan by lane and hour.
+      type: ratio
+      numerator: sorted_parcels_total
+      denominator: planned_parcels_total
+      owner: sl-parcel
+    - name: missort_share
+      description: Share of sorted parcels sent to the wrong lane, by node, lane or sort-plan version; a rate, never
+        summed.
+      type: ratio
+      numerator: missorted_parcels_total
+      denominator: sorted_parcels_total
+      owner: sl-parcel
+    - name: no_read_share
+      description: Label no-reads per parcel sorted to a lane at the node, the label quality KPI tracked before
+        and through peak.
+      type: ratio
+      numerator: no_read_parcels_total
+      denominator: sorted_parcels_total
+      owner: sl-parcel
+    - name: late_sorted_share
+      description: Share of sorted parcels that missed their lane's closing time, by node and shift; a rate, never
+        summed.
+      type: ratio
+      numerator: late_sorted_parcels_total
+      denominator: sorted_parcels_total
+      owner: sl-parcel
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per parcel network node (sort centre), outbound lane (sort-plan route group, or the reject
+        output) and clock hour; natural key (network_node_id, route_group_code, hour_start_at)
+      ai-instructions: 'One row per node, lane and hour; the last 72 hours are rebuilt as missorts surface downstream.
+        Sum counts over lanes and hours, then derive shares; never average them. The UNRESOLVED lane holds only
+        reject-output no-reads and address defects. hour_start_at is UTC; use sort_shift_date for shift totals.
+        No worker or address is held: never trace a count to a person.'
+      ai-example-questions: Which lanes at NODE-0412 sorted more parcels than planned in the night shift of 4 December
+        2026, and in which hours? | What was the missort share by node last week, and did it rise after a new sort-plan
+        version? | How many label no-reads and address defects did each hub send to its reject output in November
+        2026?
+      ai-synonyms: Sort Throughput by Hour; Hub Sort Hour Report; Sorter Lane Hourly; Sort Centre Hourly KPIs
+  lifecycle:
+    state: preview
+    retention: P2Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp357_sort_centre_hour_aggregate.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: bronze.sl_parcel_last_mile.parcel_event_stream_v1
+  exposeId: parcel_event_stream
+  versionConstraint: ^1.0.0
+  purpose: SORTED scans at each node with their chute_code and, at the reject output, the LABEL_NO_READ or ADDRESS_DEFECT
+    reason, and the parcels' later scans that reveal a missort at the next node.
+  tags:
+  - derivation-input
+- productId: bronze.sl_parcel_last_mile.parcel_sort_plan_register_v1
+  exposeId: parcel_sort_plan_register
+  versionConstraint: ^1.0.0
+  purpose: 'Sort rules of the plan version in force at each hour: the route group each chute feeds, the lane each
+    postcode and service should go to, and the version label on the row.'
+  tags:
+  - derivation-input
+- productId: silver.sl_parcel_last_mile.parcel_register_v1
+  exposeId: parcel_register
+  versionConstraint: ^1.0.0
+  purpose: Destination postcode and service of each sorted parcel, matched to the plan's rules inside the build
+    to find missorts; no postcode reaches the output.
+  tags:
+  - derivation-input
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: Time zone of each node's location, which places UTC hours in the local sort shift for sort_shift_date.
+  tags:
+  - derivation-input
+- productId: bronze.sl_parcel_last_mile.parcel_network_node_register_v1
+  exposeId: parcel_network_node_register
+  versionConstraint: ^1.0.0
+  purpose: Column destination_network_node_id is a foreign key into DP339, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_parcel_last_mile.parcel_network_volume_forecast_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_parcel_last_mile.parcel_event_stream_v1
+    exposeId: parcel_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_parcel_last_mile.parcel_sort_plan_register_v1
+    exposeId: parcel_sort_plan_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_parcel_last_mile.parcel_register_v1
+    exposeId: parcel_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_parcel_last_mile.parcel_network_node_register_v1
+    exposeId: parcel_network_node_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Hub sort control's shift volume plan (landing-zone input) with the Parcel Event Stream (DP340,
+      sorts with their chute and reason), the Parcel Sort Plan Register (DP344) and the Parcel Register (DP348),
+      built in dbt
+    taxonomy-lineage: Hub sort control, DP339, DP340, DP344, DP348, DP399 -> DP357 -> DP461; the sort-centre throughput
+      and linehaul fill use cases read it beside DP353
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-parcel
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P2Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp357_sort_centre_hour_aggregate.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp357_sort_centre_hour_aggregate.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-parcel-network-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-last-mile-dispatchers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-transport-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-scientists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-parcel_last_mile-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: sort_centre_hour_aggregate
+    rules:
+    - id: sort_hour_reject_counts_on_unresolved_row
+      type: accuracy
+      selector: route_group_code,no_read_parcel_count,address_defect_parcel_count,sorted_parcel_count
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: No-reads and address defects are non-zero only on the UNRESOLVED row, whose sorted_parcel_count
+        is zero; otherwise reject volume is double counted as throughput.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: route_group_code (STRING)'

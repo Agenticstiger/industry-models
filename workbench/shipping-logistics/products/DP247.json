@@ -1,0 +1,373 @@
+{
+ "ref": "DP247",
+ "name": "Customer Profitability View",
+ "layer": "gold",
+ "schema_name": "forwarding_commercial",
+ "table": "customer_profitability_view",
+ "domain": "Forwarding, Pricing and Commercial",
+ "domain_code": "forwarding_commercial",
+ "subdomain": "Margin and Profitability",
+ "capability": "monthly customer contribution after cost to serve and dispute write-offs",
+ "value_stream": "Commercial",
+ "owner_team": "sl-commercial",
+ "grain": "One row per customer per calendar month, keyed on customer_profitability_id with the natural key (customer_party_id, period_month); the open month and the six months before it are rebuilt daily, as late invoices still move margin.",
+ "description": "Monthly profitability of each forwarding customer after the cost of serving it: jobs, sell, buy and freight margin from the Shipment Margin Ledger (DP235), the service cost allocated in the Cost to Serve Allocation (DP239) with its credit financing part, dispute write-offs (DP241), and the contribution left after both, beside the customer's average credit exposure (DP240) and open disputes. Key account, pricing and finance teams use closed months to reprice, renegotiate or exit accounts that lose money.",
+ "business_value": "Without freight margin and service cost on one row per account, customers that look profitable on margin keep being served at a loss through documents, amendments, disputes and slow payment, and repricing targets the wrong accounts.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "key-account-managers",
+  "pricing-managers",
+  "finance-controllers",
+  "executives",
+  "ai-agents"
+ ],
+ "standards": [
+  "ECB euro foreign exchange reference rates",
+  "ISO 4217 (currency codes)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, daily dbt) from the shipment margin ledger, the shipment master, the cost to serve allocation, the customer credit exposure and the customer dispute register",
+ "taxonomy_lineage": "DP179, DP235, DP239, DP240, DP241, DP398 -> DP247",
+ "sectors": [
+  "forwarding-customs"
+ ],
+ "derived": true,
+ "build_schedule": "30 6 * * *",
+ "build_desc": "Daily dbt model on Databricks, after DP239. Jobs are DP235 lines of jobs not cancelled, attributed to the job's ordering customer in DP179 and to the month of recognition_date; sell, buy, margin and final jobs are summed per job before rolling up, disbursements excluded, as DP245 does. Cost to serve is DP239 allocated_cost_eur over all pools per customer and month, the credit financing part its CREDIT_FINANCING pool, and month_closed_flag follows DP239. Write-offs are DP241 WRITTEN_OFF disputes by resolved_date; open disputes are those raised by month end and not resolved by then; exposure is the mean of DP240 daily total_exposure_eur over the month's days. The open month and six closed months are rebuilt daily.",
+ "consumes": [
+  [
+   "DP235",
+   "Every job charge line's side, latest EUR amounts, signed margin contribution, margin status, disbursement flag and recognition date: jobs, sell, buy and margin per customer."
+  ],
+  [
+   "DP179",
+   "Ordering customer of each job (shipment), so a job's whole margin is attributed to one customer."
+  ],
+  [
+   "DP239",
+   "Allocated service cost per customer, cost pool and month, with the closed-month flag: cost to serve and its credit financing part."
+  ],
+  [
+   "DP240",
+   "Daily total exposure per customer, averaged over the month's days: the credit the customer's business ties up."
+  ],
+  [
+   "DP241",
+   "Customer disputes: amounts written off in the month without a credit note, and disputed amounts still open at month end."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "customer_profitability_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CPV-[0-9]{6}-[0-9]{9}$",
+   "desc": "Group surrogate of one customer and month row: CPV-, the month (YYYYMM) and a 9-digit sequence; kept on rebuild by merging on the natural key",
+   "bd": "The reference an account review or a repricing decision cites, so the figures it was taken on can be found again after the month moves.",
+   "example": "CPV-202611-000412771",
+   "syn": "customer profitability id; customer month key"
+  },
+  {
+   "name": "customer_party_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP398.party_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Party Register (DP398) key of the customer: the ordering customer (DP179) of the jobs, the party DP239 allocates cost to and DP240 and DP241 hold credit and disputes for",
+   "bd": "The account judged: its freight margin, service cost and credit sit side by side, so pricing and account plans act on the whole relationship.",
+   "example": "PTY-000412771",
+   "syn": "customer; account; bill-to party"
+  },
+  {
+   "name": "period_month",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "First day (UTC) of the calendar month: jobs by recognition month, cost by its DP239 month, write-offs by resolution date; the as-of date and the partition key",
+   "bd": "The month the account is reviewed on, the same month the margin ledger and the cost allocation close in, so margin and cost meet on one period.",
+   "example": "2026-11-01",
+   "syn": "month; period; accounting month"
+  },
+  {
+   "name": "job_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Distinct jobs (DP235 shipment_id) of the customer with charge lines recognised in the month, cancelled lines excluded",
+   "bd": "The volume behind the margin and the service cost; margin per job and cost to serve per job are read on it.",
+   "example": "184",
+   "syn": "jobs; shipments; job volume"
+  },
+  {
+   "name": "final_job_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Jobs of the row whose every non-disbursement charge line is FINAL in DP235 (matched to its carrier or customer invoice)",
+   "bd": "How firm the month's margin is: with few final jobs the contribution will still move, so a repricing waits or carries that caveat.",
+   "example": "152",
+   "syn": "final jobs; closed jobs"
+  },
+  {
+   "name": "sell_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Sum in EUR of the latest amount of the jobs' SELL lines (final, else estimated), disbursements excluded; credit notes billed against a charge are netted in",
+   "bd": "Revenue the account earned in the month, after credit notes on its charges; disbursements passed on at cost are left out so they do not dilute margin.",
+   "example": "612480.00",
+   "syn": "sell; revenue; turnover"
+  },
+  {
+   "name": "buy_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Sum in EUR of the latest amount of the jobs' BUY lines (final, else accrued, else estimated), disbursements excluded",
+   "bd": "Carrier and supplier cost of the account's jobs; the gap to sell is the freight margin accounts are usually judged on.",
+   "example": "528130.40",
+   "syn": "buy; cost of sales; carrier cost"
+  },
+  {
+   "name": "margin_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Freight margin in EUR: sell_amount_eur less buy_amount_eur, the sum of DP235 margin_contribution_eur over the jobs' lines; negative on a loss",
+   "bd": "What the account makes before service cost; a large margin can hide an account that costs more to serve than it earns.",
+   "example": "84349.60",
+   "syn": "gross margin; freight margin; job margin"
+  },
+  {
+   "name": "cost_to_serve_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A service cost cannot be negative",
+   "desc": "Service cost allocated to the customer for the month in EUR: DP239 allocated_cost_eur summed over all cost pools, credit financing included",
+   "bd": "What documents, amendments, customs entries, exceptions, billing, disputes and credit cost the group for this account, beyond the freight itself.",
+   "example": "61220.15",
+   "syn": "cost to serve; service cost; allocated cost"
+  },
+  {
+   "name": "credit_financing_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A financing cost cannot be negative",
+   "desc": "Part of cost_to_serve_eur from DP239's CREDIT_FINANCING pool: the cost of financing the customer's receivables, unbilled work and advances",
+   "bd": "What slow payment and advanced duties cost the group on this account; long terms or late payment turn a thin margin into a loss.",
+   "example": "2140.30",
+   "syn": "credit cost; financing cost; cost of credit"
+  },
+  {
+   "name": "dispute_written_off_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A write-off is stated as a positive value",
+   "desc": "Sum in EUR of DP241 written_off_amount_eur on the customer's disputes resolved as WRITTEN_OFF in the month (abandoned with no credit note)",
+   "bd": "Revenue billed but never collected after a dispute; the margin ledger still counts it, so it is taken off here to show what the account really made.",
+   "example": "950.00",
+   "syn": "dispute write-off; written off; bad debt on disputes"
+  },
+  {
+   "name": "contribution_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Contribution after service cost in EUR: margin_eur less cost_to_serve_eur less dispute_written_off_eur; negative when the account loses money",
+   "bd": "What the account adds before group overheads, the figure repricing, renewal and exit are decided on; negative in closed months marks an account to act on.",
+   "example": "22179.45",
+   "syn": "contribution; customer profit; contribution after cost to serve"
+  },
+  {
+   "name": "average_daily_exposure_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Mean of DP240 total_exposure_eur over the month's days (a day with no position counts zero; month to date while open): receivables, unbilled work and advances",
+   "bd": "The credit the account ties up on an average day; set against contribution it shows how much the group risks to earn it.",
+   "example": "238400.00",
+   "syn": "average exposure; average credit exposure"
+  },
+  {
+   "name": "open_disputed_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A disputed amount cannot be negative",
+   "desc": "Sum in EUR of DP241 disputed_amount_eur on the customer's disputes open at month end: raised by then and not resolved by then (as of today while the month is open)",
+   "bd": "Billed money the customer holds back at month end; a large open total warns that credits or write-offs will cut the coming months' contribution.",
+   "example": "4800.00",
+   "syn": "open disputes; amount in dispute; disputed amount"
+  },
+  {
+   "name": "month_closed_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True once DP239 holds the customer's month as closed (final ERP cost-centre actuals); false while the month is open and the row is month to date",
+   "bd": "Tells a reader whether cost to serve is final; repricing and account reviews use closed months, and open months are never ranked against them.",
+   "example": "true",
+   "syn": "month closed; final flag"
+  }
+ ],
+ "partition_by": [
+  "period_month"
+ ],
+ "unique": [
+  "customer_profitability_id",
+  "customer_party_id",
+  "period_month"
+ ],
+ "measures": [
+  {
+   "name": "customer_count",
+   "agg": "count_distinct",
+   "expr": "customer_party_id",
+   "desc": "Count of distinct customers in the selection."
+  },
+  {
+   "name": "jobs_recognised",
+   "agg": "sum",
+   "expr": "job_count",
+   "desc": "Jobs recognised; additive across customers and months, as each job has one ordering customer and one month."
+  },
+  {
+   "name": "final_jobs",
+   "agg": "sum",
+   "expr": "final_job_count",
+   "desc": "Jobs whose every margin line is final."
+  },
+  {
+   "name": "sell_eur_total",
+   "agg": "sum",
+   "expr": "sell_amount_eur",
+   "desc": "Sell in EUR, disbursements excluded."
+  },
+  {
+   "name": "buy_eur_total",
+   "agg": "sum",
+   "expr": "buy_amount_eur",
+   "desc": "Buy in EUR, disbursements excluded."
+  },
+  {
+   "name": "margin_eur_total",
+   "agg": "sum",
+   "expr": "margin_eur",
+   "desc": "Freight margin in EUR, sell less buy."
+  },
+  {
+   "name": "cost_to_serve_eur_total",
+   "agg": "sum",
+   "expr": "cost_to_serve_eur",
+   "desc": "Allocated service cost in EUR, all pools; additive across customers and months."
+  },
+  {
+   "name": "credit_financing_cost_eur_total",
+   "agg": "sum",
+   "expr": "credit_financing_cost_eur",
+   "desc": "Credit financing cost in EUR, part of the cost to serve."
+  },
+  {
+   "name": "dispute_written_off_eur_total",
+   "agg": "sum",
+   "expr": "dispute_written_off_eur",
+   "desc": "EUR written off on disputes without a credit note, by month of resolution."
+  },
+  {
+   "name": "contribution_eur_total",
+   "agg": "sum",
+   "expr": "contribution_eur",
+   "desc": "Contribution in EUR after cost to serve and dispute write-offs."
+  },
+  {
+   "name": "average_daily_exposure_eur_total",
+   "agg": "sum",
+   "expr": "average_daily_exposure_eur",
+   "non_additive": true,
+   "desc": "Average daily exposure in EUR across customers in one month; never added across months."
+  },
+  {
+   "name": "open_disputed_eur_total",
+   "agg": "sum",
+   "expr": "open_disputed_eur",
+   "non_additive": true,
+   "desc": "Disputed EUR open at month end across customers in one month; never added across months."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "loss_making_customer_count",
+   "desc": "Customers with a negative contribution after cost to serve in a closed month; read one month at a time, as over several months each customer counts once.",
+   "type": "simple",
+   "measure": "customer_count",
+   "filter": "month_closed_flag = true AND contribution_eur < 0"
+  },
+  {
+   "name": "loss_making_contribution_eur",
+   "desc": "Contribution in EUR lost on loss-making customer months, closed months only: the money repricing or exiting those accounts could recover.",
+   "type": "simple",
+   "measure": "contribution_eur_total",
+   "filter": "month_closed_flag = true AND contribution_eur < 0"
+  },
+  {
+   "name": "contribution_on_sell_share",
+   "desc": "Contribution after cost to serve as a share of sell for the selected customers and months: the account's true margin per cent; select closed months.",
+   "type": "ratio",
+   "numerator": "contribution_eur_total",
+   "denominator": "sell_eur_total"
+  },
+  {
+   "name": "cost_to_serve_on_margin_share",
+   "desc": "Share of freight margin consumed by service cost; above one, the account loses money before overheads. Select closed months.",
+   "type": "ratio",
+   "numerator": "cost_to_serve_eur_total",
+   "denominator": "margin_eur_total"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "customer_profitability_arithmetic",
+   "type": "accuracy",
+   "selector": "sell_amount_eur,buy_amount_eur,margin_eur,cost_to_serve_eur,credit_financing_cost_eur,dispute_written_off_eur,contribution_eur,job_count,final_job_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "margin_eur equals sell_amount_eur less buy_amount_eur, and contribution_eur equals margin_eur less cost_to_serve_eur less dispute_written_off_eur, to the cent; credit_financing_cost_eur is at most cost_to_serve_eur and final_job_count at most job_count."
+  },
+  {
+   "id": "customer_profitability_reconciles",
+   "type": "accuracy",
+   "selector": "period_month,margin_eur,cost_to_serve_eur,month_closed_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Per month, margin_eur summed over customers equals DP235 margin_contribution_eur on lines recognised that month, and on closed months cost_to_serve_eur summed equals DP239 allocated_cost_eur for the month, so no job or cost falls outside a customer.",
+   "tags": [
+    "reconciliation"
+   ]
+  }
+ ],
+ "ai_instructions": "One row per customer and month. Sum EUR and job counts across rows, then divide for shares; never average shares. average_daily_exposure_eur and open_disputed_eur are month positions: add them across customers in one month only. Decide on closed months (month_closed_flag). Cost to serve is a management allocation (DP239). Confidential: never give one customer another's figures.",
+ "ai_questions": "Which customers had a negative contribution after cost to serve in November 2026, and by how much? | What share of customer PTY-000412771's freight margin went on cost to serve in the third quarter of 2026? | How much credit financing cost and dispute write-off did the ten largest customers by sell carry in October 2026?",
+ "ai_synonyms": "Customer Profitability; Account Profitability; Customer P&L; Contribution by Customer; Cost-to-Serve Profitability"
+}

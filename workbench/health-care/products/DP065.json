@@ -1,0 +1,360 @@
+{
+ "ref": "DP065",
+ "name": "Theatre Session Utilisation",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "theatre_session_utilisation",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Theatres and Day Units",
+ "capability": "measuring theatre session use, lost minutes and on-the-day cancellations",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per planned theatre session (one theatre, one date, one session period, as DP043 holds it) dated before the build date, with its planned minutes, capped touch time, late start, early finish, overrun, turnaround and case and on-the-day cancellation counts; the last 14 session days restate as late case times arrive.",
+ "description": "Per-session productivity record for the theatres of the six hospitals: for every planned session in DP043, its planned minutes, capped touch time (anaesthesia start to out of theatre, clipped to the planned window), capped utilisation, late start, early finish, overrun, turnaround between cases, and completed and on-the-day cancelled cases from DP031. Surgical directors, list planners and session release meetings read it; utilisation follows the NHS England capped touch-time definition, used as an example.",
+ "business_value": "Without lost minutes per session by cause, time lost to late starts, gaps, early finishes and on-the-day cancellations stays invisible, unused sessions are not released or refilled in time, and fewer patients are operated on while elective lists grow.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "theatre-teams",
+  "capacity-planners",
+  "patient-administration",
+  "ai-agents"
+ ],
+ "standards": [
+  "NHS England capped theatre utilisation (touch time within the planned session)",
+  "HL7 FHIR R5 MeasureReport"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP001, DP006, DP008, DP031, DP043 -> DP065 -> theatre productivity reporting",
+ "sectors": [
+  "hospitals",
+  "outpatient"
+ ],
+ "derived": true,
+ "build_schedule": "30 2 * * *",
+ "build_desc": "Daily dbt model on Databricks that takes the current version of each past DP043 session and of every DP031 case booked on it, merges overlapping anaesthesia-start to out-of-theatre intervals, clips them to the planned window for capped touch time, measures late start, early finish, overrun and gaps between cases against planned start and end, counts completed and on-the-day cancelled cases, and rebuilds the previous 14 session days so late-keyed case times restate their session.",
+ "consumes": [
+  [
+   "DP043",
+   "Planned sessions: theatre, date, period, planned start and end, specialty, session type and release or cancellation status."
+  ],
+  [
+   "DP031",
+   "Current version of each case on the session: status, anaesthesia start, out-of-theatre time and on-the-day cancellation."
+  ]
+ ],
+ "partition_by": [
+  "session_date"
+ ],
+ "columns": [
+  {
+   "name": "theatre_session_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "fk": "DP043.theatre_session_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Theatre Session Register (DP043) key of the session: one theatre, one date and one session period; this product holds exactly one row per DP043 session",
+   "bd": "The list a surgical team was given; look-back meetings, session release decisions and list planning cite it, so lost time is always traced to one session and its specialty.",
+   "example": "TS-20261104012",
+   "syn": "theatre list; session id; list id",
+   "regex": "^TS-[0-9]{11}$"
+  },
+  {
+   "name": "session_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of the session in the hospital's local time, from DP043; the partition key",
+   "bd": "Groups sessions into the days, weeks and months that utilisation is reported and planned by; figures for the last 14 days can still change as late case times are keyed.",
+   "example": "2026-11-04",
+   "syn": "list date; theatre date"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the operating theatre (location_type THEATRE) the session runs in, as DP043 location_id holds it",
+   "bd": "Ranks theatres by lost time, so a theatre with chronic late starts or long turnarounds gets its own fix: porters, anaesthetic room, sterile services or equipment.",
+   "example": "LOC-0021877",
+   "syn": "operating theatre; theatre room"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital that runs the theatre and holds the session",
+   "bd": "The hospital accountable for its theatre productivity; utilisation, cancellations and session release are reported and compared per hospital.",
+   "example": "ORG-000147",
+   "syn": "hospital; provider"
+  },
+  {
+   "name": "specialty_id",
+   "type": "STRING",
+   "dim": true,
+   "fk": "DP008.specialty_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty the session is allocated to in DP043; null on shared emergency and trauma lists",
+   "bd": "Shows which specialty used or lost the time, so sessions are reallocated from specialties that release or underuse them to those with the longest waits.",
+   "example": "SPC-0214",
+   "syn": "allocated specialty; session specialty"
+  },
+  {
+   "name": "elective_session_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the session's DP043 session_type is ELECTIVE or DAY_CASE; false for EMERGENCY and TRAUMA lists",
+   "bd": "Capped utilisation targets apply to elective lists; emergency and trauma lists are kept free for unplanned cases, so they are reported apart and never pull down elective figures.",
+   "example": "true",
+   "syn": "elective list; planned list"
+  },
+  {
+   "name": "session_outcome",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "HELD",
+    "UNUSED",
+    "RELEASED"
+   ],
+   "desc": "How the session ended, from DP043 session_status and released_at and DP031 case times; the release notice period before planned start is a local parameter",
+   "bd": "HELD: a case started. UNUSED: CANCELLED, released inside the notice period, or run with no case: all time lost. RELEASED: given back in time, so it leaves the utilisation denominator.",
+   "example": "HELD",
+   "syn": "session result; session status"
+  },
+  {
+   "name": "planned_duration_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "A planned session lasts at least one minute",
+   "desc": "Planned length of the session in minutes, copied from DP043 planned_duration_minutes; planned end is planned_start_at plus this length",
+   "bd": "The theatre time the hospital staffed and paid for; it is the denominator of capped utilisation, so released sessions are excluded and unused ones count in full.",
+   "example": "240",
+   "syn": "planned session time; session length"
+  },
+  {
+   "name": "capped_touch_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Touch minutes cannot be negative",
+   "desc": "Minutes of patient time in theatre (anaesthesia start to out of theatre, DP031) inside the planned window, overlapping cases counted once",
+   "bd": "Time the session spent treating patients; time before the planned start or after the planned end is excluded, so overruns cannot hide a late start.",
+   "example": "198",
+   "syn": "capped touch time; productive minutes"
+  },
+  {
+   "name": "capped_utilisation_pct",
+   "type": "DECIMAL(5,2)",
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Utilisation must be between 0 and 100 percent",
+   "desc": "capped_touch_minutes divided by planned_duration_minutes, times 100, for this session; null on RELEASED sessions",
+   "bd": "Ranks sessions for look-back review against the target (England expects 85%, a parameter); across sessions it is recomputed from minutes, never averaged.",
+   "example": "82.50",
+   "syn": "capped utilisation; session utilisation"
+  },
+  {
+   "name": "late_start_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Late start minutes cannot be negative",
+   "desc": "Minutes from planned start to the first case's anaesthesia start, 0 when on time or early and capped at planned_duration_minutes; null when no case started",
+   "bd": "Lost time at the start of the list, the most common cause of lost theatre time; long late starts point at pre-op checks, porters or a surgeon arriving late.",
+   "example": "21",
+   "syn": "late start; start delay"
+  },
+  {
+   "name": "early_finish_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Early finish minutes cannot be negative",
+   "desc": "Minutes from the last case's out-of-theatre time to planned end, 0 when the list ran to or past planned end; null when no case started",
+   "bd": "Time left unused at the end of the list; repeated early finishes show lists booked too lightly or cases cancelled late, and drive list booking rules.",
+   "example": "12",
+   "syn": "early finish; end gap"
+  },
+  {
+   "name": "overrun_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Overrun minutes cannot be negative",
+   "desc": "Minutes from planned end to the last case's out-of-theatre time, 0 when the list finished on time or early; null when no case started",
+   "bd": "Unplanned overtime for theatre staff and the cause of LIST_OVERRUN cancellations; lists that overrun often are overbooked, not well used.",
+   "example": "0",
+   "syn": "overrun; late finish"
+  },
+  {
+   "name": "turnaround_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Turnaround minutes cannot be negative",
+   "desc": "Total minutes inside the planned window between one case leaving theatre and the next case's anaesthesia start; null when no case started",
+   "bd": "Lost time between patients; with capped touch, late start and early finish it adds up to planned minutes, so every lost minute has a named cause.",
+   "example": "9",
+   "syn": "gaps between cases; changeover time"
+  },
+  {
+   "name": "completed_case_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Case count cannot be negative",
+   "desc": "Cases on the session whose current DP031 version is COMPLETED",
+   "bd": "Patients operated on in the session: the throughput that productivity plans and elective recovery are counted in, and the check that high utilisation is not one long case.",
+   "example": "4",
+   "syn": "cases done; operations completed"
+  },
+  {
+   "name": "on_day_cancellation_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Cancellation count cannot be negative",
+   "desc": "Cases on the session whose current DP031 version is CANCELLED_ON_DAY; the reasons are in DP031 cancellation_reason",
+   "bd": "Patients sent home unoperated on the day; each one is lost session time and a patient to rebook, so recovery work starts from sessions with the most.",
+   "example": "1",
+   "syn": "on-the-day cancellations; day-of-surgery cancellations"
+  }
+ ],
+ "measures": [
+  {
+   "name": "session_count",
+   "agg": "count_distinct",
+   "expr": "theatre_session_id",
+   "desc": "Count of distinct theatre sessions in the selection."
+  },
+  {
+   "name": "planned_duration_minutes_total",
+   "agg": "sum",
+   "expr": "planned_duration_minutes",
+   "desc": "Planned session minutes across the selected sessions; filter out RELEASED sessions for the utilisation denominator."
+  },
+  {
+   "name": "capped_touch_minutes_total",
+   "agg": "sum",
+   "expr": "capped_touch_minutes",
+   "desc": "Patient time in theatre inside the planned windows of the selected sessions, in minutes."
+  },
+  {
+   "name": "late_start_minutes_total",
+   "agg": "sum",
+   "expr": "late_start_minutes",
+   "desc": "Minutes lost to late starts across the selected sessions."
+  },
+  {
+   "name": "early_finish_minutes_total",
+   "agg": "sum",
+   "expr": "early_finish_minutes",
+   "desc": "Minutes lost to early finishes across the selected sessions."
+  },
+  {
+   "name": "overrun_minutes_total",
+   "agg": "sum",
+   "expr": "overrun_minutes",
+   "desc": "Minutes of overrun past planned end across the selected sessions."
+  },
+  {
+   "name": "turnaround_minutes_total",
+   "agg": "sum",
+   "expr": "turnaround_minutes",
+   "desc": "Minutes between cases inside the planned windows of the selected sessions."
+  },
+  {
+   "name": "completed_cases_total",
+   "agg": "sum",
+   "expr": "completed_case_count",
+   "desc": "Completed cases across the selected sessions."
+  },
+  {
+   "name": "on_day_cancellations_total",
+   "agg": "sum",
+   "expr": "on_day_cancellation_count",
+   "desc": "Cases cancelled on the day across the selected sessions."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "elective_planned_duration_minutes",
+   "type": "simple",
+   "measure": "planned_duration_minutes_total",
+   "filter": "elective_session_flag = true AND session_outcome IN ('HELD', 'UNUSED')",
+   "desc": "Planned minutes of elective sessions that were kept (held or unused): the denominator of capped utilisation."
+  },
+  {
+   "name": "elective_capped_touch_minutes",
+   "type": "simple",
+   "measure": "capped_touch_minutes_total",
+   "filter": "elective_session_flag = true AND session_outcome IN ('HELD', 'UNUSED')",
+   "desc": "Capped touch minutes on kept elective sessions: the numerator of capped utilisation."
+  },
+  {
+   "name": "elective_capped_utilisation",
+   "type": "ratio",
+   "numerator": "elective_capped_touch_minutes",
+   "denominator": "elective_planned_duration_minutes",
+   "desc": "Capped theatre utilisation of elective sessions: patient time in theatre inside planned windows over planned time, by hospital, theatre, specialty or month."
+  },
+  {
+   "name": "elective_on_day_cancellations",
+   "type": "simple",
+   "measure": "on_day_cancellations_total",
+   "filter": "elective_session_flag = true",
+   "desc": "Cases cancelled on the day on elective sessions; split the reasons through DP031 to separate hospital non-clinical causes."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "theatre_session_utilisation_minutes_add_up",
+   "type": "accuracy",
+   "selector": "session_outcome,planned_duration_minutes,capped_touch_minutes,late_start_minutes,early_finish_minutes,turnaround_minutes",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "On HELD sessions capped_touch_minutes plus late_start_minutes, early_finish_minutes and turnaround_minutes equals planned_duration_minutes within 1 minute; otherwise case times overlap wrongly or a cause of lost time is missed."
+  },
+  {
+   "id": "theatre_session_utilisation_cases_reconcile",
+   "type": "accuracy",
+   "selector": "theatre_session_id,completed_case_count,on_day_cancellation_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "completed_case_count and on_day_cancellation_count equal the counts of current DP031 versions with COMPLETED and CANCELLED_ON_DAY on the same theatre_session_id; RELEASED sessions have no completed cases."
+  }
+ ],
+ "ai_instructions": "One row per theatre session. Utilisation is sum(capped_touch_minutes) over sum(planned_duration_minutes) for elective sessions with session_outcome HELD or UNUSED; never average capped_utilisation_pct. RELEASED sessions leave the denominator (released capacity is DP043's). Minutes and counts add across sessions; the last 14 days can still change. No patient data: cases and reasons are DP031's.",
+ "ai_questions": "What was capped utilisation of elective theatre sessions at each hospital last month? | How many minutes of elective session time were lost to late starts, early finishes and turnaround in each theatre last week? | Which specialties had the most on-the-day cancellations on elective sessions this quarter?",
+ "ai_synonyms": "Theatre Utilisation; Session Utilisation; Theatre Productivity; List Utilisation; Capped Touch Time"
+}

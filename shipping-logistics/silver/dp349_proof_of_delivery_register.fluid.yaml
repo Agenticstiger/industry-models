@@ -1,0 +1,919 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP349 | Parcel, Express and Last Mile
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.parcel-platform.delivery-attempt.v1 -> Databricks Unity Catalog sl_silver.parcel_last_mile.proof_of_delivery_register (Delta)
+# Lineage   : Handheld delivery app, DP340, DP341, DP346, DP348 -> DP349 -> DP347, DP358; also read by DP195; also read by DP350, DP351, DP355, DP356, DP460
+# Grain     : One row per delivery attempt per parcel
+# Standards : Regulation (EU) 2018/644 (parcel delivery); Regulation (EU) 2016/679 (GDPR)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_parcel_last_mile.proof_of_delivery_register_v1
+name: Proof of Delivery Register
+description: 'Book of record of every delivery attempt the parcel unit makes: the parcel, attempt number and time,
+  the run and stop, the outcome (delivered, failed, redirected to a pickup point or refused), the proof taken (signature,
+  photo, PIN or none), any safe place or neighbour, the failure reason and a pointer to the stored evidence. Photos,
+  signatures and locations are personal data, so the register holds pointers and a purge date, never the images.
+  It settles delivery disputes and drives first-attempt success.'
+domain: Parcel, Express and Last Mile
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- parcel-last-mile
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp349
+  taxonomy-domain: parcel_last_mile
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-parcel
+  business-value: Without an attempt-level record, a disputed delivery cannot be proved, first-attempt success is
+    argued rather than counted, and photos and locations are kept with no end date, which is a GDPR exposure.
+  grain: One row per delivery attempt per parcel
+  consumers: last-mile-dispatchers, customer-service-agents, parcel-network-managers, data-protection-officers
+  generated-by: industry-models
+  standards: Regulation (EU) 2018/644 (parcel delivery); Regulation (EU) 2016/679 (GDPR)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-parcel
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-parcel'
+    oncall: sl-parcel-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Parcel, Express and Last Mile
+    subdomain: Delivery Outcome, Returns and Claims
+    businessCapability: each delivery attempt, its outcome and proof, and when its evidence is purged
+    valueStream: Customer
+exposes:
+- exposeId: proof_of_delivery_register
+  title: Proof of Delivery Register
+  description: 'Without an attempt-level record, a disputed delivery cannot be proved, first-attempt success is
+    argued rather than counted, and photos and locations are kept with no end date, which is a GDPR exposure. Grain:
+    One row per delivery attempt per parcel'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - parcel-last-mile
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: parcel_last_mile
+      table: proof_of_delivery_register
+      region: eu-central-1
+      partitionBy: &id001
+      - attempt_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: delivery_attempt_id
+      type: STRING
+      required: true
+      description: 'Group surrogate for one delivery attempt: ATT- plus 8 digits, minted when the attempt is recorded
+        and never reused'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Delivery Attempt ID
+      businessDefinition: The one record a dispute, a claim or a first-attempt figure points at, so a second attempt
+        on the same parcel is a second row, not an overwrite.
+      validationRules:
+      - type: regex
+        constraint: ^ATT-[0-9]{8}$
+        message: Value must match pattern ^ATT-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: ATT-00412771
+        synonyms: attempt id; delivery attempt key
+    - name: parcel_id
+      type: STRING
+      required: true
+      description: Parcel attempted, from the Parcel Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Parcel ID
+      businessDefinition: Ties the attempt to the service sold, the shipper and the promised date, so on-time and
+        first-attempt results are read against the right promise.
+      validationRules:
+      - type: regex
+        constraint: ^PCL-[0-9]{9}$
+        message: Value must match pattern ^PCL-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: PCL-000412771
+        synonyms: parcel key; item id
+        references: silver.sl_parcel_last_mile.parcel_register_v1.parcel_id
+    - name: attempt_number
+      type: INTEGER
+      required: true
+      description: Sequence of the attempt for the parcel, starting at 1 for the first attempt
+      sensitivity: internal
+      businessName: Attempt Number
+      businessDefinition: Only attempt 1 counts toward first-attempt success; a second or third attempt is a cost
+        of the failure, not a success.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Attempt number starts at 1
+      labels:
+        example: '1'
+        synonyms: attempt sequence; try number
+    - name: attempt_at
+      type: TIMESTAMP
+      required: true
+      description: Time of the attempt in UTC, taken from the handheld at the door or the point
+      sensitivity: internal
+      businessName: Attempt At
+      businessDefinition: Dates the attempt for the period its outcome is counted in, and places it against the
+        promised date of the parcel.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-04T13:18:09Z'
+        synonyms: attempt time; delivery time
+    - name: delivery_stop_id
+      type: STRING
+      required: false
+      description: Stop on the route where the attempt was made, a key of the Delivery Stop Record (DP347, silver),
+        held here as an attribute; null for pickup point attempts
+      sensitivity: internal
+      businessName: Delivery Stop ID
+      businessDefinition: Links an attempt to the stop it was made at, so the cost of the stop and the attempts
+        it produced are read together.
+      validationRules:
+      - type: regex
+        constraint: ^STP-[0-9]{10}$
+        message: Value must match pattern ^STP-[0-9]{10}$
+      labels:
+        example: STP-0004127710
+        synonyms: stop id; delivery stop
+    - name: route_day_id
+      type: STRING
+      required: false
+      description: Delivery run the attempt ran on, from the Delivery Route Register; null for attempts made at
+        a pickup point
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Route Day ID
+      businessDefinition: Names the run, its driver and its vehicle, which the first-attempt and cost-per-stop results
+        are grouped by.
+      validationRules:
+      - type: regex
+        constraint: ^RTE-[0-9]{8}-[0-9]{4}$
+        message: Value must match pattern ^RTE-[0-9]{8}-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: RTE-20261204-0412
+        synonyms: run id; route
+        references: silver.sl_parcel_last_mile.delivery_route_register_v1.route_day_id
+    - name: pudo_point_id
+      type: STRING
+      required: false
+      description: Pickup point the parcel was redirected to or collected at, from the Pickup and Drop-off Point
+        Register; null for doorstep attempts
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Pudo Point ID
+      businessDefinition: Separates a redirect to a locker from a doorstep failure, so a locker that absorbs failed
+        attempts is credited for it.
+      validationRules:
+      - type: regex
+        constraint: ^PUD-[0-9]{6}$
+        message: Value must match pattern ^PUD-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: PUD-004127
+        synonyms: pickup point; locker; PUDO
+        references: bronze.sl_parcel_last_mile.pickup_and_drop_off_point_register_v1.pudo_point_id
+    - name: delivery_outcome_code
+      type: STRING
+      required: true
+      description: 'Outcome of the attempt: handed over, failed, redirected to a pickup point, or refused by the
+        recipient (this product''s list; renamed from outcome_code, which DP205 uses for customs holds)'
+      sensitivity: internal
+      businessName: Delivery Outcome Code
+      businessDefinition: Only DELIVERED is a successful attempt; FAILED leads to a new attempt or a redirect, REFUSED
+        sends the parcel back to its sender, and REDIRECTED moves it to the out-of-home network.
+      validationRules:
+      - type: enum
+        constraint: DELIVERED,FAILED,REDIRECTED_TO_PICKUP_POINT,REFUSED
+        message: 'Value must be one of: DELIVERED, FAILED, REDIRECTED_TO_PICKUP_POINT, REFUSED'
+      tags:
+      - dimension
+      labels:
+        example: DELIVERED
+        synonyms: attempt outcome; result
+    - name: proof_type_code
+      type: STRING
+      required: true
+      description: 'Proof taken at the handover: a signature, a photo, a PIN code, or none (a code list this product
+        owns)'
+      sensitivity: internal
+      businessName: Proof Type Code
+      businessDefinition: A delivery with no proof is the one a claim cannot be settled on, so the share of NONE
+        handovers is a quality measure per depot.
+      validationRules:
+      - type: enum
+        constraint: SIGNATURE,PHOTO,PIN,NONE
+        message: 'Value must be one of: SIGNATURE, PHOTO, PIN, NONE'
+      tags:
+      - dimension
+      labels:
+        example: PHOTO
+        synonyms: proof method; evidence type
+    - name: safe_place_type
+      type: STRING
+      required: true
+      description: 'Where the parcel was left when no one answered: nowhere, an agreed safe place, or a neighbour
+        (a code list this product owns)'
+      sensitivity: internal
+      businessName: Safe Place Type
+      businessDefinition: A safe place or neighbour handover is a delivery for the recipient, so it counts as delivered,
+        but its proof needs to show where the parcel went.
+      validationRules:
+      - type: enum
+        constraint: NONE,SAFE_PLACE,NEIGHBOUR
+        message: 'Value must be one of: NONE, SAFE_PLACE, NEIGHBOUR'
+      tags:
+      - dimension
+      labels:
+        example: NONE
+        synonyms: safe place; neighbour drop
+    - name: failure_reason_code
+      type: STRING
+      required: false
+      description: Reason for a failed or refused attempt, from the group's exception code list; null for delivered
+        attempts
+      sensitivity: internal
+      businessName: Failure Reason Code
+      businessDefinition: 'Separates an address problem from an absent recipient, so each failure is fixed by its
+        owner: the address team, the depot or the recipient.'
+      tags:
+      - dimension
+      labels:
+        example: NO_ACCESS
+        synonyms: failure reason; refusal reason
+    - name: recipient_name_captured_flag
+      type: BOOLEAN
+      required: true
+      description: True when the driver captured the recipient's name on the handheld; the name itself is held only
+        in the restricted evidence store
+      sensitivity: internal
+      businessName: Recipient Name Captured Flag
+      businessDefinition: Shows whether the proof names the person who received the parcel, which a dispute about
+        a wrong recipient turns on.
+      labels:
+        example: 'true'
+        synonyms: name captured; recipient named
+    - name: proof_evidence_ref
+      type: STRING
+      required: false
+      description: Pointer to the stored signature or photo in the restricted evidence store; never the image itself;
+        null when proof_type_code is NONE
+      sensitivity: restricted
+      businessName: Proof Evidence Ref
+      businessDefinition: Lets a claims handler open the proof for one dispute, under the restricted access, without
+        the image ever appearing in reports.
+      labels:
+        example: EVD-4127710024
+        synonyms: evidence pointer; proof reference
+    - name: geo_point_ref
+      type: STRING
+      required: false
+      description: Reference to the handover location rounded to about 150 m, held in the restricted geo store;
+        null when no location was taken
+      sensitivity: pii
+      businessName: Geo Point Ref
+      businessDefinition: Confirms the parcel was handed over at the address and not elsewhere, while the exact
+        spot is held only for a dispute.
+      labels:
+        example: GEO-7C21F07A
+        synonyms: handover location; geo reference
+    - name: evidence_purge_date
+      type: DATE
+      required: false
+      description: Date the stored photo, signature and location evidence is deleted, set when the liability and
+        claims period for the parcel closes
+      sensitivity: internal
+      businessName: Evidence Purge Date
+      businessDefinition: Ends the personal data in the proof once it can no longer settle a claim, so the group
+        keeps the evidence only as long as it is needed.
+      labels:
+        example: '2027-06-04'
+        synonyms: purge date; evidence deletion date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: proof_of_delivery_register_key_unique
+        type: uniqueness
+        selector: delivery_attempt_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (delivery_attempt_id) must be unique per record.
+      - id: proof_of_delivery_register_required_complete
+        type: completeness
+        selector: parcel_id,attempt_number,attempt_at,delivery_outcome_code,proof_type_code,safe_place_type,recipient_name_captured_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: proof_of_delivery_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: proof_of_delivery_register_delivery_attempt_id_valid
+        type: valid_values
+        selector: delivery_attempt_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ATT-[0-9]{8}$.
+      - id: proof_of_delivery_register_parcel_id_valid
+        type: valid_values
+        selector: parcel_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PCL-[0-9]{9}$.
+      - id: proof_of_delivery_register_delivery_stop_id_valid
+        type: valid_values
+        selector: delivery_stop_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^STP-[0-9]{10}$.
+      - id: proof_of_delivery_register_route_day_id_valid
+        type: valid_values
+        selector: route_day_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RTE-[0-9]{8}-[0-9]{4}$.
+      - id: proof_of_delivery_register_pudo_point_id_valid
+        type: valid_values
+        selector: pudo_point_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PUD-[0-9]{6}$.
+      - id: proof_of_delivery_register_delivery_outcome_code_valid
+        type: valid_values
+        selector: delivery_outcome_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DELIVERED, FAILED, REDIRECTED_TO_PICKUP_POINT, REFUSED.'
+      - id: proof_of_delivery_register_proof_type_code_valid
+        type: valid_values
+        selector: proof_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SIGNATURE, PHOTO, PIN, NONE.'
+      - id: proof_of_delivery_register_safe_place_type_valid
+        type: valid_values
+        selector: safe_place_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NONE, SAFE_PLACE, NEIGHBOUR.'
+      - id: proof_of_delivery_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: proof_of_delivery_register_parcel_id_ref
+        type: valid_values
+        selector: parcel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null parcel_id must exist in Parcel Register (DP348).
+      - id: proof_of_delivery_register_route_day_id_ref
+        type: valid_values
+        selector: route_day_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null route_day_id must exist in Delivery Route Register (DP346).
+      - id: proof_of_delivery_register_pudo_point_id_ref
+        type: valid_values
+        selector: pudo_point_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null pudo_point_id must exist in Pickup and Drop-off Point Register (DP341).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-parcel
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-last-mile-dispatchers
+      - group:sl-customer-service-agents
+      - group:sl-parcel-network-managers
+      - group:sl-data-protection-officers
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-parcel_last_mile-pipeline
+      columnRestrictions:
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - geo_point_ref
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - proof_evidence_ref
+        access: deny
+        tags:
+        - restricted
+        - ai-agents
+      - principal: group:sl-parcel-network-managers
+        columns:
+        - geo_point_ref
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-data-protection-officers
+        columns:
+        - geo_point_ref
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-last-mile-dispatchers
+        columns:
+        - proof_evidence_ref
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-parcel-network-managers
+        columns:
+        - proof_evidence_ref
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+      - principal: group:sl-data-protection-officers
+        columns:
+        - proof_evidence_ref
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Each delivery attempt, its outcome and proof, and when its evidence is purged within the
+        Parcel, Express and Last Mile domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: proof_of_delivery_register_semantic_model
+    description: 'Business semantics of Proof of Delivery Register (DP349) for analysts, BI tools and AI agents.
+      Grain: One row per delivery attempt per parcel Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: attempt_at
+    entities:
+    - name: delivery_attempt_id
+      type: primary
+      expr: delivery_attempt_id
+      description: Primary key. One row per delivery attempt per parcel
+    - name: parcel_id
+      type: foreign
+      expr: parcel_id
+      description: References Parcel Register (DP348); joins to its primary entity of the same name. Parcel attempted,
+        from the Parcel Register
+    - name: route_day_id
+      type: foreign
+      expr: route_day_id
+      description: References Delivery Route Register (DP346); joins to its primary entity of the same name. Delivery
+        run the attempt ran on, from the Delivery Route Register; null for attempts made at a pickup point
+    - name: pudo_point_id
+      type: foreign
+      expr: pudo_point_id
+      description: References Pickup and Drop-off Point Register (DP341); joins to its primary entity of the same
+        name. Pickup point the parcel was redirected to or collected at, from the Pickup and Drop-off Point Register;
+        null for doorstep attempts
+    dimensions:
+    - name: attempt_at
+      type: time
+      expr: attempt_at
+      description: Time of the attempt in UTC, taken from the handheld at the door or the point
+      typeParams:
+        timeGranularity: day
+    - name: delivery_outcome_code
+      type: categorical
+      expr: delivery_outcome_code
+      description: 'Outcome of the attempt: handed over, failed, redirected to a pickup point, or refused by the
+        recipient (this product''s list; renamed from outcome_code, which DP205 uses for customs holds)'
+    - name: proof_type_code
+      type: categorical
+      expr: proof_type_code
+      description: 'Proof taken at the handover: a signature, a photo, a PIN code, or none (a code list this product
+        owns)'
+    - name: safe_place_type
+      type: categorical
+      expr: safe_place_type
+      description: 'Where the parcel was left when no one answered: nowhere, an agreed safe place, or a neighbour
+        (a code list this product owns)'
+    - name: failure_reason_code
+      type: categorical
+      expr: failure_reason_code
+      description: Reason for a failed or refused attempt, from the group's exception code list; null for delivered
+        attempts
+    measures:
+    - name: attempt_count
+      description: Count of distinct delivery attempts in the selection.
+      agg: count_distinct
+      expr: delivery_attempt_id
+      createMetric: false
+      aggTimeDimension: attempt_at
+    metrics:
+    - name: delivered_attempt_count
+      description: Attempts that handed the parcel over, at the door or at a safe place or neighbour.
+      type: simple
+      measure: attempt_count
+      filter: delivery_outcome_code = 'DELIVERED'
+      owner: sl-parcel
+    - name: first_attempt_count
+      description: First attempts on parcels, the base of the first-attempt success rate.
+      type: simple
+      measure: attempt_count
+      filter: attempt_number = 1
+      owner: sl-parcel
+    - name: first_attempt_delivered_count
+      description: First attempts that delivered the parcel.
+      type: simple
+      measure: attempt_count
+      filter: attempt_number = 1 AND delivery_outcome_code = 'DELIVERED'
+      owner: sl-parcel
+    - name: first_attempt_success_rate
+      description: Share of parcels delivered on the first attempt, by depot or run; a rate, never summed.
+      type: ratio
+      numerator: first_attempt_delivered_count
+      denominator: first_attempt_count
+      owner: sl-parcel
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per delivery attempt per parcel
+      ai-instructions: One row per delivery attempt. Count first attempts with attempt_number = 1 for first-attempt
+        success; never sum rates. Never output proof_evidence_ref, geo_point_ref or any recipient detail, and use
+        them only to settle one delivery dispute. Once evidence_purge_date has passed, report the outcome only and
+        no evidence pointer.
+      ai-example-questions: What was the first-attempt success rate of each depot in November 2026? | How many attempts
+        failed for the reason NO_ACCESS last week, by run? | How many delivered parcels in December 2026 had no
+        proof of delivery?
+      ai-synonyms: Proof of Delivery Register; Delivery Attempt Register; POD Register
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp349_proof_of_delivery_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-proof-of-delivery-register
+  description: Continuously lands sl.parcel-platform.delivery-attempt.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table sl_silver.parcel_last_mile.proof_of_delivery_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - proof_of_delivery_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.parcel-platform.delivery-attempt.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/parcel_last_mile/dlq/proof_of_delivery_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.parcel-platform.delivery-attempt.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-proof-of-delivery-register-v1
+consumes:
+- productId: bronze.sl_parcel_last_mile.parcel_event_stream_v1
+  exposeId: parcel_event_stream
+  versionConstraint: ^1.0.0
+  purpose: Scans taken at the attempt's time and place, which confirm a handover or a redirect to a pickup point.
+  tags:
+  - derivation-input
+- productId: silver.sl_parcel_last_mile.parcel_register_v1
+  exposeId: parcel_register
+  versionConstraint: ^1.0.0
+  purpose: Column parcel_id is a foreign key into DP348, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_parcel_last_mile.delivery_route_register_v1
+  exposeId: delivery_route_register
+  versionConstraint: ^1.0.0
+  purpose: Column route_day_id is a foreign key into DP346, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_parcel_last_mile.pickup_and_drop_off_point_register_v1
+  exposeId: pickup_and_drop_off_point_register
+  versionConstraint: ^1.0.0
+  purpose: Column pudo_point_id is a foreign key into DP341, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_shipments_visibility.shipment_control_tower_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_parcel_last_mile.delivery_stop_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_parcel_last_mile.delivery_choice_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_parcel_last_mile.delivery_point_profile_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_parcel_last_mile.import_charges_collection_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_parcel_last_mile.parcel_loss_and_damage_claim_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_parcel_last_mile.parcel_return_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_parcel_last_mile.parcel_first_attempt_delivery_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_parcel_last_mile.parcel_delivery_outcome_prediction_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_parcel_last_mile.parcel_event_stream_v1
+    exposeId: parcel_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_parcel_last_mile.parcel_register_v1
+    exposeId: parcel_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_parcel_last_mile.delivery_route_register_v1
+    exposeId: delivery_route_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_parcel_last_mile.pickup_and_drop_off_point_register_v1
+    exposeId: pickup_and_drop_off_point_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Handheld delivery app attempt records and proof capture, with the parcel platform (streaming
+      over Redpanda, merged to one row per attempt)
+    taxonomy-lineage: Handheld delivery app, DP340, DP341, DP346, DP348 -> DP349 -> DP347, DP358; also read by DP195;
+      also read by DP350, DP351, DP355, DP356, DP460
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-parcel
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp349_proof_of_delivery_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp349_proof_of_delivery_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-last-mile-dispatchers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customer-service-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-parcel-network-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-protection-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-parcel_last_mile-pipeline
+    permissions:
+    - write
+    - insert
+    - update

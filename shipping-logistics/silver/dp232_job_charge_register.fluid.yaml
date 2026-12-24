@@ -1,0 +1,945 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP232 | Forwarding, Pricing and Commercial
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.fwd-tms.job-charge.v1 -> Databricks Unity Catalog sl_silver.forwarding_commercial.job_charge_register (Delta)
+# Lineage   : Forwarding TMS, DP179, DP233, DP234, DP398, DP407 -> DP232 -> DP226, DP229, DP231, DP235, DP245; also read by DP228, DP240, DP248, DP391
+# Grain     : One row per expected buy or sell charge line of one forwarding job (house shipment), current version, opened from the quote or rate and closed by invoices; history in a version port
+# Standards : ISO 4217 currency codes; EN 16931 (semantics of the invoices the lines are matched to)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_forwarding_commercial.job_charge_register_v1
+name: Job Charge Register
+description: 'The forwarder''s job costing sheet: one row per expected charge line on a house job, either buy (what
+  a carrier, agent, haulier or customs authority will invoice) or sell (what the customer will be billed), in its
+  current state. Each line holds the group charge code, counterparty, rate line used, quantity and unit, amount
+  in its currency and in EUR, the master shipment when the cost is shared, status and a disbursement flag. Accruals,
+  freight audit, customer billing and the margin ledger key on job_charge_id.'
+domain: Forwarding, Pricing and Commercial
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- forwarding-commercial
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp232
+  taxonomy-domain: forwarding_commercial
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-commercial
+  business-value: Without expected buy and sell per line, a job's margin is known only after the last carrier invoice
+    arrives, month-end accruals are guesses, and freight audit has no expected charge to test each carrier invoice
+    line against.
+  grain: One row per expected buy or sell charge line of one forwarding job (house shipment), current version, opened
+    from the quote or rate and closed by invoices; history in a version port
+  consumers: forwarding-operators, freight-auditors, finance-controllers, pricing-managers, ai-agents
+  generated-by: industry-models
+  standards: ISO 4217 currency codes; EN 16931 (semantics of the invoices the lines are matched to)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-commercial
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-commercial'
+    oncall: sl-commercial-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Forwarding, Pricing and Commercial
+    subdomain: Jobs and Consolidation
+    businessCapability: 'job costing: expected buy and sell per charge on every forwarding job'
+    valueStream: Commercial
+exposes:
+- exposeId: job_charge_register
+  title: Job Charge Register
+  description: 'Without expected buy and sell per line, a job''s margin is known only after the last carrier invoice
+    arrives, month-end accruals are guesses, and freight audit has no expected charge to test each carrier invoice
+    line against. Grain: One row per expected buy or sell charge line of one forwarding job (house shipment), current
+    version, opened from the quote or rate and closed by invoices; history in a version port'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - forwarding-commercial
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: forwarding_commercial
+      table: job_charge_register
+      region: eu-central-1
+      partitionBy: &id001
+      - recognition_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: job_charge_id
+      type: STRING
+      required: true
+      description: 'Group surrogate key of one expected charge line on a forwarding job, minted by the forwarding
+        TMS when the line is opened: JCH and ten digits'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Job Charge ID
+      businessDefinition: The one key that carrier invoice lines, customer invoice lines, accruals and the margin
+        ledger match to, so each expected charge is closed by the invoice that settles it.
+      validationRules:
+      - type: regex
+        constraint: ^JCH-[0-9]{10}$
+        message: Value must match pattern ^JCH-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: JCH-0004127710
+        synonyms: charge line id; job cost line; costing line
+    - name: shipment_id
+      type: STRING
+      required: true
+      description: House job (forwarding job file) the charge belongs to, from the Shipment Master
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shipment ID
+      businessDefinition: Every charge sits on one job, so job margin, customer billing and accruals add up per
+        shipment the customer ordered.
+      tags:
+      - foreign-key
+      labels:
+        example: SHP-00412771
+        synonyms: job; house shipment; job file
+        references: bronze.sl_shipments_visibility.shipment_master_v1.shipment_id
+    - name: charge_side
+      type: STRING
+      required: true
+      description: Whether the line is a cost the group will be invoiced for or revenue it will bill
+      sensitivity: internal
+      businessName: Charge Side
+      businessDefinition: BUY is cost due to a supplier; SELL is revenue due from the customer. Margin is SELL less
+        BUY on the same jobs; the two are never added together.
+      validationRules:
+      - type: enum
+        constraint: BUY,SELL
+        message: 'Value must be one of: BUY, SELL'
+      tags:
+      - dimension
+      labels:
+        example: BUY
+        synonyms: cost or revenue; side
+    - name: charge_code
+      type: STRING
+      required: true
+      description: Group charge code of the line (for example ocean freight, terminal handling, customs clearance),
+        mapped from carrier and tariff codes; a surcharge line carries the DP236 surcharge code (EU_ETS and FUELEU_MARITIME
+        apart)
+      sensitivity: internal
+      businessName: Charge Code
+      businessDefinition: One code across carriers and customers, so buy and sell for the same service are compared,
+        surcharges such as ETS are passed through and margin is cut by charge.
+      tags:
+      - dimension
+      labels:
+        example: OCEAN_FREIGHT
+        synonyms: charge type; cost code
+    - name: counterparty_party_id
+      type: STRING
+      required: true
+      description: Creditor of a BUY line (carrier, agent, haulier, customs authority) or debtor of a SELL line
+        (customer or agent billed), from the Party Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Counterparty Party ID
+      businessDefinition: Says who will invoice or be invoiced, so accruals post per supplier, the customer bill
+        goes to the right bill-to party and agent shares settle.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000412771
+        synonyms: creditor; debtor; bill-to party
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: master_shipment_id
+      type: STRING
+      required: false
+      description: Master shipment whose carrier cost this line is a share of, when the job travels in a consolidation;
+        null for charges of the job alone
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Master Shipment ID
+      businessDefinition: Links shared carrier cost to the master it was bought on, so the master's carrier invoice
+        is split across its houses and consolidation margin can be measured.
+      tags:
+      - foreign-key
+      labels:
+        example: MSH-2026-004127
+        synonyms: master; consol
+        references: silver.sl_forwarding_commercial.master_consolidation_register_v1.master_shipment_id
+    - name: rate_version_id
+      type: STRING
+      required: false
+      description: Rate line (carrier contract rate or customer tariff) that priced the expected amount, from the
+        Rate and Tariff Register; null for manual or spot charges
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Rate Version ID
+      businessDefinition: Shows which contract or tariff the charge should follow; lines priced by hand are where
+        margin leaks and carrier invoices go unchecked.
+      tags:
+      - foreign-key
+      labels:
+        example: RTV-00412771
+        synonyms: rate line; tariff line
+        references: silver.sl_forwarding_commercial.rate_and_tariff_register_v1.rate_version_id
+    - name: charge_quantity
+      type: DECIMAL(18,3)
+      required: false
+      description: Number of charge units the expected amount is priced on, in the unit charge_unit_code names;
+        null for a lump sum
+      sensitivity: internal
+      businessName: Charge Quantity
+      businessDefinition: Lets audit tell a rate variance from a quantity variance when a carrier invoices more
+        containers, kilograms or lane metres than the job expected.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A charge quantity cannot be negative
+      labels:
+        example: '2.000'
+        synonyms: units; quantity charged
+    - name: charge_unit_code
+      type: STRING
+      required: true
+      description: Unit the line is priced in, as the rate line or the manual estimate states it
+      sensitivity: internal
+      businessName: Charge Unit Code
+      businessDefinition: PER_CONTAINER per box; PER_CHARGEABLE_KG air or road pay weight; PER_REVENUE_TONNE sea
+        weight or measure; PER_LANE_METRE ro-ro; PER_SHIPMENT, PER_DOCUMENT, PER_DAY flat or time-based; LUMP_SUM
+        one amount.
+      validationRules:
+      - type: enum
+        constraint: PER_CONTAINER,PER_CHARGEABLE_KG,PER_REVENUE_TONNE,PER_LANE_METRE,PER_SHIPMENT,PER_DOCUMENT,PER_DAY,LUMP_SUM
+        message: 'Value must be one of: PER_CONTAINER, PER_CHARGEABLE_KG, PER_REVENUE_TONNE, PER_LANE_METRE, PER_SHIPMENT,
+          PER_DOCUMENT, PER_DAY, LUMP_SUM'
+      tags:
+      - dimension
+      labels:
+        example: PER_CONTAINER
+        synonyms: charge basis; rate basis
+    - name: expected_amount
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Expected amount of the line in currency_code: rate times quantity, or the manual estimate; negative
+        for a credit or rebate'
+      sensitivity: confidential
+      businessName: Expected Amount
+      businessDefinition: 'What the group expects to pay or bill for this service: the figure accruals book, audit
+        tests the invoice against and the margin ledger starts from.'
+      labels:
+        example: '1850.00'
+        synonyms: estimated amount; expected cost or revenue
+    - name: currency_code
+      type: STRING
+      required: true
+      description: ISO 4217 currency of expected_amount, as agreed with the carrier or customer (ocean freight is
+        often USD)
+      sensitivity: none
+      semanticType: currency_code
+      businessName: Currency Code
+      businessDefinition: The currency the invoice will arrive or be issued in, so audit compares like with like
+        and exchange exposure on open jobs is visible.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{3}$
+        message: Value must match pattern ^[A-Z]{3}$
+      tags:
+      - dimension
+      labels:
+        example: USD
+        synonyms: currency; contract currency
+    - name: expected_amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: expected_amount converted to EUR at the ECB reference rate for the recognition date, from the
+        Currency and Exchange Rate Reference
+      sensitivity: confidential
+      businessName: Expected Amount Eur
+      businessDefinition: Puts buy and sell into the group's reporting currency, so job, lane and branch margin
+        add up across currencies.
+      labels:
+        example: '1712.04'
+        synonyms: EUR amount; group currency amount
+    - name: charge_status
+      type: STRING
+      required: true
+      description: Stage of the line from estimate to close, as the forwarding TMS sets it
+      sensitivity: internal
+      businessName: Charge Status
+      businessDefinition: ESTIMATED from quote or rate; ACCRUED once the service is done and not yet invoiced; INVOICED
+        when billed or the carrier invoice is matched; FINAL when the job closes; CANCELLED no longer due.
+      validationRules:
+      - type: enum
+        constraint: ESTIMATED,ACCRUED,INVOICED,FINAL,CANCELLED
+        message: 'Value must be one of: ESTIMATED, ACCRUED, INVOICED, FINAL, CANCELLED'
+      tags:
+      - dimension
+      labels:
+        example: ACCRUED
+        synonyms: line status; costing status
+    - name: disbursement_flag
+      type: BOOLEAN
+      required: true
+      description: True for duties, taxes and other costs the group pays on the customer's behalf and recharges
+        at cost
+      sensitivity: internal
+      businessName: Disbursement Flag
+      businessDefinition: 'Disbursements pass through at cost: they stay out of revenue, margin and customer profitability,
+        or a customs-heavy job looks large and thin.'
+      labels:
+        example: 'false'
+        synonyms: pass-through flag; outlay flag
+    - name: profit_centre_code
+      type: STRING
+      required: true
+      description: Group profit centre (branch and product, for example sea export at one branch) that owns the
+        job's margin, from the group finance structure
+      sensitivity: internal
+      businessName: Profit Centre Code
+      businessDefinition: Assigns buy and sell to the branch and product that earned them, so branch results and
+        product margin are reported and accruals post to the right ledger.
+      tags:
+      - dimension
+      labels:
+        example: BR041-SEA-EXPORT
+        synonyms: branch; profit centre
+    - name: recognition_date
+      type: DATE
+      required: true
+      description: Date the group's accounting policy recognises the job's revenue and cost (for example the main-carriage
+        departure of an export job); the partition key
+      sensitivity: internal
+      businessName: Recognition Date
+      businessDefinition: Places each line in its accounting month, so accruals, revenue and margin close by month;
+        a charge on a job departing next month is not this month's cost.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-28'
+        synonyms: job date; accounting date; service date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: job_charge_register_key_unique
+        type: uniqueness
+        selector: job_charge_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (job_charge_id) must be unique per record.
+      - id: job_charge_register_required_complete
+        type: completeness
+        selector: shipment_id,charge_side,charge_code,counterparty_party_id,charge_unit_code,expected_amount,currency_code,expected_amount_eur,charge_status,disbursement_flag,profit_centre_code,recognition_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: job_charge_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: job_charge_register_job_charge_id_valid
+        type: valid_values
+        selector: job_charge_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^JCH-[0-9]{10}$.
+      - id: job_charge_register_charge_side_valid
+        type: valid_values
+        selector: charge_side
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: BUY, SELL.'
+      - id: job_charge_register_charge_unit_code_valid
+        type: valid_values
+        selector: charge_unit_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PER_CONTAINER, PER_CHARGEABLE_KG, PER_REVENUE_TONNE, PER_LANE_METRE,
+          PER_SHIPMENT, PER_DOCUMENT, PER_DAY, LUMP_SUM.'
+      - id: job_charge_register_currency_code_valid
+        type: valid_values
+        selector: currency_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{3}$.
+      - id: job_charge_register_charge_status_valid
+        type: valid_values
+        selector: charge_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ESTIMATED, ACCRUED, INVOICED, FINAL, CANCELLED.'
+      - id: job_charge_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: job_charge_register_shipment_id_ref
+        type: valid_values
+        selector: shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null shipment_id must exist in Shipment Master (DP179).
+      - id: job_charge_register_counterparty_party_id_ref
+        type: valid_values
+        selector: counterparty_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null counterparty_party_id must exist in Party Register (DP398).
+      - id: job_charge_register_master_shipment_id_ref
+        type: valid_values
+        selector: master_shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null master_shipment_id must exist in Master Consolidation Register (DP233).
+      - id: job_charge_register_rate_version_id_ref
+        type: valid_values
+        selector: rate_version_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null rate_version_id must exist in Rate and Tariff Register (DP234).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-commercial
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-forwarding-operators
+      - group:sl-freight-auditors
+      - group:sl-finance-controllers
+      - group:sl-pricing-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-forwarding_commercial-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: 'Job costing: expected buy and sell per charge on every forwarding job within the Forwarding,
+        Pricing and Commercial domain only; outputs must respect the product''s classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.'
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: job_charge_register_semantic_model
+    description: 'Business semantics of Job Charge Register (DP232) for analysts, BI tools and AI agents. Grain:
+      One row per expected buy or sell charge line of one forwarding job (house shipment), current version, opened
+      from the quote or rate and closed by invoices; history in a version port Exports to an Open Semantic Interchange
+      (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: recognition_date
+    entities:
+    - name: job_charge_id
+      type: primary
+      expr: job_charge_id
+      description: Primary key. One row per expected buy or sell charge line of one forwarding job (house shipment),
+        current version, opened from the quote or rate and closed by invoices; history in a version port
+    - name: shipment_id
+      type: foreign
+      expr: shipment_id
+      description: References Shipment Master (DP179); joins to its primary entity of the same name. House job (forwarding
+        job file) the charge belongs to, from the Shipment Master
+    - name: counterparty_party_id
+      type: foreign
+      expr: counterparty_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Creditor of
+        a BUY line (carrier, agent, haulier, customs authority) or debtor of a SELL line (customer or agent billed),
+        from the Party Register
+    - name: master_shipment_id
+      type: foreign
+      expr: master_shipment_id
+      description: References Master Consolidation Register (DP233); joins to its primary entity of the same name.
+        Master shipment whose carrier cost this line is a share of, when the job travels in a consolidation; null
+        for charges of the job alone
+    - name: rate_version_id
+      type: foreign
+      expr: rate_version_id
+      description: References Rate and Tariff Register (DP234); joins to its primary entity of the same name. Rate
+        line (carrier contract rate or customer tariff) that priced the expected amount, from the Rate and Tariff
+        Register; null for manual or spot charges
+    dimensions:
+    - name: charge_side
+      type: categorical
+      expr: charge_side
+      description: Whether the line is a cost the group will be invoiced for or revenue it will bill
+    - name: charge_code
+      type: categorical
+      expr: charge_code
+      description: Group charge code of the line (for example ocean freight, terminal handling, customs clearance),
+        mapped from carrier and tariff codes; a surcharge line carries the DP236 surcharge code (EU_ETS and FUELEU_MARITIME
+        apart)
+    - name: charge_unit_code
+      type: categorical
+      expr: charge_unit_code
+      description: Unit the line is priced in, as the rate line or the manual estimate states it
+    - name: currency_code
+      type: categorical
+      expr: currency_code
+      description: ISO 4217 currency of expected_amount, as agreed with the carrier or customer (ocean freight is
+        often USD)
+    - name: charge_status
+      type: categorical
+      expr: charge_status
+      description: Stage of the line from estimate to close, as the forwarding TMS sets it
+    - name: profit_centre_code
+      type: categorical
+      expr: profit_centre_code
+      description: Group profit centre (branch and product, for example sea export at one branch) that owns the
+        job's margin, from the group finance structure
+    - name: recognition_date
+      type: time
+      expr: recognition_date
+      description: Date the group's accounting policy recognises the job's revenue and cost (for example the main-carriage
+        departure of an export job); the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: charge_line_count
+      description: Count of distinct charge lines in the selection.
+      agg: count_distinct
+      expr: job_charge_id
+      createMetric: false
+      aggTimeDimension: recognition_date
+    - name: job_count
+      description: Count of distinct forwarding jobs with at least one selected charge line.
+      agg: count_distinct
+      expr: shipment_id
+      createMetric: false
+      aggTimeDimension: recognition_date
+    - name: expected_eur_total
+      description: Expected amount of the selected lines in EUR; filter on charge_side, never add BUY and SELL together.
+      agg: sum
+      expr: expected_amount_eur
+      createMetric: false
+      aggTimeDimension: recognition_date
+    metrics:
+    - name: expected_sell_eur
+      description: Expected revenue in EUR, disbursements and cancelled lines left out; the sell side of job and
+        lane margin.
+      type: simple
+      measure: expected_eur_total
+      filter: charge_side = 'SELL' AND disbursement_flag = false AND charge_status <> 'CANCELLED'
+      owner: sl-commercial
+    - name: expected_buy_eur
+      description: Expected cost in EUR, disbursements and cancelled lines left out; the buy side of job and lane
+        margin.
+      type: simple
+      measure: expected_eur_total
+      filter: charge_side = 'BUY' AND disbursement_flag = false AND charge_status <> 'CANCELLED'
+      owner: sl-commercial
+    - name: buy_to_sell_ratio
+      description: Expected cost as a share of expected revenue by job, lane, branch or month; expected gross margin
+        is one minus this ratio.
+      type: ratio
+      numerator: expected_buy_eur
+      denominator: expected_sell_eur
+      owner: sl-commercial
+    - name: accrued_buy_eur
+      description: 'Cost for services performed but not yet invoiced by the supplier, in EUR: the base of the month-end
+        carrier accrual.'
+      type: simple
+      measure: expected_eur_total
+      filter: charge_side = 'BUY' AND charge_status = 'ACCRUED'
+      owner: sl-commercial
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per expected buy or sell charge line of one forwarding job (house shipment), current version,
+        opened from the quote or rate and closed by invoices; history in a version port
+      ai-instructions: 'One row per charge line in its current state. Sum expected_amount_eur, never expected_amount
+        across currencies. Margin is SELL less BUY on the same jobs; leave out CANCELLED lines and disbursement_flag
+        = true lines from revenue and margin. Amounts are expected, not invoiced: actuals are in the Freight Invoice
+        and Customer Invoice Registers. Rates and margins are confidential.'
+      ai-example-questions: What is the expected buy and sell in EUR on jobs recognised in November 2026, by profit
+        centre? | How much accrued buy cost is still open per carrier for jobs recognised in October 2026? | Which
+        buy lines on job SHP-00412771 were priced by hand without a rate line?
+      ai-synonyms: Job Costing Sheet; Job Charges; Cost and Revenue Lines; Shipment Charge Register; Job Profit
+        Sheet
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp232_job_charge_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-job-charge-register
+  description: Continuously lands sl.fwd-tms.job-charge.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table sl_silver.forwarding_commercial.job_charge_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - job_charge_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.fwd-tms.job-charge.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/forwarding_commercial/dlq/job_charge_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.fwd-tms.job-charge.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-job-charge-register-v1
+consumes:
+- productId: bronze.sl_reference.currency_and_exchange_rate_reference_v1
+  exposeId: currency_and_exchange_rate_reference
+  versionConstraint: ^1.0.0
+  purpose: ECB euro reference rates (rate type ECB_REFERENCE) for the recognition date, used to convert each expected
+    amount to EUR.
+  tags:
+  - derivation-input
+- productId: bronze.sl_shipments_visibility.shipment_master_v1
+  exposeId: shipment_master
+  versionConstraint: ^1.0.0
+  purpose: Column shipment_id is a foreign key into DP179, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column counterparty_party_id is a foreign key into DP398, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: silver.sl_forwarding_commercial.master_consolidation_register_v1
+  exposeId: master_consolidation_register
+  versionConstraint: ^1.0.0
+  purpose: Column master_shipment_id is a foreign key into DP233, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: silver.sl_forwarding_commercial.rate_and_tariff_register_v1
+  exposeId: rate_and_tariff_register
+  versionConstraint: ^1.0.0
+  purpose: Column rate_version_id is a foreign key into DP234, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_forwarding_commercial.carrier_accrual_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_forwarding_commercial.consolidation_groupage_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_forwarding_commercial.customer_invoice_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_forwarding_commercial.freight_audit_exception_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_forwarding_commercial.freight_invoice_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_forwarding_commercial.shipment_margin_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_forwarding_commercial.customer_credit_exposure_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.lane_margin_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.margin_leakage_alert_stream_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_emissions.corporate_ghg_inventory_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_reference.currency_and_exchange_rate_reference_v1
+    exposeId: currency_and_exchange_rate_reference
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_shipments_visibility.shipment_master_v1
+    exposeId: shipment_master
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_forwarding_commercial.master_consolidation_register_v1
+    exposeId: master_consolidation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_forwarding_commercial.rate_and_tariff_register_v1
+    exposeId: rate_and_tariff_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Forwarding TMS job costing (charge line changes over Redpanda), merged to the current state
+      per line, joined to the Shipment Master, Master Consolidation, Rate and Tariff and Party Registers, and converted
+      to EUR
+    taxonomy-lineage: Forwarding TMS, DP179, DP233, DP234, DP398, DP407 -> DP232 -> DP226, DP229, DP231, DP235,
+      DP245; also read by DP228, DP240, DP248, DP391
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-commercial
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp232_job_charge_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp232_job_charge_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-forwarding-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-freight-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-pricing-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-forwarding_commercial-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: job_charge_register
+    rules:
+    - id: job_charge_eur_conversion_consistent
+      type: accuracy
+      selector: expected_amount,expected_amount_eur,currency_code
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: expected_amount_eur has the sign of expected_amount and equals it when currency_code is EUR;
+        otherwise margin is reported in a mix of currencies or with flipped credits.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: currency_code (STRING)'

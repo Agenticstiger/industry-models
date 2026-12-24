@@ -1,0 +1,801 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP076 | Subscriptions, Numbers and SIMs
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.number-management.number-state-event.v1 -> Databricks Unity Catalog tc_bronze.subscriptions.number_state_event_stream (Delta)
+# Lineage   : Number management -> DP076 -> DP088 (number quarantine compliance record)
+# Grain     : One row per change of a telephone number's state in the Number Inventory: reserved, assigned, released into quarantine, returned to available, ported out or in, returned to the range holder or withdrawn
+# Standards : TM Forum TMF639 Resource Inventory; ITU-T E.164; Directive (EU) 2018/1972 (EECC) Article 106
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_subscriptions.number_state_event_stream_v1
+name: Number State Event Stream
+description: 'Event stream of every state change of a telephone number in the Number Inventory, with the state before
+  and after, the line released from or assigned to, the port behind a change, the national quarantine rule and quarantine
+  end date applied at release, and the party that initiated the change. It is the history behind number recycling:
+  it shows when a number left a line, how long it sat in quarantine and when it returned to the available pool.
+  Numbering compliance and quarantine evidence are built from it.'
+domain: Subscriptions, Numbers and SIMs
+tags:
+- telecom
+- bronze
+- source-aligned
+- subscriptions
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp076
+  taxonomy-domain: subscriptions
+  industry: telecom
+  layer: bronze
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: tc-inventory
+  business-value: Without a state history a ceased number can be reissued before its quarantine ends, the next holder
+    inherits the last holder's calls and passcodes, and the regulator cannot be shown when each number was released
+    and returned.
+  grain: 'One row per change of a telephone number''s state in the Number Inventory: reserved, assigned, released
+    into quarantine, returned to available, ported out or in, returned to the range holder or withdrawn'
+  consumers: regulatory-affairs, customer-operations, fraud-analysts
+  generated-by: industry-models
+  standards: TM Forum TMF639 Resource Inventory; ITU-T E.164; Directive (EU) 2018/1972 (EECC) Article 106
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-inventory
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-inventory'
+    oncall: tc-inventory-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Subscriptions, Numbers and SIMs
+    subdomain: Numbering
+    businessCapability: 'number history: every change of a telephone number''s state, from reservation to return'
+    valueStream: Product
+exposes:
+- exposeId: number_state_event_stream
+  title: Number State Event Stream
+  description: 'Without a state history a ceased number can be reissued before its quarantine ends, the next holder
+    inherits the last holder''s calls and passcodes, and the regulator cannot be shown when each number was released
+    and returned. Grain: One row per change of a telephone number''s state in the Number Inventory: reserved, assigned,
+    released into quarantine, returned to available, ported out or in, returned to the range holder or withdrawn'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - subscriptions
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P7Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: subscriptions
+      table: number_state_event_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - event_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: number_state_event_id
+      type: STRING
+      required: true
+      description: Surrogate key of one number state change, minted when the number management system records the
+        transition; never reused.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Number State Event ID
+      businessDefinition: One key per transition, so the quarantine and reuse history of a number can be cited event
+        by event in a compliance file.
+      validationRules:
+      - type: regex
+        constraint: ^NSE-[0-9]{8}-[0-9]{7}$
+        message: Value must match pattern ^NSE-[0-9]{8}-[0-9]{7}$
+      tags:
+      - primary-key
+      labels:
+        example: NSE-20261127-0004821
+        synonyms: number event id; state change key
+    - name: number_id
+      type: STRING
+      required: true
+      description: Number Inventory (DP073) key of the telephone number whose state changed.
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Number ID
+      businessDefinition: Ties each transition to the number, so a reissue can be checked against the quarantine
+        that the number was under at the time.
+      validationRules:
+      - type: regex
+        constraint: ^NUM-[0-9]{10}$
+        message: Value must match pattern ^NUM-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: NUM-0004823117
+        synonyms: number key; numbering resource id
+        references: bronze.tc_subscriptions.number_inventory_v1.number_id
+    - name: event_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the number management system recorded the state change.
+      sensitivity: internal
+      businessName: Event At
+      businessDefinition: Orders the transitions of one number and dates each quarantine start and end to the second,
+        which the regulator may ask for.
+      labels:
+        example: '2026-11-27T09:14:05Z'
+        synonyms: state change time; event time
+    - name: event_date
+      type: DATE
+      required: true
+      description: Calendar day (UTC) of event_at; the partition key and the as-of date of the transition.
+      sensitivity: internal
+      businessName: Event Date
+      businessDefinition: The day a transition counts in quarantine and recycling reports, so monthly counts agree
+        with the events dated in that month.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-27'
+        synonyms: event day; transition date
+    - name: from_number_state_code
+      type: STRING
+      required: false
+      description: State of the number before this change, in DP073's number_state_code list; null for the first
+        state of a number entering the inventory.
+      sensitivity: internal
+      businessName: From Number State Code
+      businessDefinition: The starting point of each transition, so a move straight from ASSIGNED to AVAILABLE,
+        which skips quarantine, shows up as a breach.
+      validationRules:
+      - type: enum
+        constraint: AVAILABLE,RESERVED,ASSIGNED,QUARANTINED,PORTED_OUT,RETURNED,WITHDRAWN
+        message: 'Value must be one of: AVAILABLE, RESERVED, ASSIGNED, QUARANTINED, PORTED_OUT, RETURNED, WITHDRAWN'
+      tags:
+      - dimension
+      labels:
+        example: ASSIGNED
+        synonyms: previous state; from state
+    - name: to_number_state_code
+      type: STRING
+      required: true
+      description: State of the number after this change, in DP073's number_state_code list (the same meaning as
+        there).
+      sensitivity: internal
+      businessName: To Number State Code
+      businessDefinition: 'The state the number now holds: QUARANTINED starts the wait, AVAILABLE means it can be
+        reissued, and ASSIGNED is a live number again.'
+      validationRules:
+      - type: enum
+        constraint: AVAILABLE,RESERVED,ASSIGNED,QUARANTINED,PORTED_OUT,RETURNED,WITHDRAWN
+        message: 'Value must be one of: AVAILABLE, RESERVED, ASSIGNED, QUARANTINED, PORTED_OUT, RETURNED, WITHDRAWN'
+      tags:
+      - dimension
+      labels:
+        example: QUARANTINED
+        synonyms: new state; target state
+    - name: subscription_id
+      type: STRING
+      required: false
+      description: Subscription Register (DP066) key of the line the number was released from or assigned to; null
+        where no line is involved.
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Subscription ID
+      businessDefinition: Says which line held the number before a release and which line got it after an assignment,
+        the basis for checking the last holder's calls.
+      validationRules:
+      - type: regex
+        constraint: ^SUB-[0-9]{10}$
+        message: Value must match pattern ^SUB-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823117
+        synonyms: line; subscription
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: port_request_id
+      type: STRING
+      required: false
+      description: Number Portability Request Register (DP075) key of the port behind a PORT_IN, PORT_OUT or RETURNED
+        change; null otherwise.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Port Request ID
+      businessDefinition: Links a number that left or joined the operator by porting to the porting record, so port
+        counts here reconcile to the porting register.
+      validationRules:
+      - type: regex
+        constraint: ^PRT-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+        message: Value must match pattern ^PRT-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: PRT-2026-11-0004412
+        synonyms: port request; porting request
+        references: bronze.tc_subscriptions.number_portability_request_register_v1.port_request_id
+    - name: number_state_reason_code
+      type: STRING
+      required: true
+      description: 'Why the state changed: a new order, a cease, a port out or in, a prepaid expiry, a withdrawal
+        for nuisance use, a change of number, a return of a block to its holder, or the end of quarantine.'
+      sensitivity: internal
+      businessName: Number State Reason Code
+      businessDefinition: Separates a release caused by the customer's cease from one caused by a port or a prepaid
+        expiry, since each has its own quarantine and port-window rule.
+      validationRules:
+      - type: enum
+        constraint: NEW_ORDER,CEASE,PORT_OUT,PORT_IN,PREPAID_EXPIRY,NUISANCE_WITHDRAWAL,NUMBER_CHANGE,BLOCK_RETURN,QUARANTINE_END
+        message: 'Value must be one of: NEW_ORDER, CEASE, PORT_OUT, PORT_IN, PREPAID_EXPIRY, NUISANCE_WITHDRAWAL,
+          NUMBER_CHANGE, BLOCK_RETURN, QUARANTINE_END'
+      tags:
+      - dimension
+      labels:
+        example: CEASE
+        synonyms: state change reason; release reason
+    - name: quarantine_rule_ref
+      type: STRING
+      required: false
+      description: Reference to the national quarantine condition applied when the number was released into quarantine;
+        null for transitions with no quarantine.
+      sensitivity: internal
+      businessName: Quarantine Rule Ref
+      businessDefinition: Names the rule the operator relied on, so a quarantine period can be defended against
+        the national condition that set it.
+      labels:
+        example: QRULE-MOB-30D
+        synonyms: quarantine condition; quarantine rule
+    - name: quarantine_end_date
+      type: DATE
+      required: false
+      description: Earliest date the number may be reassigned, set on a transition to QUARANTINED from the rule
+        applied; null on every other transition.
+      sensitivity: internal
+      businessName: Quarantine End Date
+      businessDefinition: The date before which reissuing the number is a quarantine breach, so it drives the reuse
+        plan for released numbers.
+      labels:
+        example: '2027-03-01'
+        synonyms: quarantine end; reuse date
+    - name: initiated_by_code
+      type: STRING
+      required: true
+      description: 'Who initiated the change: the customer, an agent, the system (including the national porting
+        process) or a competent authority; a subset of DP083''s initiator list.'
+      sensitivity: internal
+      businessName: Initiated By Code
+      businessDefinition: Shows whether a release was customer-driven or imposed, which decides whether a port or
+        cease needs customer contact before the number is reused.
+      validationRules:
+      - type: enum
+        constraint: CUSTOMER,AGENT,SYSTEM,AUTHORITY
+        message: 'Value must be one of: CUSTOMER, AGENT, SYSTEM, AUTHORITY'
+      tags:
+      - dimension
+      labels:
+        example: SYSTEM
+        synonyms: initiator; changed by
+    - name: member_state_code
+      type: STRING
+      required: true
+      description: ISO 3166-1 alpha-2 code of the member state whose numbering plan holds the number, as DP073 records
+        it.
+      sensitivity: none
+      semanticType: country_code
+      businessName: Member State Code
+      businessDefinition: Quarantine and porting rules are national, so the same event is read against the rule
+        of the member state that holds the number.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}$
+        message: Value must match pattern ^[A-Z]{2}$
+      tags:
+      - dimension
+      labels:
+        example: ES
+        synonyms: numbering plan country; member state
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: number_state_event_stream_key_unique
+        type: uniqueness
+        selector: number_state_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (number_state_event_id) must be unique per record.
+      - id: number_state_event_stream_required_complete
+        type: completeness
+        selector: number_id,event_at,event_date,to_number_state_code,number_state_reason_code,initiated_by_code,member_state_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: number_state_event_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: number_state_event_stream_number_state_event_id_valid
+        type: valid_values
+        selector: number_state_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^NSE-[0-9]{8}-[0-9]{7}$.
+      - id: number_state_event_stream_number_id_valid
+        type: valid_values
+        selector: number_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^NUM-[0-9]{10}$.
+      - id: number_state_event_stream_from_number_state_code_valid
+        type: valid_values
+        selector: from_number_state_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AVAILABLE, RESERVED, ASSIGNED, QUARANTINED, PORTED_OUT, RETURNED, WITHDRAWN.'
+      - id: number_state_event_stream_to_number_state_code_valid
+        type: valid_values
+        selector: to_number_state_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AVAILABLE, RESERVED, ASSIGNED, QUARANTINED, PORTED_OUT, RETURNED, WITHDRAWN.'
+      - id: number_state_event_stream_subscription_id_valid
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SUB-[0-9]{10}$.
+      - id: number_state_event_stream_port_request_id_valid
+        type: valid_values
+        selector: port_request_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PRT-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$.
+      - id: number_state_event_stream_number_state_reason_code_valid
+        type: valid_values
+        selector: number_state_reason_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NEW_ORDER, CEASE, PORT_OUT, PORT_IN, PREPAID_EXPIRY, NUISANCE_WITHDRAWAL,
+          NUMBER_CHANGE, BLOCK_RETURN, QUARANTINE_END.'
+      - id: number_state_event_stream_initiated_by_code_valid
+        type: valid_values
+        selector: initiated_by_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CUSTOMER, AGENT, SYSTEM, AUTHORITY.'
+      - id: number_state_event_stream_member_state_code_valid
+        type: valid_values
+        selector: member_state_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}$.
+      - id: number_state_event_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: number_state_event_stream_number_id_ref
+        type: valid_values
+        selector: number_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null number_id must exist in Number Inventory (DP073).
+      - id: number_state_event_stream_subscription_id_ref
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null subscription_id must exist in Subscription Register (DP066).
+      - id: number_state_event_stream_port_request_id_ref
+        type: valid_values
+        selector: port_request_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null port_request_id must exist in Number Portability Request Register (DP075).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-inventory
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-regulatory-affairs
+      - group:tc-customer-operations
+      - group:tc-fraud-analysts
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-subscriptions-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - number_id
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-regulatory-affairs
+        columns:
+        - number_id
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: 'Number history: every change of a telephone number''s state, from reservation to return
+        within the Subscriptions, Numbers and SIMs domain only; outputs must respect the product''s classification
+        and sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.'
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: number_state_event_stream_semantic_model
+    description: 'Business semantics of Number State Event Stream (DP076) for analysts, BI tools and AI agents.
+      Grain: One row per change of a telephone number''s state in the Number Inventory: reserved, assigned, released
+      into quarantine, returned to available, ported out or in, returned to the range holder or withdrawn Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_date
+    entities:
+    - name: number_state_event_id
+      type: primary
+      expr: number_state_event_id
+      description: 'Primary key. One row per change of a telephone number''s state in the Number Inventory: reserved,
+        assigned, released into quarantine, returned to available, ported out or in, returned to the range holder
+        or withdrawn'
+    - name: number_id
+      type: foreign
+      expr: number_id
+      description: References Number Inventory (DP073); joins to its primary entity of the same name. Number Inventory
+        (DP073) key of the telephone number whose state changed.
+    - name: subscription_id
+      type: foreign
+      expr: subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Subscription
+        Register (DP066) key of the line the number was released from or assigned to; null where no line is involved.
+    - name: port_request_id
+      type: foreign
+      expr: port_request_id
+      description: References Number Portability Request Register (DP075); joins to its primary entity of the same
+        name. Number Portability Request Register (DP075) key of the port behind a PORT_IN, PORT_OUT or RETURNED
+        change; null otherwise.
+    dimensions:
+    - name: event_date
+      type: time
+      expr: event_date
+      description: Calendar day (UTC) of event_at; the partition key and the as-of date of the transition.
+      typeParams:
+        timeGranularity: day
+    - name: from_number_state_code
+      type: categorical
+      expr: from_number_state_code
+      description: State of the number before this change, in DP073's number_state_code list; null for the first
+        state of a number entering the inventory.
+    - name: to_number_state_code
+      type: categorical
+      expr: to_number_state_code
+      description: State of the number after this change, in DP073's number_state_code list (the same meaning as
+        there).
+    - name: number_state_reason_code
+      type: categorical
+      expr: number_state_reason_code
+      description: 'Why the state changed: a new order, a cease, a port out or in, a prepaid expiry, a withdrawal
+        for nuisance use, a change of number, a return of a block to its holder, or the end of quarantine.'
+    - name: initiated_by_code
+      type: categorical
+      expr: initiated_by_code
+      description: 'Who initiated the change: the customer, an agent, the system (including the national porting
+        process) or a competent authority; a subset of DP083''s initiator list.'
+    - name: member_state_code
+      type: categorical
+      expr: member_state_code
+      description: ISO 3166-1 alpha-2 code of the member state whose numbering plan holds the number, as DP073 records
+        it.
+    measures:
+    - name: event_count
+      description: Count of distinct number state changes in the selected period; each transition is counted once.
+      agg: count_distinct
+      expr: number_state_event_id
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: number_count
+      description: Count of distinct numbers that changed state in the selected period.
+      agg: count_distinct
+      expr: number_id
+      createMetric: false
+      aggTimeDimension: event_date
+    metrics:
+    - name: state_event_total
+      description: All number state changes in the period, each counted once; the volume the quarantine and recycling
+        checks are run on.
+      type: simple
+      measure: event_count
+      owner: tc-inventory
+    - name: quarantine_entry_count
+      description: Numbers that entered quarantine after a release in the period, each counted once.
+      type: simple
+      measure: number_count
+      filter: to_number_state_code = 'QUARANTINED'
+      owner: tc-inventory
+    - name: quarantine_return_count
+      description: Numbers that left quarantine and returned to the available pool in the period; the recycling
+        that the numbering rules expect on time.
+      type: simple
+      measure: number_count
+      filter: from_number_state_code = 'QUARANTINED' AND to_number_state_code = 'AVAILABLE'
+      owner: tc-inventory
+    - name: ported_out_number_count
+      description: Own numbers that moved to another operator in the period by port-out, each counted once.
+      type: simple
+      measure: number_count
+      filter: to_number_state_code = 'PORTED_OUT'
+      owner: tc-inventory
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per change of a telephone number''s state in the Number Inventory: reserved, assigned, released
+        into quarantine, returned to available, ported out or in, returned to the range holder or withdrawn'
+      ai-instructions: 'One row per state change, never edited: the state of a number on a date is its latest event
+        on or before that date. Count transitions with event_count and numbers with number_count; never add the
+        two. Quarantine rules are national, so compare within member_state_code. number_id is personal data where
+        it is held with a line; give counts, never the number.'
+      ai-example-questions: How many numbers entered quarantine in November 2026, by member state? | How many quarantined
+        numbers returned to the available pool in the last quarter? | How many own numbers were ported out in October
+        2026, by initiating party?
+      ai-synonyms: number state history; number lifecycle events; numbering state log; number recycling events
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp076_number_state_event_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-number-state-event-stream
+  description: Continuously lands telco.number-management.number-state-event.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table tc_bronze.subscriptions.number_state_event_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - number_state_event_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.number-management.number-state-event.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/subscriptions/dlq/number_state_event_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.number-management.number-state-event.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-number-state-event-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_subscriptions.number_quarantine_compliance_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Number management system (state change events, streaming over Redpanda), joined to the Subscription
+      Register and the Porting Request Register
+    taxonomy-lineage: Number management -> DP076 -> DP088 (number quarantine compliance record)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-inventory
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp076_number_state_event_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp076_number_state_event_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-regulatory-affairs
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-customer-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-fraud-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-subscriptions-pipeline
+    permissions:
+    - write
+    - insert
+    - update

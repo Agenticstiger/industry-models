@@ -1,0 +1,260 @@
+{
+ "ref": "DP303",
+ "name": "Cold Chain Sensor Reading Stream",
+ "layer": "bronze",
+ "schema_name": "air_cargo",
+ "table": "cold_chain_sensor_reading_stream",
+ "domain": "Air Cargo",
+ "domain_code": "air_cargo",
+ "subdomain": "Cold Chain",
+ "capability": "temperature readings from loggers and reefer units on every cold-chain leg",
+ "value_stream": "Operations",
+ "owner_team": "sl-air",
+ "grain": "One row per temperature reading per logger per reading time, as the logger or reefer unit sent it",
+ "description": "Every temperature, humidity and battery reading that loggers and reefer units send while a temperature-controlled consignment moves: air legs in ULDs and containers, road and rail reefers, and warehouse holding points. Each reading carries its logger, transport mode, shipment, air waybill or container, and the location where it was taken. It is the raw evidence the Cold Chain Excursion Register (DP313) reads to decide when a required regime was broken and for how long, under the GDP record-keeping expectation.",
+ "business_value": "Without the raw readings, a temperature excursion on a pharmaceutical shipment can only be argued from a summary, and the group cannot show a customer or an authority where, when and for how long the cargo left its required range.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P13M",
+ "refresh": "streaming",
+ "consumers": [
+  "air-cargo-operators",
+  "control-tower-analysts",
+  "warehouse-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "GDP for medicines, Guidelines 2013/C 343/01 (Chapter 9)",
+  "UN/ECE Recommendation 19 (transport mode codes)",
+  "ISO 6346 (container identification, field names only)"
+ ],
+ "topic": "sl.cold-chain-logger.reading.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Cold-chain logger and reefer telematics platforms (streaming over Redpanda), linked to shipments and containers as they are received",
+ "taxonomy_lineage": "Logger and reefer telematics -> DP303 -> DP313",
+ "sectors": [
+  "air-cargo",
+  "road-freight",
+  "contract-logistics"
+ ],
+ "partition_by": [
+  "reading_at"
+ ],
+ "columns": [
+  {
+   "name": "cool_chain_reading_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^CCR-[0-9]{4}-[0-9]{9}$",
+   "desc": "Group surrogate for one reading (CCR-, year of receipt, 9-digit sequence), minted when the platform parses the device message",
+   "bd": "The key the excursion register uses to show which readings triggered an excursion, so every alert can be traced to the raw signal that raised it.",
+   "example": "CCR-2026-000412771",
+   "syn": "reading id; sensor reading id; temperature reading id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "logger_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Identifier of the logger or reefer sensor that took the reading, as its device platform assigns it",
+   "bd": "Ties every reading to one device, so an excursion is traced to the logger, its calibration record and the unit it sat in.",
+   "example": "LGR-0041277",
+   "syn": "sensor id; device id; logger"
+  },
+  {
+   "name": "transport_mode_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9"
+   ],
+   "fk": "DP418.transport_mode_code",
+   "desc": "UN/ECE Recommendation 19 (DP418 list) mode of the leg the logger was on when it took the reading",
+   "bd": "1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known. The mode tells the excursion rules which handling risk applies to the reading.",
+   "example": "4",
+   "syn": "mode; transport mode"
+  },
+  {
+   "name": "shipment_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP179.shipment_id",
+   "semanticType": "identifier",
+   "desc": "Shipment Master key of the forwarder job the logger travels with; null where the reading is not tied to one job",
+   "bd": "Lets control tower and customer service answer which consignment was exposed, without a reader joining on air waybill or container numbers.",
+   "example": "SHP-00412771",
+   "syn": "shipment; forwarder job"
+  },
+  {
+   "name": "air_waybill_number",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Air waybill number the logger travels under, master or house as the forwarder recorded it; an attribute, never a join key",
+   "bd": "What the airline and the customer quote on the consignment; a reading on a house waybill is traced to its master through the Air Waybill Register.",
+   "example": "000-12345675",
+   "syn": "AWB number; waybill number"
+  },
+  {
+   "name": "container_number",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "regex": "^[A-Z]{3}U[0-9]{7}$",
+   "desc": "ISO 6346 container number of the box the logger sits in, as the device or the terminal reports it; null for air-only readings",
+   "bd": "Ties a reefer reading on a road or sea leg to the box, whichever carrier owns it, so the excursion register can name the equipment at fault.",
+   "example": "SLGU1234563",
+   "syn": "container id; box number"
+  },
+  {
+   "name": "reading_location_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "fk": "DP399.location_id",
+   "dim": true,
+   "semanticType": "identifier",
+   "desc": "Location Register row of the facility where the reading was taken (airport, cargo terminal, warehouse or road point), null when the device reports no position",
+   "bd": "Shows where the excursion happened, so a deviation at one hub or one cargo terminal is separated from a problem on the aircraft.",
+   "example": "LOC-000412",
+   "syn": "reading place; station"
+  },
+  {
+   "name": "reading_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Time (UTC) the logger took the reading, as the device stamped it, corrected for clock drift where the platform knows it",
+   "bd": "The moment the cargo was at the recorded temperature; excursion duration and the time-of-day of a deviation are measured from it.",
+   "example": "2026-12-07T06:14:00Z",
+   "syn": "reading time; measured at"
+  },
+  {
+   "name": "temperature_c",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= -90 AND <= 70",
+   "range_msg": "Temperature must be between -90 and 70 degrees Celsius",
+   "desc": "Temperature at the logger sensor in degrees Celsius, as the device sent it, before any platform correction",
+   "bd": "The value the excursion rule tests against the required regime for the cargo; a reading outside its range is the start of a deviation, not yet a failure.",
+   "example": "5.40",
+   "syn": "temperature; temp C"
+  },
+  {
+   "name": "humidity_pct",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Relative humidity must be between 0 and 100 percent",
+   "desc": "Relative humidity in percent where the logger records it; null where the device has no humidity sensor",
+   "bd": "Matters for cargo that spoils when damp even if it stays cool, so the desk can set humidity limits next to temperature ones.",
+   "example": "48.50",
+   "syn": "relative humidity; RH"
+  },
+  {
+   "name": "battery_pct",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Battery level must be between 0 and 100 percent",
+   "desc": "Remaining logger battery in percent as the device reports it; null where the device does not report it",
+   "bd": "A logger running low can stop reporting mid-flight, which looks like a clean cargo record; the desk must replace it before the next leg.",
+   "example": "87.00",
+   "syn": "battery level; logger battery"
+  },
+  {
+   "name": "temperature_regime_code",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "AMBIENT",
+    "CONTROLLED_AMBIENT",
+    "CHILLED",
+    "FROZEN"
+   ],
+   "desc": "Temperature regime the consignment or location must be kept in, as set on the shipment or site when the reading was taken",
+   "bd": "Decides which temperature band a reading is judged against: a reading at 5 degrees is fine for CHILLED and a deviation for FROZEN.",
+   "example": "CHILLED",
+   "syn": "required regime; temperature band"
+  }
+ ],
+ "measures": [
+  {
+   "name": "reading_count",
+   "agg": "count_distinct",
+   "expr": "cool_chain_reading_id",
+   "desc": "Count of distinct temperature readings in the selection."
+  },
+  {
+   "name": "temperature_avg_c",
+   "agg": "avg",
+   "expr": "temperature_c",
+   "desc": "Average temperature in degrees Celsius across the selected readings; use it within one regime only."
+  },
+  {
+   "name": "temperature_max_c",
+   "agg": "max",
+   "expr": "temperature_c",
+   "desc": "Highest reading in degrees Celsius in the selection, the peak an excursion review starts from."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "chilled_reading_count",
+   "type": "simple",
+   "measure": "reading_count",
+   "filter": "temperature_regime_code = 'CHILLED'",
+   "desc": "Readings taken on consignments that must stay chilled, the base for the excursion rate."
+  },
+  {
+   "name": "chilled_out_of_range_reading_count",
+   "type": "simple",
+   "measure": "reading_count",
+   "filter": "temperature_regime_code = 'CHILLED' AND (temperature_c < 2 OR temperature_c > 8)",
+   "desc": "Chilled readings outside 2 to 8 degrees Celsius, the group's standard chilled band (a shipper's own range, held per excursion in DP313, wins)."
+  },
+  {
+   "name": "chilled_excursion_reading_share",
+   "type": "ratio",
+   "numerator": "chilled_out_of_range_reading_count",
+   "denominator": "chilled_reading_count",
+   "desc": "Share of chilled readings that fell outside their band; tracked by lane and station to find where cargo is exposed."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "cold_chain_reading_one_per_logger_time",
+   "type": "uniqueness",
+   "selector": "logger_id,reading_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "One reading per logger per reading time; a second row means a re-sent message was loaded twice and would double the time spent out of range."
+  }
+ ],
+ "ai_instructions": "One row per reading as the device sent it; deduplicate on logger_id and reading_at before counting. Temperatures are in Celsius and never summed; average or take the maximum within one temperature_regime_code. Air waybill and container numbers are references, not keys. The 2 to 8 degree band is the group's chilled default; excursions against each shipper's range are in DP313.",
+ "ai_questions": "How many chilled readings fell outside 2 to 8 degrees on the group's air legs in November 2026? | What was the highest temperature recorded on shipment SHP-00412771 and at which location? | Which loggers reported battery below 20 percent last week, and which shipments were they on?",
+ "ai_synonyms": "Cool Chain Readings; Temperature Logger Feed; Reefer Sensor Readings"
+}

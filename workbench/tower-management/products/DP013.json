@@ -1,0 +1,286 @@
+{
+ "ref": "DP013",
+ "name": "Maintenance Tickets",
+ "layer": "silver",
+ "schema_name": "ops",
+ "table": "maintenance_tickets",
+ "domain": "Operations and AI Uptime",
+ "domain_code": "ops",
+ "subdomain": "Field Maintenance",
+ "capability": "Corrective and preventive maintenance management",
+ "value_stream": "AI-Powered Uptime",
+ "owner_team": "tm-network-operations",
+ "grain": "One row per maintenance ticket, holding its current dispatch, resolution and SLA state.",
+ "description": "Operational ledger of corrective and preventive maintenance: every ticket keyed to site and triggering alarm, with contractor assignment, dispatch and resolution timestamps, time-to-repair, contractor SLA state and cost, conformed from field-service work-order events on Redpanda. It is how contractor SLAs are enforced, MTTR is measured and the cost side of every truck roll reaches site profitability.",
+ "business_value": "Field maintenance is the third-largest operating cost, after ground rent and grid electricity, and the lever on MTTR; unmanaged contractor SLAs silently convert into tenant SLA penalties.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "noc-operators",
+  "field-service-managers",
+  "finance-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "ITIL incident and problem management",
+  "TowerCo field-service SLA model"
+ ],
+ "topic": "towerco.fsm.work-orders.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Field service management system (events over Redpanda); DP012",
+ "taxonomy_lineage": "FSM + DP012 -> DP013 -> DP014, DP015, DP018",
+ "consumes": [
+  [
+   "DP012",
+   "Triggering alarms that corrective tickets are opened from and verified against."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "ticket_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Enterprise-unique identifier of the maintenance ticket",
+   "example": "WO-IE-2026-003902",
+   "syn": "work order; incident id",
+   "semanticType": "identifier",
+   "bd": "Work-order reference the NOC, contractors and finance quote for one job; links the truck roll to its triggering alarm, its cost in site profitability and the downtime evidence in Uptime SLAs (DP014)."
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site the ticket concerns",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier",
+   "bd": "Enterprise site key from the Site Master (DP001); rolls maintenance cost into site profitability and exposes towers with repeat truck rolls that need a root-cause fix."
+  },
+  {
+   "name": "alarm_event_id",
+   "type": "STRING",
+   "fk": "DP012.alarm_event_id",
+   "sens": "internal",
+   "desc": "Alarm event that triggered the ticket, for corrective work",
+   "example": "AL-00042-20261101-091512-3",
+   "syn": "triggering alarm",
+   "semanticType": "identifier",
+   "bd": "Ties a corrective job to the alarm in Site Alarms (DP012) that opened it, so the fix can be verified against the clear event; empty for planned work such as preventive visits."
+  },
+  {
+   "name": "ticket_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "CORRECTIVE",
+    "PREVENTIVE",
+    "REFUEL",
+    "SECURITY_CALLOUT",
+    "UPGRADE",
+    "INSPECTION"
+   ],
+   "desc": "Kind of maintenance work ordered",
+   "example": "CORRECTIVE",
+   "syn": "work type",
+   "bd": "Separates reactive from planned spend: CORRECTIVE and SECURITY_CALLOUT answer events, PREVENTIVE and INSPECTION follow the plan, REFUEL closes a fuel dispatch, UPGRADE changes site equipment."
+  },
+  {
+   "name": "priority",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "P1",
+    "P2",
+    "P3",
+    "P4"
+   ],
+   "desc": "Dispatch priority; P1 means a site is dark or unsafe",
+   "example": "P1",
+   "syn": "severity",
+   "bd": "Drives the resolution deadline under the contractor SLA and the NOC's escalation order; P1 work warrants an emergency callout at any hour, and the open P1 count is watched live."
+  },
+  {
+   "name": "contractor_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Maintenance contractor the ticket is assigned to",
+   "example": "VND-IE-00731",
+   "syn": "vendor id; service partner",
+   "bd": "Basis for holding partners to account: MTTR, SLA breaches and cost are compared contractor by contractor to enforce contracts; outside network operations they are shared only in aggregate.",
+   "fk": "DP022.vendor_id"
+  },
+  {
+   "name": "created_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "desc": "Timestamp (UTC) the ticket was created",
+   "example": "2026-11-01T09:16:00Z",
+   "syn": "open time",
+   "bd": "Starts the repair clock that time to repair is measured from, and its gap after the triggering alarm shows how quickly the NOC turned an alarm into work."
+  },
+  {
+   "name": "created_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "desc": "Calendar date the ticket was created; the partition key",
+   "example": "2026-11-01",
+   "syn": "as of date",
+   "bd": "Day a ticket counts toward intake volumes in weekly and monthly reporting by contractor and region, and the first filter for queries, since the ledger is stored by it."
+  },
+  {
+   "name": "dispatched_ts",
+   "type": "TIMESTAMP",
+   "desc": "Timestamp (UTC) a field team was dispatched",
+   "example": "2026-11-01T09:55:00Z",
+   "syn": "dispatch time",
+   "bd": "Splits repair time into NOC decision time before it and contractor travel and fix time after it, so delays are pinned on the right party; empty until a team is sent."
+  },
+  {
+   "name": "resolved_ts",
+   "type": "TIMESTAMP",
+   "desc": "Timestamp (UTC) the work was completed and the condition verified cleared",
+   "example": "2026-11-01T13:40:00Z",
+   "syn": "fix time",
+   "bd": "Stops the repair clock: set against the SLA deadline it decides a contractor breach, and because it needs a verified clear, a crew leaving with the fault still present does not stop it."
+  },
+  {
+   "name": "time_to_repair_hours",
+   "type": "DECIMAL(8,2)",
+   "desc": "Hours from ticket creation to verified resolution",
+   "example": "4.40",
+   "syn": "TTR; repair time",
+   "bd": "Basis of MTTR, the headline field-operations KPI; averaged only over resolved and closed tickets, never summed, and compared by contractor, region and alarm type to find slow repairs."
+  },
+  {
+   "name": "sla_due_ts",
+   "type": "TIMESTAMP",
+   "desc": "Contractual deadline for resolution under the contractor SLA",
+   "example": "2026-11-01T15:16:00Z",
+   "syn": "SLA deadline",
+   "bd": "Escalation trigger: open tickets nearing it are chased before they breach, since a late repair breaks the contractor's terms and can also tip the site into a tenant SLA penalty."
+  },
+  {
+   "name": "sla_breached_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when resolution missed the contractor SLA deadline",
+   "example": "false",
+   "syn": "SLA miss",
+   "bd": "Feeds the contractor-performance figure used to enforce field-service contracts; breach rates by contractor and region show where escalation, retraining or a change of contractor is needed."
+  },
+  {
+   "name": "ticket_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "OPEN",
+    "DISPATCHED",
+    "ON_SITE",
+    "RESOLVED",
+    "CLOSED",
+    "CANCELLED"
+   ],
+   "desc": "Lifecycle status of the ticket",
+   "example": "RESOLVED",
+   "syn": "work order status",
+   "bd": "Where the job stands: OPEN, DISPATCHED and ON_SITE are live work on the NOC board, RESOLVED and CLOSED feed MTTR, and CANCELLED marks work withdrawn before completion."
+  },
+  {
+   "name": "resolution_code",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "FIXED",
+    "REPLACED",
+    "FUEL_DELIVERED",
+    "NO_FAULT_FOUND",
+    "DEFERRED",
+    "ESCALATED"
+   ],
+   "desc": "Outcome code recorded in the field service management system when the field team concludes the job, one of six closure values.",
+   "example": "FIXED",
+   "syn": "closure code",
+   "bd": "Outcome label for the job: FIXED, REPLACED and FUEL_DELIVERED are completed work, NO_FAULT_FOUND a wasted trip, DEFERRED and ESCALATED unfinished; Predictive Maintenance (DP015) trains on it."
+  },
+  {
+   "name": "total_cost",
+   "type": "DECIMAL(12,2)",
+   "sens": "confidential",
+   "desc": "Total parts and labour cost of the ticket in portfolio reporting currency",
+   "example": "420.00",
+   "syn": "maintenance cost",
+   "bd": "Truck-roll cost that flows into Site Profitability (DP018) as maintenance OPEX; one reporting currency lets it sum across regions, and it leaves network operations only in aggregate."
+  }
+ ],
+ "partition_by": [
+  "created_date"
+ ],
+ "measures": [
+  {
+   "name": "ticket_count",
+   "agg": "count_distinct",
+   "expr": "ticket_id",
+   "desc": "Count of distinct maintenance tickets."
+  },
+  {
+   "name": "time_to_repair_hours",
+   "agg": "avg",
+   "expr": "time_to_repair_hours",
+   "desc": "Average time to repair in hours across resolved tickets."
+  },
+  {
+   "name": "total_cost",
+   "agg": "sum",
+   "expr": "total_cost",
+   "desc": "Total maintenance cost across the selected tickets."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "mean_time_to_repair_hours",
+   "measure": "time_to_repair_hours",
+   "filter": "ticket_status IN ('RESOLVED', 'CLOSED')",
+   "desc": "Mean time to repair across resolved tickets; the headline field-operations KPI."
+  },
+  {
+   "name": "sla_breached_ticket_count",
+   "measure": "ticket_count",
+   "filter": "sla_breached_flag = true",
+   "desc": "Tickets resolved past the contractor SLA deadline; the contractor-performance enforcement figure."
+  },
+  {
+   "name": "open_p1_ticket_count",
+   "measure": "ticket_count",
+   "filter": "priority = 'P1' AND ticket_status IN ('OPEN', 'DISPATCHED', 'ON_SITE')",
+   "desc": "P1 tickets currently open; sites dark or unsafe at this moment."
+  },
+  {
+   "name": "maintenance_cost_total",
+   "measure": "total_cost",
+   "desc": "Total maintenance spend across the selected tickets; the OPEX line feeding site profitability."
+  },
+  {
+   "name": "no_fault_found_ticket_count",
+   "desc": "Tickets closed with no fault found; truck rolls sent to a symptom or an alarm that had already cleared, which alarm correlation should remove. Requested by noc-alarm-correlation-and-root-cause.",
+   "type": "simple",
+   "measure": "ticket_count",
+   "filter": "resolution_code = 'NO_FAULT_FOUND'"
+  }
+ ],
+ "ai_instructions": "One row per ticket at its current state. Compute MTTR only over RESOLVED and CLOSED tickets; open tickets have no repair time. Contractor costs and SLA breaches are commercially sensitive to the contractor relationship: aggregate before sharing beyond tm-network-operations. A refuel ticket closes the loop that a DP010 dispatch opens.",
+ "ai_questions": "What is MTTR by contractor and region this quarter? | Which open P1 tickets have been unresolved past their SLA deadline? | Which sites generated the most corrective tickets per alarm type this month?",
+ "ai_synonyms": "Work Orders; Field Tickets; Maintenance Log; Truck Rolls"
+}
