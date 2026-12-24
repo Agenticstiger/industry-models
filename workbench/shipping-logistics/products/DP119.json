@@ -1,0 +1,377 @@
+{
+ "ref": "DP119",
+ "name": "Empty Repositioning Plan",
+ "layer": "gold",
+ "schema_name": "liner_network",
+ "table": "empty_repositioning_plan",
+ "domain": "Liner Network, Booking and Equipment",
+ "domain_code": "liner_network",
+ "subdomain": "Equipment Control and Leasing",
+ "capability": "planning and tracking the weekly moves of empty containers between facilities",
+ "value_stream": "Commercial",
+ "owner_team": "sl-liner",
+ "grain": "One row per from-facility, to-facility, container type, mode and plan week, per plan version (one run of the repositioning planner)",
+ "description": "The weekly plan of empty container moves the equipment control desk works to: one row per lane (from facility, to facility), equipment type, mode and plan week, for each planning run. It holds the carrier option and liner service, the planned departure, the boxes to move, the shortfall at the destination that justifies the move, the estimated cost in EUR, the desk's decision and, once the week has run, the empties actually moved. Equipment controllers and network planners steer repositioning cost by it.",
+ "business_value": "Without it, empties pile up at import depots while export depots lease boxes short-term, moves are judged week by week by feel, and nobody can show whether an approved plan was carried out or what it cost per box.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "equipment-controllers",
+  "liner-network-planners",
+  "terminal-planners",
+  "ai-agents"
+ ],
+ "standards": [
+  "ISO 6346 (size-type codes and field names only)",
+  "UN/ECE Recommendation 19 (transport mode codes)",
+  "DCSA Track and Trace 2.2.0"
+ ],
+ "upstream_systems": "Equipment control planning module (plan lines, planner runs and desk decisions in a landing zone), joined daily in dbt to the empty stock count, booked demand and executed empty moves",
+ "taxonomy_lineage": "Equipment control planning module, DP084, DP090, DP091, DP092, DP095, DP097 -> DP119 -> empty container repositioning (use case) and the equipment dashboards",
+ "sectors": [
+  "liner-shipping"
+ ],
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks, run after the empty stock count. It lands the equipment control planning module's plan lines (planner runs and desk decisions, a landing-zone input with no R1 bronze product) and merges them on their key. It adds each destination's shortfall from the latest empty count (DP095) and the boxes of live bookings it serves (DP090 with DP091), and counts executed empties on approved lines of past weeks from DP092, typed through DP084.",
+ "consumes": [
+  [
+   "DP095",
+   "Available and in-transit empties by facility and equipment type on the latest count, which set each destination's shortfall."
+  ],
+  [
+   "DP090",
+   "Requested containers by size-type on live booking lines, the empty demand each destination must cover."
+  ],
+  [
+   "DP091",
+   "Booking status, planned sailing and place of receipt or port of loading, which place each line's demand at a facility and plan week."
+  ],
+  [
+   "DP092",
+   "Empty gate, load and discharge moves, paired per box to count the empties actually moved on each approved lane."
+  ],
+  [
+   "DP084",
+   "Size-type and fleet status of each box moved, so executed moves are counted by equipment type and for in-fleet boxes only."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "repositioning_plan_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group surrogate key of one plan line: one lane, equipment type, mode and plan week in one planning run; minted by the planning module, never reused",
+   "bd": "The reference the desk quotes when it books slots or haulage for the empties, so every booked empty move traces back to the plan line that asked for it.",
+   "example": "REP-00412771",
+   "syn": "plan line id; repositioning plan key",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^REP-[0-9]{8}$"
+  },
+  {
+   "name": "plan_run_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the planning run that produced this version of the plan line completed; one run covers every lane for the weeks it plans",
+   "bd": "Identifies the plan version: the desk works to the latest approved run, and comparing runs shows how often the plan changed before the week began.",
+   "example": "2026-12-07T05:40:00Z",
+   "syn": "plan version; planning run time"
+  },
+  {
+   "name": "plan_week_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Monday of the week in which the empties are planned to leave the from-facility; the as-of date and the partition key",
+   "bd": "The week the move is planned for: plans are made and approved by week, and execution is measured against the same week.",
+   "example": "2026-12-14",
+   "syn": "plan week; week start",
+   "tdim": true,
+   "granularity": "week"
+  },
+  {
+   "name": "from_location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Facility the empties leave (a depot, terminal or inland ramp holding surplus empties), from the Location Register (DP399)",
+   "bd": "Where the surplus sits: lanes are planned out of facilities whose stock exceeds their coming demand, so moves are tracked facility by facility, not port by port.",
+   "example": "LOC-000377",
+   "syn": "origin depot; from facility",
+   "fk": "DP399.location_id",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{6}$"
+  },
+  {
+   "name": "to_location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Facility the empties are sent to (a depot, terminal or inland ramp short of empties), from the Location Register (DP399)",
+   "bd": "Where the boxes are needed: export depots short of a type receive empties, so the shortfall and the boxes sent are compared at the same facility.",
+   "example": "LOC-000412",
+   "syn": "destination depot; to facility",
+   "fk": "DP399.location_id",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{6}$"
+  },
+  {
+   "name": "equipment_type_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "ISO 6346 size-type code of the empties to move, from the Equipment Type Code List (DP400); code values only",
+   "bd": "A 40-foot high-cube cannot cover a 20-foot or reefer shortfall, so stock, demand and moves are planned type by type.",
+   "example": "45G1",
+   "syn": "container type; size-type code",
+   "fk": "DP400.equipment_type_code",
+   "dim": true,
+   "semanticType": "identifier"
+  },
+  {
+   "name": "transport_mode_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "UN/ECE Recommendation 19 one-digit mode of the planned move; empties move by sea, rail, road or inland waterway (Transport Mode Code List, DP418)",
+   "bd": "1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known. Empties use 1, 2, 3 or 8; the mode sets the cost per box and the lead time.",
+   "example": "1",
+   "syn": "mode; transport mode",
+   "dim": true,
+   "enum": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9"
+   ],
+   "fk": "DP418.transport_mode_code"
+  },
+  {
+   "name": "repositioning_carrier_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Capacity the empties are planned on, a list this product owns: a ship the group operates, a partner's ship, a bought feeder slot, a barge, a train or a truck",
+   "bd": "OWN_VESSEL group-operated ship; VSA_PARTNER partner ship on a shared service; FEEDER slot bought from a feeder operator; BARGE, RAIL, TRUCK inland legs. Spare own and partner slots cost least.",
+   "example": "OWN_VESSEL",
+   "syn": "carrier option; capacity source",
+   "dim": true,
+   "enum": [
+    "OWN_VESSEL",
+    "VSA_PARTNER",
+    "FEEDER",
+    "BARGE",
+    "RAIL",
+    "TRUCK"
+   ]
+  },
+  {
+   "name": "service_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Liner service whose sailing carries the empties, from the Liner Service Register (DP097); null for barge, rail and truck moves and for spot feeder slots",
+   "bd": "Ties sea moves to the loop whose spare slots they use, so empty slots are planned against each service's weekly capacity and its laden bookings.",
+   "example": "SVC-0041",
+   "syn": "service; liner service",
+   "fk": "DP097.service_id",
+   "semanticType": "identifier",
+   "regex": "^SVC-[0-9]{4}$"
+  },
+  {
+   "name": "planned_departure_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "UTC planned departure of the sailing, train, barge or truck the empties are planned on, as the desk set it in the planning module; null until a departure is chosen",
+   "bd": "Sets when the empties must be ready at the from-facility, so the depot releases them in time, and shows whether they arrive before the destination runs short.",
+   "example": "2026-12-16T18:00:00Z",
+   "syn": "planned departure; scheduled departure"
+  },
+  {
+   "name": "planned_move_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Empty containers of this type the plan line moves on the lane in the plan week",
+   "bd": "The quantity the desk books slots or haulage for; a good plan moves enough boxes to cover the shortfall and no more.",
+   "example": "60",
+   "syn": "planned empties; boxes to move",
+   "range": ">= 0",
+   "range_msg": "a planned move count cannot be negative"
+  },
+  {
+   "name": "destination_shortfall_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Boxes of this type the to-facility lacks for the plan week: requested boxes of live bookings it serves less available and in-transit empties on the latest count; 0 when not short",
+   "bd": "The need that justifies the move. It is the same on every lane into the facility, so it is never added across lanes; a move into a facility that is not short is a candidate to cancel.",
+   "example": "48",
+   "syn": "destination deficit; empty shortfall",
+   "range": ">= 0",
+   "range_msg": "a shortfall is zero or positive"
+  },
+  {
+   "name": "estimated_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Estimated cost of the plan line in EUR, as the planning module prices it from the group's agreed rates: slots or haulage plus handling at both ends",
+   "bd": "What the move is expected to cost; the desk weighs it against leasing or holding boxes locally, and finance tracks repositioning cost per box against it.",
+   "example": "36000.00",
+   "syn": "planned cost; repositioning cost estimate",
+   "range": ">= 0",
+   "range_msg": "an estimated cost cannot be negative"
+  },
+  {
+   "name": "executed_move_units",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Empties of this type that left the from-facility in the plan week by this mode and whose next arrival was the to-facility, paired from DP092 moves; approved lines only, null until the week has run",
+   "bd": "Shows whether the approved plan was carried out: a gap means unused slots or boxes not released, the first question at the weekly equipment review.",
+   "example": "54",
+   "syn": "executed empties; boxes moved",
+   "range": ">= 0",
+   "range_msg": "an executed move count cannot be negative"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Name and version of the repositioning planner that proposed the line; MANUAL for a line the desk added by hand",
+   "bd": "Ties each proposal to the planner release that made it, so plan quality and cost are compared release by release and manual additions are counted apart.",
+   "example": "EQR-2.4",
+   "syn": "model release; planner version"
+  },
+  {
+   "name": "repositioning_status_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Desk decision on the plan line as the planning module records it, a list this product owns",
+   "bd": "PROPOSED awaits the desk; APPROVED is the plan of record; REJECTED the desk overrode it; SUPERSEDED a later run replaced it; CANCELLED approved, then dropped. Only APPROVED lines count.",
+   "example": "APPROVED",
+   "syn": "plan status; desk decision",
+   "dim": true,
+   "enum": [
+    "PROPOSED",
+    "APPROVED",
+    "REJECTED",
+    "SUPERSEDED",
+    "CANCELLED"
+   ]
+  }
+ ],
+ "unique": [
+  "repositioning_plan_id",
+  "from_location_id",
+  "to_location_id",
+  "equipment_type_code",
+  "transport_mode_code",
+  "plan_week_start_date",
+  "plan_run_at"
+ ],
+ "partition_by": [
+  "plan_week_start_date"
+ ],
+ "measures": [
+  {
+   "name": "plan_line_count",
+   "agg": "count_distinct",
+   "expr": "repositioning_plan_id",
+   "desc": "Count of distinct plan lines in the selection."
+  },
+  {
+   "name": "planned_move_units_total",
+   "agg": "sum",
+   "expr": "planned_move_units",
+   "desc": "Empty containers planned to move; add only within one plan version or on APPROVED lines, never across runs."
+  },
+  {
+   "name": "executed_move_units_total",
+   "agg": "sum",
+   "expr": "executed_move_units",
+   "desc": "Empty containers actually moved on approved lanes in closed plan weeks."
+  },
+  {
+   "name": "estimated_cost_eur_total",
+   "agg": "sum",
+   "expr": "estimated_cost_eur",
+   "desc": "Estimated repositioning cost in EUR; add only within one plan version or on APPROVED lines."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "approved_planned_units",
+   "desc": "Empty containers in the approved plan of record for the selected weeks and lanes.",
+   "type": "simple",
+   "measure": "planned_move_units_total",
+   "filter": "repositioning_status_code = 'APPROVED'"
+  },
+  {
+   "name": "approved_executed_units",
+   "desc": "Empty containers actually moved on the approved lanes in the selected closed weeks.",
+   "type": "simple",
+   "measure": "executed_move_units_total",
+   "filter": "repositioning_status_code = 'APPROVED' AND executed_move_units IS NOT NULL"
+  },
+  {
+   "name": "approved_planned_units_run_weeks",
+   "type": "simple",
+   "measure": "planned_move_units_total",
+   "filter": "repositioning_status_code = 'APPROVED' AND executed_move_units IS NOT NULL",
+   "desc": "Empty containers in the approved plan of record for plan weeks that have run, the base execution is measured on."
+  },
+  {
+   "name": "plan_execution_ratio",
+   "desc": "Share of the approved empty moves that were carried out; read only on closed weeks.",
+   "type": "ratio",
+   "numerator": "approved_executed_units",
+   "denominator": "approved_planned_units_run_weeks"
+  },
+  {
+   "name": "approved_repositioning_cost_eur",
+   "desc": "Estimated cost in EUR of the approved plan of record, the repositioning budget the desk is committing.",
+   "type": "simple",
+   "measure": "estimated_cost_eur_total",
+   "filter": "repositioning_status_code = 'APPROVED'"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "repositioning_one_approved_line_per_lane_week",
+   "type": "uniqueness",
+   "selector": "from_location_id,to_location_id,equipment_type_code,transport_mode_code,plan_week_start_date,repositioning_status_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "At most one APPROVED line per lane, equipment type, mode and plan week; when a later run is approved the earlier one becomes SUPERSEDED, so planned units and cost are never counted twice."
+  },
+  {
+   "id": "repositioning_carrier_matches_mode",
+   "type": "accuracy",
+   "selector": "transport_mode_code,repositioning_carrier_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "OWN_VESSEL, VSA_PARTNER and FEEDER lines are mode 1, BARGE lines mode 8, RAIL lines mode 2 and TRUCK lines mode 3; any other pair is a mis-keyed plan line."
+  }
+ ],
+ "ai_instructions": "Each planning run writes a new version of every line: read APPROVED lines for the plan of record and never add units or cost across runs or statuses. destination_shortfall_units repeats on every lane into a facility, so never sum it. executed_move_units is filled only on approved lines of past weeks. Cost is confidential commercial data: quote it to equipment, network and terminal planners only.",
+ "ai_questions": "How many 45G1 empties are approved to move into each short facility next week, and on which carrier options? | What share of last month's approved empty moves were actually carried out, by lane? | Which approved lanes move boxes into facilities that show no shortfall?",
+ "ai_synonyms": "Empty Repositioning Plan; Empty Evacuation Plan; Equipment Balancing Plan; Empty Move Plan"
+}

@@ -1,0 +1,730 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP342 | Parcel, Express and Last Mile
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.locker-platform.locker-transaction.v1 -> Databricks Unity Catalog sl_bronze.parcel_last_mile.locker_transaction_stream (Delta)
+# Lineage   : Locker platform, DP341 -> DP342 -> DP359 (R2 locker utilisation daily)
+# Grain     : One row per locker transaction: a deposit, collection, expiry, courier removal or consumer drop-off of one parcel in one compartment of one locker bank
+# Standards : Regulation (EU) 2016/679 (GDPR)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_parcel_last_mile.locker_transaction_stream_v1
+name: Locker Transaction Stream
+description: 'Append-only log the locker platform keeps for every compartment of the group''s and partners'' locker
+  banks: a courier''s deposit, the recipient''s collection, an expiry at the end of the collection period, a courier''s
+  removal and a consumer''s drop-off of a return or send. Each row carries the locker, compartment and its size,
+  the parcel tracking number, how the door was opened, any compartment fault and the dwell time. Utilisation, expiry
+  and locker placement are built from it. Collection codes never land here.'
+domain: Parcel, Express and Last Mile
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- parcel-last-mile
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp342
+  taxonomy-domain: parcel_last_mile
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-parcel
+  business-value: Without the compartment log, full lockers, parcels left past their deadline and doors that fail
+    are found only when a recipient complains, and the locker plan is sized on parcel scans that cannot see slot
+    occupancy or dwell.
+  grain: 'One row per locker transaction: a deposit, collection, expiry, courier removal or consumer drop-off of
+    one parcel in one compartment of one locker bank'
+  consumers: parcel-network-managers, last-mile-dispatchers, customer-service-agents, data-stewards, ai-agents
+  generated-by: industry-models
+  standards: Regulation (EU) 2016/679 (GDPR)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-parcel
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-parcel'
+    oncall: sl-parcel-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Parcel, Express and Last Mile
+    subdomain: Out-of-Home Network
+    businessCapability: every deposit, collection, expiry and drop-off in each locker compartment
+    valueStream: Customer
+exposes:
+- exposeId: locker_transaction_stream
+  title: Locker Transaction Stream
+  description: 'Without the compartment log, full lockers, parcels left past their deadline and doors that fail
+    are found only when a recipient complains, and the locker plan is sized on parcel scans that cannot see slot
+    occupancy or dwell. Grain: One row per locker transaction: a deposit, collection, expiry, courier removal or
+    consumer drop-off of one parcel in one compartment of one locker bank'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - parcel-last-mile
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: parcel_last_mile
+      table: locker_transaction_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - event_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: locker_event_id
+      type: STRING
+      required: true
+      description: 'Group surrogate for one locker transaction: LKE- plus 10 digits, minted by the locker platform
+        when the compartment event is received'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Locker Event ID
+      businessDefinition: The unique record of one door transaction, so a controller message sent twice is counted
+        once in deposits, collections and occupancy.
+      validationRules:
+      - type: regex
+        constraint: ^LKE-[0-9]{10}$
+        message: Value must match pattern ^LKE-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: LKE-0004127710
+        synonyms: locker event id; locker transaction id
+    - name: pudo_point_id
+      type: STRING
+      required: true
+      description: Pickup and Drop-off Point Register (DP341) key of the locker bank where the transaction happened
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Pudo Point ID
+      businessDefinition: Puts each transaction at the locker whose slot capacity, operator and returns acceptance
+        it counts against, for group-run and partner-run lockers alike.
+      validationRules:
+      - type: regex
+        constraint: ^PUD-[0-9]{6}$
+        message: Value must match pattern ^PUD-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: PUD-004127
+        synonyms: locker; locker bank; PUDO
+        references: bronze.sl_parcel_last_mile.pickup_and_drop_off_point_register_v1.pudo_point_id
+    - name: locker_event_type_code
+      type: STRING
+      required: true
+      description: Kind of compartment transaction, as the locker platform records it (a code list this product
+        owns)
+      sensitivity: internal
+      businessName: Locker Event Type Code
+      businessDefinition: 'DEPOSITED: courier puts a parcel in; COLLECTED: recipient takes it out; EXPIRED: collection
+        period ended; COURIER_REMOVED: courier takes out an expired or dropped parcel; CONSUMER_DROPPED: a return
+        or send dropped in.'
+      validationRules:
+      - type: enum
+        constraint: DEPOSITED,COLLECTED,EXPIRED,COURIER_REMOVED,CONSUMER_DROPPED
+        message: 'Value must be one of: DEPOSITED, COLLECTED, EXPIRED, COURIER_REMOVED, CONSUMER_DROPPED'
+      tags:
+      - dimension
+      labels:
+        example: COLLECTED
+        synonyms: locker event type; transaction type
+    - name: event_at
+      type: TIMESTAMP
+      required: true
+      description: Time the locker controller recorded the door transaction, in UTC; the partition key
+      sensitivity: internal
+      businessName: Event At
+      businessDefinition: Orders the transactions of each compartment so occupancy can be rebuilt hour by hour,
+        and dates the deposits and collections of each locker day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-04T18:42:11Z'
+        synonyms: transaction time; event time; door time
+    - name: parcel_tracking_number
+      type: STRING
+      required: true
+      description: Tracking number on the parcel's label, read at the locker; the join to the Parcel Register (DP348)
+        and the Parcel Event Stream (DP340)
+      sensitivity: internal
+      businessName: Parcel Tracking Number
+      businessDefinition: Ties the door transaction to its parcel, so a collection settles the parcel's delivery
+        and an expiry starts its return without matching on times.
+      labels:
+        example: SLP04127710024
+        synonyms: tracking number; tracking code; barcode
+    - name: compartment_ref
+      type: STRING
+      required: true
+      description: Compartment number within the locker bank, as the locker controller labels the door
+      sensitivity: internal
+      businessName: Compartment Ref
+      businessDefinition: Lets a missing-parcel claim be traced to one door, and shows which compartments sit full
+        or keep failing across days.
+      labels:
+        example: C-17
+        synonyms: slot; compartment; door number
+    - name: compartment_size_code
+      type: STRING
+      required: true
+      description: Size band of the compartment used, the group's four bands as in DP341 largest_compartment_size_code
+      sensitivity: internal
+      businessName: Compartment Size Code
+      businessDefinition: Shows which sizes run full first; a locker short of LARGE slots turns parcels away to
+        the doorstep even when small slots stand empty.
+      validationRules:
+      - type: enum
+        constraint: SMALL,MEDIUM,LARGE,EXTRA_LARGE
+        message: 'Value must be one of: SMALL, MEDIUM, LARGE, EXTRA_LARGE'
+      tags:
+      - dimension
+      labels:
+        example: MEDIUM
+        synonyms: slot size; compartment size
+    - name: opening_method_code
+      type: STRING
+      required: true
+      description: How the door was opened (a code list this product owns); the code or app token itself is never
+        recorded
+      sensitivity: internal
+      businessName: Opening Method Code
+      businessDefinition: 'CODE_ENTRY: code typed at the locker; APP: recipient''s app; COURIER_CREDENTIAL: courier''s
+        handheld; SERVICE_OVERRIDE: staff opened it remotely or by key, the case a missing-parcel claim checks first.'
+      validationRules:
+      - type: enum
+        constraint: CODE_ENTRY,APP,COURIER_CREDENTIAL,SERVICE_OVERRIDE
+        message: 'Value must be one of: CODE_ENTRY, APP, COURIER_CREDENTIAL, SERVICE_OVERRIDE'
+      tags:
+      - dimension
+      labels:
+        example: APP
+        synonyms: opening method; access method
+    - name: courier_subcontractor_id
+      type: STRING
+      required: false
+      description: Subcontracted delivery company or self-employed courier that deposited or removed the parcel,
+        a DP345 (silver) key held as an attribute; null for group couriers and consumer events
+      sensitivity: internal
+      businessName: Courier Subcontractor ID
+      businessDefinition: Ties each courier transaction to the subcontractor that made it, for subcontractor checks
+        and for claims on parcels that never reached the compartment.
+      validationRules:
+      - type: regex
+        constraint: ^CSU-[0-9]{6}$
+        message: Value must match pattern ^CSU-[0-9]{6}$
+      labels:
+        example: CSU-004127
+        synonyms: subcontractor id; courier id
+    - name: collection_deadline_at
+      type: TIMESTAMP
+      required: false
+      description: End of the collection period set at deposit, in UTC, after which the parcel expires; null on
+        events other than DEPOSITED
+      sensitivity: internal
+      businessName: Collection Deadline At
+      businessDefinition: The deadline the recipient is reminded of; parcels still in the compartment after it block
+        a slot and start a return, so it sets the expiry workload.
+      labels:
+        example: '2026-12-07T18:42:11Z'
+        synonyms: collection deadline; pickup by; expiry time
+    - name: dwell_hours
+      type: DECIMAL(10,2)
+      required: false
+      description: Hours from the parcel's DEPOSITED or CONSUMER_DROPPED event to this COLLECTED, EXPIRED or COURIER_REMOVED
+        event in the same compartment; null on deposits and drop-offs
+      sensitivity: internal
+      businessName: Dwell Hours
+      businessDefinition: How long a parcel held a slot; long dwell means fewer parcels per slot a day, so it sizes
+        lockers and the reminder that frees a slot sooner.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Dwell cannot be negative
+      labels:
+        example: '26.75'
+        synonyms: dwell time; slot time; time in locker
+    - name: compartment_fault_flag
+      type: BOOLEAN
+      required: true
+      description: 'True when the controller reported a fault on the transaction: the door failed to open or close,
+        or the sensor saw no parcel'
+      sensitivity: internal
+      businessName: Compartment Fault Flag
+      businessDefinition: Faulty doors take slots out of use and cause most claims that a parcel was not in the
+        locker, so faults per locker drive the maintenance call-out.
+      labels:
+        example: 'false'
+        synonyms: door fault; compartment fault
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: locker_transaction_stream_key_unique
+        type: uniqueness
+        selector: locker_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (locker_event_id) must be unique per record.
+      - id: locker_transaction_stream_required_complete
+        type: completeness
+        selector: pudo_point_id,locker_event_type_code,event_at,parcel_tracking_number,compartment_ref,compartment_size_code,opening_method_code,compartment_fault_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: locker_transaction_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: locker_transaction_stream_locker_event_id_valid
+        type: valid_values
+        selector: locker_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LKE-[0-9]{10}$.
+      - id: locker_transaction_stream_pudo_point_id_valid
+        type: valid_values
+        selector: pudo_point_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PUD-[0-9]{6}$.
+      - id: locker_transaction_stream_locker_event_type_code_valid
+        type: valid_values
+        selector: locker_event_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DEPOSITED, COLLECTED, EXPIRED, COURIER_REMOVED, CONSUMER_DROPPED.'
+      - id: locker_transaction_stream_compartment_size_code_valid
+        type: valid_values
+        selector: compartment_size_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SMALL, MEDIUM, LARGE, EXTRA_LARGE.'
+      - id: locker_transaction_stream_opening_method_code_valid
+        type: valid_values
+        selector: opening_method_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CODE_ENTRY, APP, COURIER_CREDENTIAL, SERVICE_OVERRIDE.'
+      - id: locker_transaction_stream_courier_subcontractor_id_valid
+        type: valid_values
+        selector: courier_subcontractor_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CSU-[0-9]{6}$.
+      - id: locker_transaction_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: locker_transaction_stream_pudo_point_id_ref
+        type: valid_values
+        selector: pudo_point_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null pudo_point_id must exist in Pickup and Drop-off Point Register (DP341).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-parcel
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-parcel-network-managers
+      - group:sl-last-mile-dispatchers
+      - group:sl-customer-service-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-parcel_last_mile-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Every deposit, collection, expiry and drop-off in each locker compartment within the Parcel,
+        Express and Last Mile domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: locker_transaction_stream_semantic_model
+    description: 'Business semantics of Locker Transaction Stream (DP342) for analysts, BI tools and AI agents.
+      Grain: One row per locker transaction: a deposit, collection, expiry, courier removal or consumer drop-off
+      of one parcel in one compartment of one locker bank Exports to an Open Semantic Interchange (Apache Ossie
+      0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_at
+    entities:
+    - name: locker_event_id
+      type: primary
+      expr: locker_event_id
+      description: 'Primary key. One row per locker transaction: a deposit, collection, expiry, courier removal
+        or consumer drop-off of one parcel in one compartment of one locker bank'
+    - name: pudo_point_id
+      type: foreign
+      expr: pudo_point_id
+      description: References Pickup and Drop-off Point Register (DP341); joins to its primary entity of the same
+        name. Pickup and Drop-off Point Register (DP341) key of the locker bank where the transaction happened
+    dimensions:
+    - name: locker_event_type_code
+      type: categorical
+      expr: locker_event_type_code
+      description: Kind of compartment transaction, as the locker platform records it (a code list this product
+        owns)
+    - name: event_at
+      type: time
+      expr: event_at
+      description: Time the locker controller recorded the door transaction, in UTC; the partition key
+      typeParams:
+        timeGranularity: day
+    - name: compartment_size_code
+      type: categorical
+      expr: compartment_size_code
+      description: Size band of the compartment used, the group's four bands as in DP341 largest_compartment_size_code
+    - name: opening_method_code
+      type: categorical
+      expr: opening_method_code
+      description: How the door was opened (a code list this product owns); the code or app token itself is never
+        recorded
+    measures:
+    - name: locker_event_count
+      description: Count of distinct locker transactions in the selection.
+      agg: count_distinct
+      expr: locker_event_id
+      createMetric: false
+      aggTimeDimension: event_at
+    - name: locker_parcel_count
+      description: Count of distinct parcels with at least one locker transaction in the selection.
+      agg: count_distinct
+      expr: parcel_tracking_number
+      createMetric: false
+      aggTimeDimension: event_at
+    - name: avg_dwell_hours
+      description: Average hours a parcel held a compartment, over the transactions that close a stay.
+      agg: avg
+      expr: dwell_hours
+      createMetric: false
+      aggTimeDimension: event_at
+    metrics:
+    - name: locker_deposit_count
+      description: Parcels put into locker compartments by couriers; the inbound load of each locker day.
+      type: simple
+      measure: locker_event_count
+      filter: locker_event_type_code = 'DEPOSITED'
+      owner: sl-parcel
+    - name: locker_expiry_count
+      description: Parcels left uncollected past their collection deadline, each a slot blocked and a return started.
+      type: simple
+      measure: locker_event_count
+      filter: locker_event_type_code = 'EXPIRED'
+      owner: sl-parcel
+    - name: locker_expiry_share
+      description: Expiries as a share of deposits, by locker or month; a rate, never summed across lockers.
+      type: ratio
+      numerator: locker_expiry_count
+      denominator: locker_deposit_count
+      owner: sl-parcel
+    - name: avg_collection_dwell_hours
+      description: Average hours from deposit to collection for parcels the recipient collected; the slot turnover
+        that sizes each locker.
+      type: simple
+      measure: avg_dwell_hours
+      filter: locker_event_type_code = 'COLLECTED'
+      owner: sl-parcel
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per locker transaction: a deposit, collection, expiry, courier removal or consumer drop-off
+        of one parcel in one compartment of one locker bank'
+      ai-instructions: One row per compartment transaction. Count deposits, collections and expiries with locker_event_count
+        and parcels with locker_parcel_count. Average dwell only on closing events; never sum it. Never join to
+        recipient data to tell when a person used a locker, and never use the stream for marketing. The parcel's
+        status comes from DP348, not from here.
+      ai-example-questions: How many parcels were deposited in each locker last week, and how many expired uncollected?
+        | What is the average collection dwell by compartment size at locker PUD-004127? | Which lockers reported
+        the most compartment faults in November 2026?
+      ai-synonyms: Locker Event Log; Locker Compartment Log; Parcel Locker Transactions; Out-of-Home Locker Stream
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp342_locker_transaction_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-locker-transaction-stream
+  description: Continuously lands sl.locker-platform.locker-transaction.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table sl_bronze.parcel_last_mile.locker_transaction_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - locker_transaction_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.locker-platform.locker-transaction.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/parcel_last_mile/dlq/locker_transaction_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.locker-platform.locker-transaction.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-locker-transaction-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_parcel_last_mile.locker_network_utilisation_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Locker and pickup-point platform compartment events from group locker controllers and partner
+      locker networks (streaming over Redpanda)
+    taxonomy-lineage: Locker platform, DP341 -> DP342 -> DP359 (R2 locker utilisation daily)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-parcel
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp342_locker_transaction_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp342_locker_transaction_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-parcel-network-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-last-mile-dispatchers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customer-service-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-parcel_last_mile-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: locker_transaction_stream
+    rules:
+    - id: locker_transaction_dwell_on_closing_events
+      type: accuracy
+      selector: locker_event_type_code,dwell_hours,collection_deadline_at
+      threshold: 0.99
+      operator: '>='
+      severity: warn
+      description: COLLECTED, EXPIRED and COURIER_REMOVED rows carry dwell_hours and DEPOSITED rows carry collection_deadline_at;
+        a gap means a deposit was lost and slot occupancy will be wrong.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: locker_event_type_code (STRING), collection_deadline_at
+        (TIMESTAMP)'

@@ -1,0 +1,324 @@
+{
+ "ref": "DP357",
+ "name": "Sort Centre Hour Aggregate",
+ "layer": "silver",
+ "schema_name": "parcel_last_mile",
+ "table": "sort_centre_hour_aggregate",
+ "domain": "Parcel, Express and Last Mile",
+ "domain_code": "parcel_last_mile",
+ "subdomain": "Network, Sortation and Linehaul",
+ "capability": "hourly sort throughput, missorts and no-reads per hub, depot and lane",
+ "value_stream": "Customer",
+ "owner_team": "sl-parcel",
+ "grain": "One row per parcel network node (sort centre), outbound lane (sort-plan route group, or the reject output) and clock hour; natural key (network_node_id, route_group_code, hour_start_at)",
+ "description": "Hourly record of what each hub and depot sorted to each outbound lane: parcels planned and sorted, missorts against the sort-plan version in force, label no-reads and address defects sent to the reject output, and parcels sorted after the lane's closing time, with the lane's destination node and the operating shift. Hub managers plan staff and peak capacity from it, and linehaul planners set trailer departures against each lane's output.",
+ "business_value": "Without throughput by hour and lane held as a record, peak volume overruns the sorters unseen until trailers leave late, missorts after a sort-plan change are blamed on staff, and overtime and late sorts at the group's hubs cannot be planned down.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "hourly",
+ "consumers": [
+  "parcel-network-managers",
+  "last-mile-dispatchers",
+  "transport-planners",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "standards": [
+  "GS1 EPCIS 2.0.1",
+  "GS1 CBV 2.0.0"
+ ],
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks rebuilding the last 72 hours: places each SORTED scan (DP340) on a lane from its chute_code and the DP344 rule of the version in force for that chute, counts reject-output scans with scan_reason_code LABEL_NO_READ or ADDRESS_DEFECT on the UNRESOLVED row, tests each parcel's lane against the rule the DP344 version gives its postcode and service (DP348, read in the build only), adds missorts found by later scans, and takes planned volumes and lane closing times from the hub's shift volume plan (landing-zone input).",
+ "upstream_systems": "Hub sort control's shift volume plan (landing-zone input) with the Parcel Event Stream (DP340, sorts with their chute and reason), the Parcel Sort Plan Register (DP344) and the Parcel Register (DP348), built in dbt",
+ "taxonomy_lineage": "Hub sort control, DP339, DP340, DP344, DP348, DP399 -> DP357 -> DP461; the sort-centre throughput and linehaul fill use cases read it beside DP353",
+ "consumes": [
+  [
+   "DP340",
+   "SORTED scans at each node with their chute_code and, at the reject output, the LABEL_NO_READ or ADDRESS_DEFECT reason, and the parcels' later scans that reveal a missort at the next node."
+  ],
+  [
+   "DP344",
+   "Sort rules of the plan version in force at each hour: the route group each chute feeds, the lane each postcode and service should go to, and the version label on the row."
+  ],
+  [
+   "DP348",
+   "Destination postcode and service of each sorted parcel, matched to the plan's rules inside the build to find missorts; no postcode reaches the output."
+  ],
+  [
+   "DP399",
+   "Time zone of each node's location, which places UTC hours in the local sort shift for sort_shift_date."
+  ]
+ ],
+ "sectors": [
+  "parcel-last-mile"
+ ],
+ "partition_by": [
+  "hour_start_at"
+ ],
+ "unique": [
+  "sort_hour_id",
+  "network_node_id",
+  "route_group_code",
+  "hour_start_at"
+ ],
+ "columns": [
+  {
+   "name": "sort_hour_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^SRT-[0-9]{10}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate for one node, lane and hour: SRT- plus 10 digits, minted the first time the combination is built and kept on every rebuild",
+   "bd": "One key per lane-hour, so missorts found a day later update the same row instead of adding a second one.",
+   "example": "SRT-0004127710",
+   "syn": "sort hour id; lane-hour key"
+  },
+  {
+   "name": "network_node_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP339.network_node_id",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^NODE-[0-9]{4}$",
+   "semanticType": "identifier",
+   "desc": "Parcel Network Node Register (DP339) key of the hub or depot whose sorter or sort hall the row counts",
+   "bd": "Puts each hour's throughput, missorts and no-reads on the node whose shift plan, staffing and sort capacity answer for them.",
+   "example": "NODE-0412",
+   "syn": "sort centre; hub; depot"
+  },
+  {
+   "name": "hour_start_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "hour",
+   "sens": "internal",
+   "desc": "Start (UTC) of the clock hour the counts apply to; the time key and partition of the row",
+   "bd": "Lines each hour's sort up with the inbound trailers that fed it and the outbound departures it had to meet.",
+   "example": "2026-12-04T22:00:00Z",
+   "syn": "hour; sort hour; hour start"
+  },
+  {
+   "name": "sort_shift_date",
+   "type": "DATE",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Local date, in the node's time zone (DP339 location, DP399), on which the sort shift that worked the hour began",
+   "bd": "Rolls a night sort that runs past midnight into one operating shift, the day hub managers staff and report throughput on.",
+   "example": "2026-12-04",
+   "syn": "shift date; operating date"
+  },
+  {
+   "name": "route_group_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Outbound lane the counts belong to: the DP344 route group the sorter sent parcels to, or UNRESOLVED for the reject output, where parcels no lane could take are counted",
+   "bd": "Shows which trailer or van groups overflow or run thin in each hour, and keeps reject volume on a row of its own.",
+   "example": "RG-0388-07",
+   "syn": "lane; route group; sort lane"
+  },
+  {
+   "name": "destination_network_node_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP339.network_node_id",
+   "sens": "internal",
+   "regex": "^NODE-[0-9]{4}$",
+   "semanticType": "identifier",
+   "desc": "Parcel Network Node Register (DP339) key of the node the lane feeds: the next hub, or the depot itself for its van route groups; null on the UNRESOLVED row",
+   "bd": "Joins each lane's sorted volume to the linehaul trips on the same lane (DP353), so trailer departures are planned from sort output.",
+   "example": "NODE-0388",
+   "syn": "lane destination; next node"
+  },
+  {
+   "name": "sort_plan_version",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "regex": "^SPV-[0-9]{4}-[0-9]{4}-[0-9]{3}$",
+   "desc": "Version label of the node's sort plan in force at hour_start_at, from the Parcel Sort Plan Register (DP344); plans switch at shift start, so an hour rarely spans two",
+   "bd": "Shows the plan each hour ran on, so a jump in missorts just after a new version is traced to the plan change, not to the sorter or the staff.",
+   "example": "SPV-0412-2026-049",
+   "syn": "plan version; sort plan release"
+  },
+  {
+   "name": "planned_parcel_count",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A parcel count cannot be negative",
+   "desc": "Parcels the node's shift volume plan expected the lane to sort in the hour, from hub sort control; null where the node does not plan by lane and hour",
+   "bd": "The plan the hour is judged against: volume above it is the overflow that drives overtime and late sorts.",
+   "example": "2150",
+   "syn": "planned parcels; planned volume"
+  },
+  {
+   "name": "sorted_parcel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A parcel count cannot be negative",
+   "desc": "Parcels sorted to the lane in the hour: SORTED scans at the node (DP340) whose chute_code the DP344 plan in force maps to the lane; zero on the UNRESOLVED row",
+   "bd": "The lane's hourly throughput; summed over lanes it is the node's sorted volume, set against the shift plan and nominal sort capacity.",
+   "example": "2318",
+   "syn": "parcels sorted; throughput"
+  },
+  {
+   "name": "missorted_parcel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A parcel count cannot be negative",
+   "desc": "Parcels sorted to the lane in the hour that the plan version then in force sends to another lane, found from the chute confirmation or the parcel's later scans (DP340)",
+   "bd": "Each missort costs a re-sort and often the promised day; counted on the lane and hour it happened, it points to a chute mapping or a loading error.",
+   "example": "11",
+   "syn": "missorts; mis-sorted parcels"
+  },
+  {
+   "name": "no_read_parcel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A parcel count cannot be negative",
+   "desc": "Parcels whose label the sorter could not read at induction, sent to the reject output (DP340 SORTED scans with scan_reason_code LABEL_NO_READ); on the UNRESOLVED row only",
+   "bd": "Label defects: a rising count points to poor label print or placement at a shipper, or to a scanner fault, both fixed before peak.",
+   "example": "64",
+   "syn": "no-reads; unreadable labels"
+  },
+  {
+   "name": "address_defect_parcel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A parcel count cannot be negative",
+   "desc": "Parcels whose postcode no rule of the plan in force covers or whose address failed validation, sent to the reject output (DP340 scan_reason_code ADDRESS_DEFECT); UNRESOLVED row only",
+   "bd": "Address defects need manual coding and usually miss their wave, so shippers with many are asked to validate addresses when they create labels.",
+   "example": "23",
+   "syn": "address defects; unsortable addresses"
+  },
+  {
+   "name": "late_sorted_parcel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A parcel count cannot be negative",
+   "desc": "Parcels sorted to the lane in the hour after the lane's closing time in the shift volume plan (when its trailer or van group is due to close), so they wait for a later departure",
+   "bd": "The hourly symptom of an overrun sort: late parcels miss their trailer or van and, at peak, their promised delivery day.",
+   "example": "37",
+   "syn": "late sorts; parcels after cut-off"
+  }
+ ],
+ "measures": [
+  {
+   "name": "lane_hour_count",
+   "agg": "count_distinct",
+   "expr": "sort_hour_id",
+   "desc": "Count of distinct node, lane and hour rows in the selection."
+  },
+  {
+   "name": "planned_parcels_total",
+   "agg": "sum",
+   "expr": "planned_parcel_count",
+   "desc": "Parcels the shift plans expected across the selected lanes and hours."
+  },
+  {
+   "name": "sorted_parcels_total",
+   "agg": "sum",
+   "expr": "sorted_parcel_count",
+   "desc": "Parcels sorted to lanes across the selected lanes and hours."
+  },
+  {
+   "name": "missorted_parcels_total",
+   "agg": "sum",
+   "expr": "missorted_parcel_count",
+   "desc": "Missorted parcels across the selected lanes and hours."
+  },
+  {
+   "name": "no_read_parcels_total",
+   "agg": "sum",
+   "expr": "no_read_parcel_count",
+   "desc": "Label no-reads sent to the reject output across the selected nodes and hours."
+  },
+  {
+   "name": "address_defect_parcels_total",
+   "agg": "sum",
+   "expr": "address_defect_parcel_count",
+   "desc": "Address defects sent to the reject output across the selected nodes and hours."
+  },
+  {
+   "name": "late_sorted_parcels_total",
+   "agg": "sum",
+   "expr": "late_sorted_parcel_count",
+   "desc": "Parcels sorted after their lane's closing time across the selected lanes and hours."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "sorted_to_plan_ratio",
+   "type": "ratio",
+   "numerator": "sorted_parcels_total",
+   "denominator": "planned_parcels_total",
+   "desc": "Parcels sorted against the shift plan, by node and hour; above 1 is overflow. Read only for nodes that plan by lane and hour."
+  },
+  {
+   "name": "missort_share",
+   "type": "ratio",
+   "numerator": "missorted_parcels_total",
+   "denominator": "sorted_parcels_total",
+   "desc": "Share of sorted parcels sent to the wrong lane, by node, lane or sort-plan version; a rate, never summed."
+  },
+  {
+   "name": "no_read_share",
+   "type": "ratio",
+   "numerator": "no_read_parcels_total",
+   "denominator": "sorted_parcels_total",
+   "desc": "Label no-reads per parcel sorted to a lane at the node, the label quality KPI tracked before and through peak."
+  },
+  {
+   "name": "late_sorted_share",
+   "type": "ratio",
+   "numerator": "late_sorted_parcels_total",
+   "denominator": "sorted_parcels_total",
+   "desc": "Share of sorted parcels that missed their lane's closing time, by node and shift; a rate, never summed."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "sort_hour_subsets_within_sorted",
+   "type": "accuracy",
+   "selector": "sorted_parcel_count,missorted_parcel_count,late_sorted_parcel_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "missorted_parcel_count and late_sorted_parcel_count never exceed sorted_parcel_count on a row; more would mean a parcel was counted on two lanes or two hours."
+  },
+  {
+   "id": "sort_hour_reject_counts_on_unresolved_row",
+   "type": "accuracy",
+   "selector": "route_group_code,no_read_parcel_count,address_defect_parcel_count,sorted_parcel_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "No-reads and address defects are non-zero only on the UNRESOLVED row, whose sorted_parcel_count is zero; otherwise reject volume is double counted as throughput."
+  }
+ ],
+ "ai_instructions": "One row per node, lane and hour; the last 72 hours are rebuilt as missorts surface downstream. Sum counts over lanes and hours, then derive shares; never average them. The UNRESOLVED lane holds only reject-output no-reads and address defects. hour_start_at is UTC; use sort_shift_date for shift totals. No worker or address is held: never trace a count to a person.",
+ "ai_questions": "Which lanes at NODE-0412 sorted more parcels than planned in the night shift of 4 December 2026, and in which hours? | What was the missort share by node last week, and did it rise after a new sort-plan version? | How many label no-reads and address defects did each hub send to its reject output in November 2026?",
+ "ai_synonyms": "Sort Throughput by Hour; Hub Sort Hour Report; Sorter Lane Hourly; Sort Centre Hourly KPIs"
+}

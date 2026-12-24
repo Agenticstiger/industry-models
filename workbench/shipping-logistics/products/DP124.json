@@ -1,0 +1,386 @@
+{
+ "ref": "DP124",
+ "name": "Equipment Imbalance Forecast",
+ "layer": "gold",
+ "schema_name": "liner_network",
+ "table": "equipment_imbalance_forecast",
+ "domain": "Liner Network, Booking and Equipment",
+ "domain_code": "liner_network",
+ "subdomain": "Equipment Control and Leasing",
+ "capability": "forecasting empty container surplus and deficit by facility, size-type and week",
+ "value_stream": "Commercial",
+ "owner_team": "sl-liner",
+ "grain": "One row per facility (depot, terminal or inland ramp) per equipment type per target week per weekly forecast run; natural key (location_id, equipment_type_code, week_start_date, issued_at)",
+ "description": "Weekly forecast of empty container surplus and deficit at each depot, terminal and inland ramp, by size-type, for the current week and the twelve after: the opening stock, forecast releases for export bookings (booked and expected), forecast returns from imports, the safety stock, and the projected shortfall or surplus before any new repositioning, lease pick-up or off-hire. Actual releases, returns and the error are added once each week closes. Equipment controllers plan moves and leases from it.",
+ "business_value": "Without it the desk sees only the next one or two weeks of booked demand, so empties move too late, export depots lease boxes short-term while import depots fill up, and leased boxes are off-hired a month before they are needed again.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "equipment-controllers",
+  "liner-network-planners",
+  "terminal-planners",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "standards": [
+  "ISO 6346 (size-type codes and field names only)",
+  "DCSA Booking 2.0.5",
+  "DCSA Track and Trace 2.2.0"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived weekly by dbt from the empty stock count, live booking lines, the liner vessel schedule, container moves and equipment cycles, with safety stocks from the equipment control planning module in a landing zone)",
+ "taxonomy_lineage": "Equipment control planning module (safety stocks), DP084, DP090, DP091, DP092, DP095, DP098, DP103 -> DP124 -> empty container repositioning (use case), lease pick-up and off-hire planning (no product reads it yet)",
+ "sectors": [
+  "liner-shipping"
+ ],
+ "derived": true,
+ "build_schedule": "15 5 * * 1",
+ "build_desc": "Weekly dbt model on Databricks, Mondays 05:15 UTC, after Sunday's empty count (DP095) and before the repositioning planner. For each facility and size-type with empties or booked releases, and weeks 0 to 12, it starts from available plus in-transit empties (DP095), adds forecast returns (open DP103 import cycles and laden boxes at sea from DP092, timed by their ship's DP098 arrival and the facility's dwell to return on closed cycles) and subtracts forecast releases (live DP090 lines on DP091 bookings, timed by the export call's DP098 cut-off, plus the model's unbooked demand). The result is set against the planning module's safety stock (a landing-zone input). Box types come from DP084; actuals and errors of closed weeks are merged from DP103.",
+ "consumes": [
+  [
+   "DP095",
+   "Available and in-transit empties by facility and equipment type on the latest count: the opening stock of the current week."
+  ],
+  [
+   "DP090",
+   "Requested containers by size-type on booking lines, shipper-owned lines left out: the booked empty releases."
+  ],
+  [
+   "DP091",
+   "Booking status, first-leg export call and place of receipt or port of loading, which place live demand at a release facility and week, and the port of discharge of laden boxes on their way back."
+  ],
+  [
+   "DP098",
+   "Full-container cut-offs of export calls, which time booked releases, and planned arrivals of the ships carrying laden boxes, which time their empty returns."
+  ],
+  [
+   "DP103",
+   "Closed cycles for release-to-gate-in and gate-out-to-return times and the release and return history the model trains on; open import cycles for near-term returns; actual releases and returns of closed weeks."
+  ],
+  [
+   "DP092",
+   "Laden LOAD moves not yet discharged, with vessel and booking, so boxes at sea are counted as future returns at their destination."
+  ],
+  [
+   "DP084",
+   "Size-type and lifecycle status of each box in the cycles and moves, so releases and returns are counted by equipment type and for in-fleet boxes only."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "imbalance_forecast_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group surrogate for one facility, equipment type and target week in one weekly run: EIF- plus 10 digits, minted when the run writes the row; never reused",
+   "bd": "The reference the desk cites when a repositioning move or a lease pick-up is justified by a forecast deficit, so the decision traces to the run and model behind it.",
+   "example": "EIF-0004127710",
+   "syn": "imbalance forecast id; forecast row key",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^EIF-[0-9]{10}$"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Location Register (DP399) key of the depot, terminal or inland ramp whose empty stock is forecast; a port with several depots has one row per depot, as DP095 counts them",
+   "bd": "Empties are released, returned and repositioned facility by facility, so surplus and deficit are forecast where the boxes physically sit, not port by port.",
+   "example": "LOC-000412",
+   "syn": "facility; depot",
+   "fk": "DP399.location_id",
+   "dim": true,
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{6}$"
+  },
+  {
+   "name": "equipment_type_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "Equipment Type Code List (DP400) key: the ISO 6346 size-type code of the empties forecast (code values only)",
+   "bd": "A 40-foot high-cube surplus cannot cover a 20-foot or reefer deficit, so stock, releases, returns and the imbalance are forecast type by type.",
+   "example": "45G1",
+   "syn": "container type; size-type code",
+   "fk": "DP400.equipment_type_code",
+   "dim": true,
+   "semanticType": "identifier",
+   "regex": "^([0-9A-Z]{4}|[A-Z]{2}-[0-9]{3,4})$"
+  },
+  {
+   "name": "week_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Monday that starts the forecast week, in the facility's local calendar; the target of the forecast and the partition key",
+   "bd": "The week whose releases and returns are forecast; forecast and actual meet on it, and repositioning and lease pick-ups are planned by the same week.",
+   "example": "2027-01-11",
+   "syn": "target week; forecast week; week start",
+   "tdim": true,
+   "granularity": "week"
+  },
+  {
+   "name": "issued_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the weekly run issued the row; stock, bookings, schedules and cycles are taken as known at this instant, so no later booking or move is used",
+   "bd": "Planners work to the latest run; accuracy is judged on runs made a set number of weeks ahead, the lead time a sea move or a lease pick-up needs.",
+   "example": "2026-12-14T05:15:00Z",
+   "syn": "forecast run time; issue time; as-of time"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Name and version of the imbalance model that issued the row; only the production version writes here, challengers are scored offline",
+   "bd": "Ties each forecast to its model release, so error is compared release by release and a release that misses seasonal peaks is rolled back.",
+   "example": "EQF-1.3",
+   "syn": "model release; model version"
+  },
+  {
+   "name": "forecast_horizon_weeks",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Whole weeks from the week of issued_at to week_start_date: 0 for the current week, up to 12",
+   "bd": "Groups forecasts by how far ahead they were made: four weeks covers most empty sea moves and lease pick-ups, one or two weeks inland moves.",
+   "example": "4",
+   "syn": "forecast horizon; weeks ahead; lead weeks",
+   "range": ">= 0 AND <= 12",
+   "range_msg": "a weekly run forecasts the current week and the twelve after"
+  },
+  {
+   "name": "opening_empty_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Projected available empties at the start of the week: available plus in-transit empties on the latest count (DP095) for week 0, then the previous week's projected closing stock; negative when releases outrun stock",
+   "bd": "The stock the week starts from before any new repositioning, lease pick-up or off-hire, so planners see how a deficit builds week by week.",
+   "example": "96",
+   "syn": "opening stock; projected empties on hand"
+  },
+  {
+   "name": "forecast_empty_demand_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Point (median) forecast of empties of this type the facility will release for export loading in the week: boxes on live booking lines due for release (DP090, DP091) plus expected bookings not yet made",
+   "bd": "The draw on the facility's stock; booked releases cover only the next one or two weeks, so later weeks rest on the expected bookings the model adds.",
+   "example": "140",
+   "syn": "forecast releases; empty demand",
+   "range": ">= 0",
+   "range_msg": "a release forecast cannot be negative"
+  },
+  {
+   "name": "forecast_empty_return_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Point forecast of empties of this type returned to the facility in the week after import unpacking: open import cycles (DP103) and laden boxes at sea (DP092), timed by ship arrival and the usual dwell",
+   "bd": "The supply that refills the stock without a move; import-heavy depots fill up from it and become the sources of repositioning and off-hire.",
+   "example": "38",
+   "syn": "forecast returns; empty supply",
+   "range": ">= 0",
+   "range_msg": "a return forecast cannot be negative"
+  },
+  {
+   "name": "safety_stock_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Buffer of available empties of this type the facility keeps, as equipment control sets it in its planning module (a landing-zone input), in force at issue",
+   "bd": "The level below which the desk acts; held per run, so a forecast is judged against the buffer known when it was made, not one changed later.",
+   "example": "40",
+   "syn": "safety stock; buffer stock",
+   "range": ">= 0",
+   "range_msg": "a safety stock cannot be negative"
+  },
+  {
+   "name": "forecast_shortfall_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Boxes by which the projected closing stock (opening plus forecast returns less forecast releases) falls below safety_stock_units at the end of the week; 0 when not short",
+   "bd": "The deficit to cover by repositioning, a lease pick-up or a type substitution; it carries into later weeks, so it is never added across weeks of a run.",
+   "example": "46",
+   "syn": "forecast deficit; empty shortfall",
+   "range": ">= 0",
+   "range_msg": "a shortfall is zero or positive"
+  },
+  {
+   "name": "forecast_surplus_units",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Boxes by which the projected closing stock exceeds safety_stock_units at the end of the week; 0 when at or below it",
+   "bd": "Empties free to evacuate or off-hire; a facility in surplus week after week is a source lane for the repositioning plan and an off-hire candidate for leased boxes.",
+   "example": "0",
+   "syn": "forecast surplus; excess empties",
+   "range": ">= 0",
+   "range_msg": "a surplus is zero or positive"
+  },
+  {
+   "name": "actual_empty_release_units",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Empties of this type released from the facility in the week: DP103 cycles with empty_release_at in the week there, typed through DP084, EMPTY_REPOSITIONING cycles left out; null until the week closes",
+   "bd": "The observed outcome the release forecast is scored on, the same number on every run's row for the week, so it is never summed across runs.",
+   "example": "131",
+   "syn": "actual releases; empties released",
+   "range": ">= 0",
+   "range_msg": "a release count cannot be negative"
+  },
+  {
+   "name": "actual_empty_return_units",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Empties of this type returned to the facility in the week: DP103 cycles closed by empty_return_at in the week there, EMPTY_REPOSITIONING cycles left out; null until the week closes",
+   "bd": "The observed outcome the return forecast is read against, so a depot's forecast surplus can be checked as real or as a model bias.",
+   "example": "41",
+   "syn": "actual returns; empties returned",
+   "range": ">= 0",
+   "range_msg": "a return count cannot be negative"
+  },
+  {
+   "name": "release_absolute_error_units",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Absolute difference between forecast_empty_demand_units and actual_empty_release_units, written with the actual; null until the week closes",
+   "bd": "What the model is judged and retrained on: summed error over summed releases at a set horizon says whether the desk can plan moves on the forecast.",
+   "example": "9",
+   "syn": "release forecast error; absolute error",
+   "range": ">= 0",
+   "range_msg": "an absolute error cannot be negative"
+  }
+ ],
+ "unique": [
+  "imbalance_forecast_id",
+  "location_id",
+  "equipment_type_code",
+  "week_start_date",
+  "issued_at"
+ ],
+ "partition_by": [
+  "week_start_date"
+ ],
+ "measures": [
+  {
+   "name": "forecast_row_count",
+   "agg": "count_distinct",
+   "expr": "imbalance_forecast_id",
+   "desc": "Facility, type and week forecasts in the selection; a week has one per weekly run."
+  },
+  {
+   "name": "forecast_release_units_total",
+   "agg": "sum",
+   "expr": "forecast_empty_demand_units",
+   "desc": "Forecast empty releases summed over facilities, types and weeks; read within one run or one horizon, never across runs."
+  },
+  {
+   "name": "forecast_return_units_total",
+   "agg": "sum",
+   "expr": "forecast_empty_return_units",
+   "desc": "Forecast empty returns summed over facilities, types and weeks; read within one run or one horizon, never across runs."
+  },
+  {
+   "name": "projected_shortfall_units",
+   "agg": "sum",
+   "expr": "forecast_shortfall_units",
+   "desc": "Projected deficit below safety stock at week end, summed over facilities and types of one run; a carried-forward position, never added across weeks.",
+   "non_additive": true
+  },
+  {
+   "name": "projected_surplus_units",
+   "agg": "sum",
+   "expr": "forecast_surplus_units",
+   "desc": "Projected excess above safety stock at week end, summed over facilities and types of one run; a carried-forward position, never added across weeks.",
+   "non_additive": true
+  },
+  {
+   "name": "actual_release_units_total",
+   "agg": "sum",
+   "expr": "actual_empty_release_units",
+   "desc": "Actual empty releases summed over facilities, types and closed weeks; read within one horizon, as every run repeats them."
+  },
+  {
+   "name": "actual_return_units_total",
+   "agg": "sum",
+   "expr": "actual_empty_return_units",
+   "desc": "Actual empty returns summed over facilities, types and closed weeks; read within one horizon, as every run repeats them."
+  },
+  {
+   "name": "release_error_units_total",
+   "agg": "sum",
+   "expr": "release_absolute_error_units",
+   "desc": "Absolute release forecast errors in boxes summed over facilities, types and closed weeks, within one horizon."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "four_week_ahead_shortfall_units",
+   "type": "simple",
+   "measure": "projected_shortfall_units",
+   "filter": "forecast_horizon_weeks = 4",
+   "desc": "Empties short of safety stock at the end of each target week, as forecast four weeks before: the deficit a sea repositioning move or a lease pick-up can still cover."
+  },
+  {
+   "name": "four_week_ahead_surplus_units",
+   "type": "simple",
+   "measure": "projected_surplus_units",
+   "filter": "forecast_horizon_weeks = 4",
+   "desc": "Empties above safety stock at the end of each target week, as forecast four weeks before: the boxes free to evacuate or off-hire."
+  },
+  {
+   "name": "four_week_ahead_actual_release_units",
+   "type": "simple",
+   "measure": "actual_release_units_total",
+   "filter": "forecast_horizon_weeks = 4 AND actual_empty_release_units IS NOT NULL",
+   "desc": "Actual empty releases in closed weeks that had a forecast made four weeks ahead: the base of four-week-ahead accuracy."
+  },
+  {
+   "name": "four_week_ahead_release_error_units",
+   "type": "simple",
+   "measure": "release_error_units_total",
+   "filter": "forecast_horizon_weeks = 4 AND release_absolute_error_units IS NOT NULL",
+   "desc": "Absolute error in boxes of release forecasts made four weeks ahead, when sea repositioning and lease pick-ups are decided."
+  },
+  {
+   "name": "four_week_ahead_release_wape",
+   "type": "ratio",
+   "numerator": "four_week_ahead_release_error_units",
+   "denominator": "four_week_ahead_actual_release_units",
+   "desc": "Weighted absolute percentage error of four-week-ahead release forecasts (summed error over summed actual releases), the accuracy repositioning relies on; never an average of row errors."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "imbalance_balance_consistent",
+   "type": "accuracy",
+   "selector": "opening_empty_units,forecast_empty_return_units,forecast_empty_demand_units,safety_stock_units,forecast_shortfall_units,forecast_surplus_units",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "opening_empty_units + forecast_empty_return_units - forecast_empty_demand_units - safety_stock_units equals forecast_surplus_units - forecast_shortfall_units, with at most one of the two above zero; in one run, each week's opening equals the previous week's projected closing stock."
+  },
+  {
+   "id": "imbalance_release_error_consistent",
+   "type": "accuracy",
+   "selector": "forecast_empty_demand_units,actual_empty_release_units,release_absolute_error_units",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "error",
+   "description": "release_absolute_error_units is set exactly when actual_empty_release_units is, and equals the absolute difference from forecast_empty_demand_units."
+  }
+ ],
+ "ai_instructions": "One row per facility, type and target week in each weekly run: take the latest issued_at or one forecast_horizon_weeks, never add rows across runs. Shortfall and surplus are projected week-end stock positions: add them across facilities and types of one run and week, never across weeks. Actuals repeat on every run's row. Judge accuracy as summed error over summed actual releases.",
+ "ai_questions": "Which depots does the latest run forecast to fall short of 45G1 empties in the next four weeks, and by how many boxes? | What was the four-week-ahead weighted absolute percentage error of empty release forecasts by facility in November 2026? | Which facilities does the latest run show in surplus of 22G1 empties in every one of the next eight weeks?",
+ "ai_synonyms": "Equipment Imbalance Forecast; Empty Container Forecast; Depot Surplus and Deficit Forecast; Box Imbalance Outlook"
+}

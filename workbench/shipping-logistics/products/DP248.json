@@ -1,0 +1,360 @@
+{
+ "ref": "DP248",
+ "name": "Margin Leakage Alert Stream",
+ "layer": "gold",
+ "schema_name": "forwarding_commercial",
+ "table": "margin_leakage_alert_stream",
+ "domain": "Forwarding, Pricing and Commercial",
+ "domain_code": "forwarding_commercial",
+ "subdomain": "Margin and Profitability",
+ "capability": "daily alerts on job charge lines that leak margin while the job is open",
+ "value_stream": "Commercial",
+ "owner_team": "sl-commercial",
+ "grain": "One row per leakage alert raised: one rule firing on one forwarding job charge line (DP235), kept from the build that raised it to its outcome (recovered, estimate adjusted or lapsed); a line holds at most one open alert per alert type, and a gap that reopens after closing is a new alert.",
+ "description": "Daily alerts that turn the Shipment Margin Ledger (DP235) into work while a forwarding job is still open: one row per rule firing on a job charge line, for a sell charge left unbilled after the job closed operationally, a sell charge billed or credited below its quote, a buy cost above its estimate, or a carrier surcharge with no matching sell charge. Each alert holds the job, charge, lane group, customer, EUR at risk, any freight audit exception on the line, the EUR recovered and its outcome.",
+ "business_value": "Without it, unbilled and under-billed charges surface at month-end close, after the job is invoiced and closed, when most are waived; the group cannot show which lanes, customers or charges leak, or how much of the leakage billing and audit won back.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "forwarding-operators",
+  "pricing-managers",
+  "freight-auditors",
+  "finance-controllers",
+  "ai-agents"
+ ],
+ "standards": [
+  "UN/ECE Recommendation 19 (transport mode codes)",
+  "UN/LOCODE"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, daily dbt) from the shipment margin and surcharge recovery ledgers, the job charge, customer invoice, freight invoice and freight audit exception registers, and the shipment master",
+ "taxonomy_lineage": "DP179, DP229, DP230, DP231, DP232, DP235, DP244, DP399 -> DP248 -> margin leakage and job costing control use case",
+ "sectors": [
+  "forwarding-customs"
+ ],
+ "derived": true,
+ "build_schedule": "45 4 * * *",
+ "build_desc": "Daily dbt model on Databricks, after the margin ledger. Tests every DP235 line of a job not cancelled against four rules: UNBILLED_SELL_CHARGE (a SELL line still ESTIMATED once DP179 shows the job OPERATIONALLY_CLOSED or past the billing window), SELL_BELOW_QUOTE (SELL lines billed in DP229, credit notes netted, below the DP232 expected amount), BUY_ABOVE_ESTIMATE (DP231 lines matched to a BUY line above its expected amount) and SURCHARGE_NOT_RECHARGED (a DP244 job and surcharge type left unrecovered beyond tolerance, raised on the job's BUY line of that code). Gaps are measured in the line's agreed currency, so a rate move alone never fires, and valued in EUR at the DP235 estimate's rate. Tolerance, billing window, all-in customer exemptions and rule set are build parameters. Each build re-tests open alerts: closed as RECOVERED when billing, re-billing, a recharge or a carrier credit closes the gap, ESTIMATE_ADJUSTED when only the expected amount moved, LAPSED when DP179 shows the job FINANCIALLY_CLOSED with the gap open. Lane groups map DP179 origin and destination (DP399 UN/LOCODE) as DP245 does.",
+ "consumes": [
+  [
+   "DP235",
+   "Every job charge line's side, charge code, mode, margin status, disbursement flag and estimated and latest EUR amounts: the lines the rules test and the EUR value of each gap."
+  ],
+  [
+   "DP232",
+   "Each line's expected amount and agreed currency, so billed and invoiced amounts are compared in the currency the charge was priced in."
+  ],
+  [
+   "DP229",
+   "Customer invoice and credit note lines billing each SELL job charge (job_charge_id), in their invoice currency: whether a sell charge was billed and at what net amount."
+  ],
+  [
+   "DP231",
+   "Carrier invoice lines matched to each BUY job charge, with their credit notes, in the invoice currency: buy overruns and carrier credits recovered."
+  ],
+  [
+   "DP230",
+   "Freight audit exceptions opened on the same BUY job charge line, so a carrier overcharge already claimed is linked and routed to audit rather than counted twice."
+  ],
+  [
+   "DP244",
+   "Buy and sell surcharge per job and surcharge type and the unrecovered EUR: the surcharge gaps, read from the ledger that owns them rather than recomputed."
+  ],
+  [
+   "DP179",
+   "Job status (operationally and financially closed, cancelled), ordering customer and the job's origin and destination for the lane group."
+  ],
+  [
+   "DP399",
+   "UN/LOCODE and country of each job's origin and destination, the inputs of the pricing team's lane-group mapping."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "leakage_alert_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^MLA-[0-9]{4}-[0-9]{9}$",
+   "desc": "Group surrogate of one alert (MLA-, the year raised, nine-digit sequence), minted by the build when a rule first fires on a job charge line and kept until the alert closes",
+   "bd": "The reference a billing correction, a re-invoice or a write-off note cites, so every euro recovered or lost is traced to the alert that flagged it.",
+   "example": "MLA-2026-000412771",
+   "syn": "leakage alert id; margin alert; alert reference"
+  },
+  {
+   "name": "raised_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Time (UTC) of the daily build that first found the condition on the line; the as-of time and the partition key",
+   "bd": "Starts the alert's clock: a gap found days after the job closed operationally can still be billed, one found after financial close rarely is.",
+   "example": "2026-12-14T04:52:10Z",
+   "syn": "raised time; alert date; detected at"
+  },
+  {
+   "name": "shipment_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP179.shipment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SHP-[0-9]{8}$",
+   "desc": "Shipment Master (DP179) key of the forwarding job (house shipment) the alerted charge line belongs to",
+   "bd": "The job file the operator opens to bill or correct the charge; several alerts on one job point at a costing sheet set up wrong from the start.",
+   "example": "SHP-00412771",
+   "syn": "job; house shipment; job file"
+  },
+  {
+   "name": "job_charge_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP232.job_charge_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^JCH-[0-9]{10}$",
+   "desc": "Job Charge Register (DP232) key of the expected buy or sell charge line the rule fired on, the same key DP235 holds the line's margin under",
+   "bd": "Names the exact charge to bill, re-bill or dispute, so the fix lands on the line that leaked rather than as a manual adjustment on the job.",
+   "example": "JCH-0004127710",
+   "syn": "job charge line; charge line; costing line"
+  },
+  {
+   "name": "alert_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "UNBILLED_SELL_CHARGE",
+    "SELL_BELOW_QUOTE",
+    "BUY_ABOVE_ESTIMATE",
+    "SURCHARGE_NOT_RECHARGED"
+   ],
+   "desc": "Rule that raised the alert, from the group's list defined here; the first two test SELL lines, the last two BUY lines",
+   "bd": "UNBILLED_SELL_CHARGE quoted, not billed after operational close; SELL_BELOW_QUOTE billed or credited below quote; BUY_ABOVE_ESTIMATE cost above estimate; SURCHARGE_NOT_RECHARGED surcharge with no sell line.",
+   "example": "UNBILLED_SELL_CHARGE",
+   "syn": "alert type; leakage rule; leakage cause"
+  },
+  {
+   "name": "charge_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Group charge code of the alerted line, as DP235 and DP232 carry it; a surcharge line carries the DP236 surcharge code (EU_ETS and FUELEU_MARITIME apart)",
+   "bd": "Shows which charges leak: documentation and waiting-time charges left unbilled call for a billing fix, surcharges for a pass-through clause.",
+   "example": "DOCUMENTATION_FEE"
+  },
+  {
+   "name": "transport_mode_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9"
+   ],
+   "fk": "DP418.transport_mode_code",
+   "desc": "UN/ECE Recommendation 19 one-digit mode (Transport Mode Code List, DP418) of the job's main leg, as DP235 holds it",
+   "bd": "1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known. Air and sea desks bill differently, so leakage is worked per mode.",
+   "example": "1",
+   "syn": "main mode; mode of transport"
+  },
+  {
+   "name": "lane_group_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Commercial lane group of the job's origin and destination UN/LOCODE pair, from the pricing team's mapping DP245 uses (no governed list in R2); UNMAPPED where no group matches",
+   "bd": "Ties each alert to the lane the commercial team prices, so the lanes DP245 shows leaking can be traced to the jobs and charges behind them.",
+   "example": "EU-ASIA-NORTH"
+  },
+  {
+   "name": "customer_party_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP398.party_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PTY-[0-9]{9}$",
+   "desc": "Party Register (DP398) key of the job's ordering customer (DP179 ordering_customer_party_id), the party sell charges are billed to",
+   "bd": "Shows which customers' jobs leak most, so account managers fix the contract or billing set-up behind repeated unbilled or under-billed charges.",
+   "example": "PTY-000412771",
+   "syn": "customer; ordering customer; bill-to party"
+  },
+  {
+   "name": "amount_at_risk_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "The amount at risk is a gap and cannot be negative",
+   "desc": "EUR at risk when the alert was raised: the unbilled expected sell, the quote less net billed, the buy above estimate, or the unrecharged surcharge cost; fixed at raise",
+   "bd": "The margin the job loses unless someone acts; summed over open alerts it is the work queue's value, and it ranks which alerts to work first.",
+   "example": "245.00",
+   "syn": "at-risk amount; leakage EUR; margin at risk"
+  },
+  {
+   "name": "recovered_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A recovery cannot be negative",
+   "desc": "EUR of the at-risk amount recovered since the alert was raised: sell billed or re-billed, cost recharged to the customer, or carrier credit on the line; capped at the amount at risk, zero until any",
+   "bd": "The margin the alert won back: against the amount at risk on closed alerts it proves how much leakage is caught while the job is still open.",
+   "example": "245.00",
+   "syn": "recovered amount; recovery EUR; billed back"
+  },
+  {
+   "name": "alert_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN",
+    "RECOVERED",
+    "ESTIMATE_ADJUSTED",
+    "LAPSED"
+   ],
+   "desc": "Outcome of the alert at the latest build, set by the build's re-test, from the group's list defined here",
+   "bd": "OPEN gap still in the ledger; RECOVERED closed by billing, a recharge or a carrier credit; ESTIMATE_ADJUSTED closed only by changing the expected amount; LAPSED job financially closed with the gap open.",
+   "example": "RECOVERED"
+  },
+  {
+   "name": "closed_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) of the build that set the alert to RECOVERED, ESTIMATE_ADJUSTED or LAPSED; null while OPEN",
+   "bd": "Measures how fast billing and audit act on alerts; alerts that close only by lapsing show where nobody owns the job's billing.",
+   "example": "2026-12-17T04:51:42Z",
+   "syn": "closed time; resolved at",
+   "req": false
+  },
+  {
+   "name": "audit_exception_id",
+   "type": "STRING",
+   "fk": "DP230.audit_exception_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^FAE-[0-9]{4}-[0-9]{9}$",
+   "desc": "Freight Audit Exception Register (DP230) key of an exception open on the same BUY job charge line; null on sell alerts and where audit found none",
+   "bd": "A buy overrun already claimed from the carrier is worked by freight audit, not billing, and its recovery is counted there once.",
+   "example": "FAE-2026-000412771",
+   "syn": "audit exception; carrier claim",
+   "req": false
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Version of the leakage rule set and its parameters (tolerance, billing window, all-in exemptions) that raised the alert",
+   "bd": "Alert volumes and amounts compare only within one rule version; a tighter tolerance raises more alerts without any change in billing.",
+   "example": "MLR-RULES-1.2"
+  }
+ ],
+ "partition_by": [
+  "raised_at"
+ ],
+ "unique": [
+  "leakage_alert_id",
+  "job_charge_id",
+  "alert_type_code",
+  "raised_at"
+ ],
+ "measures": [
+  {
+   "name": "alert_count",
+   "agg": "count_distinct",
+   "expr": "leakage_alert_id",
+   "desc": "Distinct leakage alerts in the selection."
+  },
+  {
+   "name": "alerted_job_count",
+   "agg": "count_distinct",
+   "expr": "shipment_id",
+   "desc": "Distinct forwarding jobs with at least one alert in the selection."
+  },
+  {
+   "name": "at_risk_eur_total",
+   "agg": "sum",
+   "expr": "amount_at_risk_eur",
+   "desc": "EUR at risk when the alerts were raised; additive across alerts, as each alert is one line and one rule."
+  },
+  {
+   "name": "recovered_eur_total",
+   "agg": "sum",
+   "expr": "recovered_amount_eur",
+   "desc": "EUR recovered on the alerts by billing, re-billing, recharge or carrier credit."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_leakage_at_risk_eur",
+   "type": "simple",
+   "measure": "at_risk_eur_total",
+   "filter": "alert_status_code = 'OPEN'",
+   "desc": "EUR at risk on alerts still open, all four rules: the value of the billing and audit work queue today."
+  },
+  {
+   "name": "closed_sell_leakage_eur",
+   "type": "simple",
+   "measure": "at_risk_eur_total",
+   "filter": "alert_type_code IN ('UNBILLED_SELL_CHARGE', 'SELL_BELOW_QUOTE') AND alert_status_code <> 'OPEN'",
+   "desc": "EUR of sell charges found unbilled or billed below quote on closed alerts: the leakage pool the margin leakage use case values."
+  },
+  {
+   "name": "recovered_sell_leakage_eur",
+   "type": "simple",
+   "measure": "recovered_eur_total",
+   "filter": "alert_type_code IN ('UNBILLED_SELL_CHARGE', 'SELL_BELOW_QUOTE') AND alert_status_code <> 'OPEN'",
+   "desc": "EUR of that sell-side leakage billed or re-billed while the job was open, on closed alerts."
+  },
+  {
+   "name": "sell_leakage_recovery_share",
+   "type": "ratio",
+   "numerator": "recovered_sell_leakage_eur",
+   "denominator": "closed_sell_leakage_eur",
+   "desc": "Share of sell-side leakage caught and billed before the job closed, on closed alerts; the recovered share the use case is proved on."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "leakage_alert_amounts_and_dates",
+   "type": "accuracy",
+   "selector": "amount_at_risk_eur,recovered_amount_eur,alert_status_code,closed_at,raised_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "recovered_amount_eur is at most amount_at_risk_eur; OPEN alerts have no closed_at and every other status has one, never before raised_at; audit_exception_id is set only on BUY_ABOVE_ESTIMATE and SURCHARGE_NOT_RECHARGED alerts."
+  },
+  {
+   "id": "leakage_alert_one_open_per_rule",
+   "type": "uniqueness",
+   "selector": "job_charge_id,alert_type_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "At most one OPEN alert per job charge line and alert type, so a gap is never counted twice in the open amount at risk."
+  }
+ ],
+ "ai_instructions": "One row per alert, latest outcome. Sum EUR across alerts, then divide; never average shares. Recovery shares read closed alerts only. The margin leakage use case values the two sell rules; buy and surcharge alerts are valued by freight audit and surcharge pass-through. ESTIMATE_ADJUSTED is not a recovery. Amounts are confidential: forwarding, pricing, audit and finance staff only.",
+ "ai_questions": "Which lane groups and customers have the most EUR at risk in open leakage alerts? | How much of the sell-side leakage found in November 2026 was billed before the jobs closed? | Which charge codes are most often left unbilled after a job closes operationally?",
+ "ai_synonyms": "Margin Leakage Alerts; Unbilled Charge Alerts; Job Costing Exceptions; Revenue Leakage Queue"
+}

@@ -1,0 +1,787 @@
+# FLUID data product contract - Tower Management industry accelerator (schema v0.7.6)
+# Taxonomy  : DP063 | Energy and Fuel Logistics
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic towerco.erp.fuel-purchase-documents.v1 -> Databricks Unity Catalog towerco_bronze.energy.fuel_purchase_documents (Delta)
+# Lineage   : ERP P2P -> DP063 -> DP071, DP073
+# Grain     : One row per diesel purchase order line, goods receipt line or supplier invoice or credit note line for fuel delivered to sites, as posted in the ERP.
+# Standards : ISO 4217 currency codes; GHG Protocol Corporate Standard (fuel activity data)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.energy.fuel_purchase_documents_v1
+name: Fuel Purchase Documents
+description: 'Procure-to-pay trail of the diesel bought for sites: purchase order, goods receipt and supplier invoice
+  or credit note lines from the ERP, each with supplier, delivery site, refuel dispatch, delivery date, litres,
+  unit price, price basis and the reference price series it follows. Invoices are matched three ways, against tank-verified
+  drops in Fuel Logistics (DP010) and against the price in force on the delivery date, and fuel cost per site is
+  priced from it.'
+domain: Energy and Fuel Logistics
+tags:
+- tower-management
+- bronze
+- source-aligned
+- energy
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp063
+  taxonomy-domain: energy
+  industry: tower-management
+  layer: bronze
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: tm-energy-operations
+  business-value: Without priced documents, fuel cost per site is an estimate and supplier invoices are paid on
+    litres and prices nobody matched to tank-verified drops or to the price in force on the delivery date, so overbilling
+    and short deliveries pass unchallenged.
+  grain: One row per diesel purchase order line, goods receipt line or supplier invoice or credit note line for
+    fuel delivered to sites, as posted in the ERP.
+  consumers: procurement-analysts, energy-managers, accounts-payable, finance-analysts, ai-agents
+  generated-by: industry-models
+  standards: ISO 4217 currency codes; GHG Protocol Corporate Standard (fuel activity data)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tm-energy-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tm-energy-operations'
+    oncall: tm-energy-operations-oncall
+  createdAt: '2026-12-24T09:00:00Z'
+  businessContext:
+    domain: Energy and Fuel Logistics
+    subdomain: Fuel Supply
+    businessCapability: diesel procure-to-pay document capture for three-way matching
+    valueStream: Energy Cost and Carbon Management
+exposes:
+- exposeId: fuel_purchase_documents
+  title: Fuel Purchase Documents
+  description: 'Without priced documents, fuel cost per site is an estimate and supplier invoices are paid on litres
+    and prices nobody matched to tank-verified drops or to the price in force on the delivery date, so overbilling
+    and short deliveries pass unchallenged. Grain: One row per diesel purchase order line, goods receipt line or
+    supplier invoice or credit note line for fuel delivered to sites, as posted in the ERP.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - tower-management
+  - bronze
+  - source-aligned
+  - energy
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: towerco_bronze
+      schema: energy
+      table: fuel_purchase_documents
+      region: eu-west-1
+      partitionBy: &id001
+      - document_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: towerco_bronze
+  contract:
+    schema:
+    - name: fuel_document_line_id
+      type: STRING
+      required: true
+      description: 'Unique identifier of the document line: document type, ERP document number and line item'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Fuel Document Line ID
+      businessDefinition: Reference procurement and accounts payable quote when a line fails the match, so a query
+        to a supplier names the exact order, receipt or invoice line in dispute.
+      tags:
+      - primary-key
+      labels:
+        example: FPD-IE-INV-5105522817-0001
+        synonyms: document line id; P2P line
+    - name: fuel_document_type
+      type: STRING
+      required: true
+      description: 'Kind of procure-to-pay document the line belongs to: purchase order, goods receipt, supplier
+        invoice or supplier credit note'
+      sensitivity: none
+      businessName: Fuel Document Type
+      businessDefinition: The three legs of the match, what was ordered, received at site and billed; credit notes
+        reduce invoiced value and are netted into invoices, never counted as new purchases.
+      validationRules:
+      - type: enum
+        constraint: PURCHASE_ORDER,GOODS_RECEIPT,INVOICE,CREDIT_NOTE
+        message: 'Value must be one of: PURCHASE_ORDER, GOODS_RECEIPT, INVOICE, CREDIT_NOTE'
+      tags:
+      - dimension
+      labels:
+        example: INVOICE
+        synonyms: document category; P2P document type
+    - name: document_number
+      type: STRING
+      required: true
+      description: 'Number of the document as issued: the purchase order number, the goods-receipt or delivery-note
+        number, or the supplier''s own invoice or credit-note number'
+      sensitivity: internal
+      businessName: Document Number
+      businessDefinition: The number the supplier recognises; a supplier invoice number that appears twice for one
+        supplier is a duplicate claim and is blocked before payment.
+      labels:
+        example: INV-2026-118204
+        synonyms: document reference; invoice number
+    - name: purchase_order_ref
+      type: STRING
+      required: false
+      description: Purchase order number and line item the receipt or invoice line is matched to; on order lines,
+        the line itself; null on invoices raised without an order
+      sensitivity: internal
+      businessName: Purchase Order Ref
+      businessDefinition: 'The spine of the three-way match: receipts and invoices that point at no order, or exceed
+        the litres ordered, are paid only after procurement approves them.'
+      labels:
+        example: 4500098812-00010
+        synonyms: PO reference; PO line
+    - name: line_category
+      type: STRING
+      required: true
+      description: 'What the line buys: diesel itself, a delivery or transport charge, or a price adjustment billed
+        after a change in the supplier or wholesale reference price'
+      sensitivity: none
+      businessName: Line Category
+      businessDefinition: 'Separates litres from logistics and repricing: delivery charges feed the fuel transport
+        cost element, and every price adjustment must trace to a dated price change in DP064.'
+      validationRules:
+      - type: enum
+        constraint: DIESEL,DELIVERY_CHARGE,PRICE_ADJUSTMENT
+        message: 'Value must be one of: DIESEL, DELIVERY_CHARGE, PRICE_ADJUSTMENT'
+      tags:
+      - dimension
+      labels:
+        example: DIESEL
+        synonyms: line kind; charge category
+    - name: vendor_id
+      type: STRING
+      required: true
+      description: Fuel supplier on the document, from the Vendor and Contractor Master (DP022)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vendor ID
+      businessDefinition: 'Who is paid and held to account: overbilling, short drops and losses in transit are measured
+        supplier by supplier and drive claims, renegotiation or a change of supplier.'
+      tags:
+      - foreign-key
+      labels:
+        example: VND-IE-FUEL-07
+        synonyms: supplier; fuel vendor
+        references: bronze.reference.vendor_contractor_master_v1.vendor_id
+    - name: site_id
+      type: STRING
+      required: false
+      description: Tower site the diesel is delivered to; null on bulk orders to a depot and on lines not tied to
+        one site
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Site ID
+      businessDefinition: Puts fuel cost on the site that burns it, for site energy cost and profitability, and
+        lets a site's deliveries be compared with its tank capacity and metered burn.
+      tags:
+      - foreign-key
+      labels:
+        example: TWR-IE-00042
+        synonyms: site code; delivery site
+        references: bronze.asset.site_master_v1.site_id
+    - name: dispatch_id
+      type: STRING
+      required: false
+      description: Refuel dispatch the line pays for, equal to DP010.dispatch_id; null on bulk orders and on lines
+        posted without a dispatch reference
+      sensitivity: internal
+      businessName: Dispatch ID
+      businessDefinition: 'Links paid litres to the tank-verified drop in Fuel Logistics (DP010): invoiced litres
+        above the verified delivery are a supplier claim, and invoices with no dispatch are queried.'
+      labels:
+        example: RD-IE-20261101-118
+        synonyms: refuel dispatch; delivery order
+    - name: document_date
+      type: DATE
+      required: true
+      description: Posting date of the document in the ERP; the time dimension and partition key
+      sensitivity: none
+      businessName: Document Date
+      businessDefinition: Month a document counts in for spend, accruals and supplier statements; invoices often
+        post weeks after delivery, so price checks use delivery_date, never this date.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-04'
+        synonyms: posting date; as of date
+    - name: delivery_date
+      type: DATE
+      required: false
+      description: Date the diesel was delivered to the site, from the delivery note; on order lines, the requested
+        delivery date
+      sensitivity: none
+      businessName: Delivery Date
+      businessDefinition: 'Date the price in force is looked up for: fuel prices move from month to month, so a
+        March delivery invoiced at April''s higher price is an overcharge.'
+      labels:
+        example: '2026-11-01'
+        synonyms: drop date; receipt date
+    - name: quantity_litres
+      type: DECIMAL(12,3)
+      required: false
+      description: Litres ordered, received or invoiced on the line; negative on credit notes and reversals, null
+        on delivery-charge lines
+      sensitivity: none
+      businessName: Quantity Litres
+      businessDefinition: The volume matched three ways and against the tank-verified drop; summed by document type
+        it gives litres ordered, received and billed, which should agree within tolerance.
+      labels:
+        example: '110.000'
+        synonyms: litres; volume
+    - name: unit_price_per_litre
+      type: DECIMAL(18,6)
+      required: false
+      description: Price per litre charged on the line in the document currency, excluding separately stated VAT;
+        null on lines not priced per litre
+      sensitivity: confidential
+      businessName: Unit Price Per Litre
+      businessDefinition: 'Tested against the supplier or wholesale reference price in force on the delivery date
+        (DP064): a price above it, beyond any agreed delivery premium, is an overcharge to recover.'
+      labels:
+        example: '1.115000'
+        synonyms: unit price; price per litre
+    - name: price_basis
+      type: STRING
+      required: false
+      description: 'How the line''s price is set: the supplier''s list price, a contract price indexed to a wholesale
+        reference series, a fixed contract price, or a one-off spot purchase'
+      sensitivity: none
+      businessName: Price Basis
+      businessDefinition: 'Selects the price test: SUPPLIER_LIST_PRICE lines must match the list price on the delivery
+        date, INDEXED_CONTRACT lines their series plus the agreed differential, SPOT_PURCHASE lines an approval.'
+      validationRules:
+      - type: enum
+        constraint: SUPPLIER_LIST_PRICE,INDEXED_CONTRACT,FIXED_CONTRACT,SPOT_PURCHASE
+        message: 'Value must be one of: SUPPLIER_LIST_PRICE, INDEXED_CONTRACT, FIXED_CONTRACT, SPOT_PURCHASE'
+      tags:
+      - dimension
+      labels:
+        example: INDEXED_CONTRACT
+        synonyms: pricing basis
+    - name: price_series_code
+      type: STRING
+      required: false
+      description: Supplier or wholesale price series the line's price follows, as its price_series_code in Energy
+        Prices and Tariffs (DP064); null on fixed-price and spot lines
+      sensitivity: none
+      businessName: Price Series Code
+      businessDefinition: Joins the line to the dated price it is checked against, and shows the price-shock analysis
+        which supply contracts move when that reference price moves.
+      tags:
+      - dimension
+      labels:
+        example: IE-DIESEL-GASOIL
+        synonyms: price series; price index
+    - name: line_amount
+      type: DECIMAL(24,2)
+      required: true
+      description: Net line value in the document currency, excluding separately stated VAT; negative on credit
+        notes and reversals
+      sensitivity: confidential
+      businessName: Line Amount
+      businessDefinition: 'Spend on the line: summed over invoices net of credit notes it is the fuel cost paid,
+        and the order-to-invoice gap per purchase order line is value still to match or recover.'
+      labels:
+        example: '122.65'
+        synonyms: line value; net amount
+    - name: currency_code
+      type: STRING
+      required: true
+      description: ISO 4217 code of the currency the document is priced and settled in
+      sensitivity: none
+      semanticType: currency_code
+      businessName: Currency Code
+      businessDefinition: Fuel bought in Ireland is priced in euro; amounts are added only within one currency or
+        after conversion to the reporting currency in Site Energy Cost Ledger (DP071).
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{3}$
+        message: Value must match pattern ^[A-Z]{3}$
+      labels:
+        example: EUR
+        synonyms: document currency
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: fuel_purchase_documents_key_unique
+        type: uniqueness
+        selector: fuel_document_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (fuel_document_line_id) must be unique per record.
+      - id: fuel_purchase_documents_required_complete
+        type: completeness
+        selector: fuel_document_type,document_number,line_category,vendor_id,document_date,line_amount,currency_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: fuel_purchase_documents_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: fuel_purchase_documents_fuel_document_type_valid
+        type: valid_values
+        selector: fuel_document_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PURCHASE_ORDER, GOODS_RECEIPT, INVOICE, CREDIT_NOTE.'
+      - id: fuel_purchase_documents_line_category_valid
+        type: valid_values
+        selector: line_category
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DIESEL, DELIVERY_CHARGE, PRICE_ADJUSTMENT.'
+      - id: fuel_purchase_documents_price_basis_valid
+        type: valid_values
+        selector: price_basis
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SUPPLIER_LIST_PRICE, INDEXED_CONTRACT, FIXED_CONTRACT, SPOT_PURCHASE.'
+      - id: fuel_purchase_documents_currency_code_valid
+        type: valid_values
+        selector: currency_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{3}$.
+      - id: fuel_purchase_documents_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: fuel_purchase_documents_vendor_id_ref
+        type: valid_values
+        selector: vendor_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vendor_id must exist in Vendor and Contractor Master (DP022).
+      - id: fuel_purchase_documents_site_id_ref
+        type: valid_values
+        selector: site_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null site_id must exist in Site Master (DP001).
+      - id: fuel_purchase_documents_invoice_within_receipt
+        type: accuracy
+        selector: quantity_litres
+        threshold: 0.995
+        operator: '>='
+        severity: warn
+        description: Per purchase_order_ref, invoiced DIESEL litres net of credit notes must not exceed received
+          litres; order lines that fail are held for procurement review before payment.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tm-energy-operations
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tm-procurement-analysts
+      - group:tm-energy-managers
+      - group:tm-accounts-payable
+      - group:tm-finance-analysts
+      - group:tm-ai-agents
+      - group:tm-data-stewards
+      - group:tm-ai-agent-gateway
+      writers:
+      - group:tm-bronze-energy-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Diesel procure-to-pay document capture for three-way matching within the Energy and Fuel
+        Logistics domain only; outputs must respect the product's classification and sovereignty policy, and no
+        customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: fuel_purchase_documents_semantic_model
+    description: 'Business semantics of Fuel Purchase Documents (DP063) for analysts, BI tools and AI agents. Grain:
+      One row per diesel purchase order line, goods receipt line or supplier invoice or credit note line for fuel
+      delivered to sites, as posted in the ERP. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: document_date
+    entities:
+    - name: fuel_document_line_id
+      type: primary
+      expr: fuel_document_line_id
+      description: Primary key. One row per diesel purchase order line, goods receipt line or supplier invoice or
+        credit note line for fuel delivered to sites, as posted in the ERP.
+    - name: vendor_id
+      type: foreign
+      expr: vendor_id
+      description: References Vendor and Contractor Master (DP022); joins to its primary entity of the same name.
+        Fuel supplier on the document, from the Vendor and Contractor Master (DP022)
+    - name: site_id
+      type: foreign
+      expr: site_id
+      description: References Site Master (DP001); joins to its primary entity of the same name. Tower site the
+        diesel is delivered to; null on bulk orders to a depot and on lines not tied to one site
+    dimensions:
+    - name: fuel_document_type
+      type: categorical
+      expr: fuel_document_type
+      description: 'Kind of procure-to-pay document the line belongs to: purchase order, goods receipt, supplier
+        invoice or supplier credit note'
+    - name: line_category
+      type: categorical
+      expr: line_category
+      description: 'What the line buys: diesel itself, a delivery or transport charge, or a price adjustment billed
+        after a change in the supplier or wholesale reference price'
+    - name: document_date
+      type: time
+      expr: document_date
+      description: Posting date of the document in the ERP; the time dimension and partition key
+      typeParams:
+        timeGranularity: day
+    - name: price_basis
+      type: categorical
+      expr: price_basis
+      description: 'How the line''s price is set: the supplier''s list price, a contract price indexed to a wholesale
+        reference series, a fixed contract price, or a one-off spot purchase'
+    - name: price_series_code
+      type: categorical
+      expr: price_series_code
+      description: Supplier or wholesale price series the line's price follows, as its price_series_code in Energy
+        Prices and Tariffs (DP064); null on fixed-price and spot lines
+    measures:
+    - name: quantity_litres
+      description: Total litres across the selected lines; meaningful only within one fuel_document_type.
+      agg: sum
+      expr: quantity_litres
+      createMetric: false
+      aggTimeDimension: document_date
+    - name: line_amount
+      description: Total line value across the selected lines, within one currency.
+      agg: sum
+      expr: line_amount
+      createMetric: false
+      aggTimeDimension: document_date
+    - name: document_line_count
+      description: Count of distinct procure-to-pay document lines.
+      agg: count_distinct
+      expr: fuel_document_line_id
+      createMetric: false
+      aggTimeDimension: document_date
+    metrics:
+    - name: invoiced_diesel_litres
+      description: Diesel litres billed by suppliers net of credit notes; the billed leg of the three-way match.
+      type: simple
+      measure: quantity_litres
+      filter: fuel_document_type IN ('INVOICE', 'CREDIT_NOTE') AND line_category = 'DIESEL'
+      owner: tm-energy-operations
+    - name: received_diesel_litres
+      description: Diesel litres posted as received at sites; the receipt leg that invoices are matched to.
+      type: simple
+      measure: quantity_litres
+      filter: fuel_document_type = 'GOODS_RECEIPT' AND line_category = 'DIESEL'
+      owner: tm-energy-operations
+    - name: invoiced_to_received_litres_ratio
+      description: Invoiced over received diesel litres per supplier or order over a closed period; above 1.0 means
+        suppliers billed more fuel than sites received.
+      type: ratio
+      numerator: invoiced_diesel_litres
+      denominator: received_diesel_litres
+      owner: tm-energy-operations
+    - name: diesel_spend_net
+      description: Fuel spend invoiced net of credit notes within one currency, including delivery charges and price
+        adjustments.
+      type: simple
+      measure: line_amount
+      filter: fuel_document_type IN ('INVOICE', 'CREDIT_NOTE')
+      owner: tm-energy-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per diesel purchase order line, goods receipt line or supplier invoice or credit note line
+        for fuel delivered to sites, as posted in the ERP.
+      ai-instructions: 'Document-line grain: never add PURCHASE_ORDER, GOODS_RECEIPT and INVOICE rows, which count
+        the same litres up to three times; filter fuel_document_type and net CREDIT_NOTE lines into invoices. Sum
+        line_amount within one currency_code. Check prices against DP064 on delivery_date, not document_date. Supplier
+        prices are confidential: aggregate before sharing outside procurement and finance.'
+      ai-example-questions: Which supplier invoice lines this month have no goods receipt on their purchase order
+        line? | Which suppliers invoiced more litres than were received on the same purchase orders this quarter?
+        | What was diesel spend net of credit notes by supplier and currency in October 2026?
+      ai-synonyms: Fuel Procure-to-Pay; Diesel Purchase Ledger; Fuel Invoices; Diesel Orders and Receipts
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/dp063_fuel_purchase_documents.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/README.md
+builds:
+- id: ingest-fuel-purchase-documents
+  description: Continuously lands towerco.erp.fuel-purchase-documents.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table towerco_bronze.energy.fuel_purchase_documents on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - fuel_purchase_documents
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - towerco.erp.fuel-purchase-documents.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/towerco_bronze/energy/dlq/fuel_purchase_documents
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: towerco.erp.fuel-purchase-documents.v1
+    kafka-cluster: towerco-redpanda-events
+    consumer-group: forge-tm-fuel-purchase-documents-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.energy.site_energy_cost_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.energy.ghg_activity_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: 'ERP procure-to-pay: purchase orders, goods receipts and supplier invoices (daily extract
+      over Redpanda)'
+    taxonomy-lineage: ERP P2P -> DP063 -> DP071, DP073
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tm-energy-operations
+    - tm-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/dp063_fuel_purchase_documents.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/tower-management/bronze/dp063_fuel_purchase_documents.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-west-1
+  - eu-central-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications,gdpr
+accessPolicy:
+  grants:
+  - principal: group:tm-procurement-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-energy-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-accounts-payable
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-finance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tm-bronze-energy-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: fuel_purchase_documents
+    rules:
+    - id: fuel_purchase_documents_duplicate_invoice
+      type: accuracy
+      selector: document_number
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: On INVOICE lines, one vendor_id and document_number pair must map to a single posting date; the
+        same supplier invoice number posted twice is a duplicate claim and is blocked before payment.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: document_number (STRING)'

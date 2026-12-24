@@ -1,0 +1,310 @@
+{
+ "ref": "DP247",
+ "name": "Population Denominator Register",
+ "layer": "silver",
+ "schema_name": "population",
+ "table": "population_denominator_register",
+ "domain": "Population and Public Health",
+ "domain_code": "population",
+ "subdomain": "Population Registers and Vital Events",
+ "capability": "dated population denominators by area, sex and single year of age",
+ "value_stream": "Keep People Well",
+ "owner_team": "hc-population-health",
+ "grain": "One row per geographic area, reference date, administrative gender and single year of age per denominator source (registered list or official estimate) and release; a restated count is a new release",
+ "description": "Dated population denominators for every rate, prevalence and coverage indicator: persons per area, reference date, administrative gender and single year of age, from two sources kept apart, the health system's registered lists (DP250) and the national statistics office's resident estimates. Every release is kept with its date, so an indicator can be reproduced on the denominator it used, and counts roll up from small areas to NUTS 2 and to primary care and wastewater catchments.",
+ "business_value": "Without one dated denominator each coverage, screening and mortality indicator builds its own from current lists, so rates for past years shift with every list change, inflated lists understate coverage and figures sent to the ministry and EU bodies cannot be reproduced.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "population-health-analysts",
+  "public-health-teams",
+  "screening-and-immunisation-teams",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EU) No 1260/2013 (European demographic statistics)",
+  "Regulation (EC) No 1059/2003 (NUTS)",
+  "European Standard Population 2013 (Eurostat)"
+ ],
+ "upstream_systems": "National statistics office population estimates (each release by small area, sex and single year of age, landed as a dbt source) and the Databricks lakehouse (derived) from the registered population, registration events and deaths",
+ "taxonomy_lineage": "National statistics office estimates, DP250, DP013, DP234, DP007 -> DP247 -> DP256, DP259, DP262 and every rate, prevalence and coverage indicator; also read by DP208, DP257, DP289",
+ "derived": true,
+ "build_schedule": "0 6 2 * *",
+ "build_desc": "Monthly dbt model on Databricks that counts the registered population (DP250, with DP013 events applied as at each reference date) by residence area, gender and single year of age on the first of the month, less persons with a DP234 death; lands each statistics office release as a dbt source; rolls small areas up the DP007 hierarchy, apportions catchments by catchment_population_pct, and writes a new release whenever a count changes.",
+ "consumes": [
+  [
+   "DP250",
+   "Registered persons with their registration periods, residence area, gender and age, counted on each reference date."
+  ],
+  [
+   "DP013",
+   "Registration events, including changes recorded late, applied as at each reference date so a restated month becomes a new release."
+  ],
+  [
+   "DP234",
+   "Registered deaths, so persons who died but are still on a list leave the count and are reported as list inflation."
+  ]
+ ],
+ "sectors": [
+  "public-health",
+  "primary-care"
+ ],
+ "unique": [
+  "denominator_id",
+  "geo_area_id",
+  "reference_date",
+  "administrative_gender",
+  "age_years",
+  "denominator_source",
+  "release_number"
+ ],
+ "partition_by": [
+  "reference_date"
+ ],
+ "columns": [
+  {
+   "name": "denominator_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^DEN-[0-9]{6}-[0-9]{8}-[MFOU][0-9]{3}-[RE][0-9]{2}$",
+   "desc": "Key built as DEN-, the digits of geo_area_id, reference date (yyyymmdd), gender initial and three-digit age, source letter (R list, E estimate) and two-digit release",
+   "bd": "One key per area, date, gender, age, source and release, so a restated count gets its own row and an indicator can cite exactly the denominator it divided by.",
+   "example": "DEN-104233-20260101-F067-E01",
+   "syn": "denominator key; population count id"
+  },
+  {
+   "name": "geo_area_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP007.geo_area_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GEO-[0-9]{6}$",
+   "desc": "Public Health Geography (DP007) area the population is counted in; registered persons are placed by residence, not by their practice",
+   "bd": "Lets every rate divide by the population of the same area as its numerator, from small areas for inequalities up to NUTS 2 for EU returns.",
+   "example": "GEO-104233",
+   "syn": "area; small area; geography"
+  },
+  {
+   "name": "geo_area_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "SMALL_AREA",
+    "MUNICIPALITY",
+    "PRIMARY_CARE_CATCHMENT",
+    "WASTEWATER_CATCHMENT",
+    "NUTS3",
+    "NUTS2"
+   ],
+   "desc": "Type of the area, copied from DP007: small area, municipality, primary care catchment, wastewater catchment, NUTS 3 or NUTS 2 region",
+   "bd": "Areas of different types overlap, so a population is summed within one type only; wastewater catchments give the population served that loads per 100,000 divide by.",
+   "example": "SMALL_AREA",
+   "syn": "area type; geography level"
+  },
+  {
+   "name": "geography_edition",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "regex": "^[0-9]{4}\\.[0-9]{1,2}$",
+   "desc": "DP007 geography edition whose boundaries the count uses, for example 2026.1; join DP007 on geo_area_id and this edition",
+   "bd": "Ties the count to the boundaries it was made on, so a rate never divides cases on new boundaries by a population on old ones.",
+   "example": "2026.1"
+  },
+  {
+   "name": "reference_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Date the population is counted at: the statistics office's date for estimates (1 January under Regulation (EU) No 1260/2013, or mid-year), the first of each month for lists",
+   "bd": "Fixes which population an indicator divides by: an annual rate uses the estimate its method names, and monthly coverage uses the list at the start of the month.",
+   "example": "2026-01-01",
+   "syn": "reference date; as-of date; population date"
+  },
+  {
+   "name": "administrative_gender",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "MALE",
+    "FEMALE",
+    "OTHER",
+    "UNKNOWN"
+   ],
+   "desc": "Administrative gender counted (FHIR AdministrativeGender); official estimates carry MALE and FEMALE only, registered lists all four values",
+   "bd": "Splits rates and coverage by sex and allows age-sex standardisation; OTHER and UNKNOWN list counts are kept so that list totals still add up.",
+   "example": "FEMALE",
+   "syn": "gender; sex"
+  },
+  {
+   "name": "age_years",
+   "type": "INTEGER",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "single years 0 to 99, with 100 as the open band 100 and over",
+   "desc": "Age in completed years at the reference date, single years 0 to 99; 100 holds everyone aged 100 and over (an open band)",
+   "bd": "Single years let each indicator build its own band (a screening cohort, 65 and over) and standardise to the European Standard Population 2013.",
+   "example": "67",
+   "syn": "age; single year of age"
+  },
+  {
+   "name": "denominator_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "REGISTERED_LIST",
+    "OFFICIAL_ESTIMATE"
+   ],
+   "desc": "Where the count comes from: REGISTERED_LIST (persons registered with the health system, from DP250) or OFFICIAL_ESTIMATE (usually resident population, national statistics office)",
+   "bd": "Coverage and practice indicators divide by the list, population rates and EU comparisons by the estimate; the two never mix in one rate, and their gap shows list inflation.",
+   "example": "OFFICIAL_ESTIMATE",
+   "syn": "source; denominator type"
+  },
+  {
+   "name": "release_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "none",
+   "range": ">= 1",
+   "range_msg": "1 for the first release",
+   "desc": "Release of the count for its area, date, gender, age and source: 1 for the first, higher for each restatement (late list changes, revised or rebased estimates)",
+   "bd": "Keeps every version, so an indicator issued last year can be reproduced on the denominator it used while new work reads the latest release.",
+   "example": "1",
+   "syn": "release; version; vintage"
+  },
+  {
+   "name": "current_release_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest release of each area, reference date, gender, age and source",
+   "bd": "Selects the denominator in force today; every metric filters on it, because summing across releases counts the same people more than once.",
+   "example": "true",
+   "syn": "current release; latest version"
+  },
+  {
+   "name": "released_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "none",
+   "desc": "Date the release was published by the statistics office or built from the registered lists",
+   "bd": "Lets an indicator take the release available on its own publication date, and shows how old an estimate is when it is used.",
+   "example": "2026-06-30",
+   "syn": "release date; published date"
+  },
+  {
+   "name": "population_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count of persons",
+   "desc": "Persons in the area, gender and single year of age at the reference date; catchment counts are apportioned from small areas by DP007 catchment_population_pct and rounded",
+   "bd": "The denominator of every rate, prevalence and coverage figure; a stock, summed across areas, genders and ages at one date, never across dates or releases.",
+   "example": "143",
+   "syn": "population; denominator; persons"
+  },
+  {
+   "name": "deceased_not_deregistered_count",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count of persons",
+   "desc": "REGISTERED_LIST rows: persons with a DP234 death on or before the reference date still on a list, already left out of population_count; null on estimates",
+   "bd": "Measures list inflation from deaths not yet processed, so practices clean their lists and coverage is not understated by people who have died.",
+   "example": "2",
+   "syn": "deaths still registered; deceased not deregistered"
+  }
+ ],
+ "measures": [
+  {
+   "name": "population_total",
+   "agg": "sum",
+   "expr": "population_count",
+   "non_additive": true,
+   "desc": "Persons across the selected areas, genders and ages at one reference date; a stock, never summed across dates or releases."
+  },
+  {
+   "name": "deceased_not_deregistered_total",
+   "agg": "sum",
+   "expr": "deceased_not_deregistered_count",
+   "non_additive": true,
+   "desc": "Persons who died but were still on a registered list at one reference date; a stock read per date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "registered_list_population",
+   "desc": "Persons registered with the health system on one reference date, summed within one geo_area_type (area levels overlap), the denominator of coverage, recall and practice indicators.",
+   "type": "simple",
+   "measure": "population_total",
+   "filter": "denominator_source = 'REGISTERED_LIST' AND current_release_flag = true"
+  },
+  {
+   "name": "official_estimate_population",
+   "desc": "Usually resident population estimated by the statistics office on one reference date, summed within one geo_area_type, the denominator of population rates and EU comparisons.",
+   "type": "simple",
+   "measure": "population_total",
+   "filter": "denominator_source = 'OFFICIAL_ESTIMATE' AND current_release_flag = true"
+  },
+  {
+   "name": "registered_to_resident_ratio",
+   "desc": "Registered list over the official estimate for the same areas, area level and date; above 1 means lists hold people who no longer live there, below 1 residents who are not registered.",
+   "type": "ratio",
+   "numerator": "registered_list_population",
+   "denominator": "official_estimate_population"
+  },
+  {
+   "name": "deceased_still_registered",
+   "desc": "Persons with a registered death still on a list at one reference date and area level, the list cleaning backlog that inflates denominators.",
+   "type": "simple",
+   "measure": "deceased_not_deregistered_total",
+   "filter": "denominator_source = 'REGISTERED_LIST' AND current_release_flag = true"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "population_denominator_key_derived",
+   "type": "accuracy",
+   "selector": "denominator_id,geo_area_id,reference_date,administrative_gender,age_years,denominator_source,release_number",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "denominator_id equals its derivation from geo_area_id, reference_date, gender, age, source and release, so surrogate and natural keys agree and each count appears once per release."
+  },
+  {
+   "id": "population_denominator_sum_of_parts",
+   "type": "accuracy",
+   "selector": "geo_area_id,geo_area_type,reference_date,denominator_source,current_release_flag,population_count",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On current OFFICIAL_ESTIMATE releases each municipality equals the sum of its small areas and each NUTS region the sum of its parts, within rounding; a gap means the DP007 hierarchy or an apportionment is wrong."
+  }
+ ],
+ "ai_instructions": "Population stocks: read one reference_date, one geo_area_type and one denominator_source at a time with current_release_flag = true, and never sum across dates, releases or area types. Divide only by a denominator of the same area and date as the numerator: official estimates for population rates, registered lists for coverage. No health data here; numerator products suppress small cells.",
+ "ai_questions": "What was the official resident population estimate on 1 January 2026 by sex for each NUTS 3 region? | Which municipalities had a registered list more than 5% above their official estimate on 1 January 2026? | How many people aged 65 and over were on registered lists in each primary care catchment at the latest reference date?",
+ "ai_synonyms": "Population Denominators; Population Estimates; Registered List Sizes; Age-Sex Population"
+}

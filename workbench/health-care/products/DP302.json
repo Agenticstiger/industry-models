@@ -1,0 +1,339 @@
+{
+ "ref": "DP302",
+ "name": "Claim Denial and Rework Register",
+ "layer": "silver",
+ "schema_name": "revenue",
+ "table": "claim_denial_and_rework_register",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Charging, Billing and Claims",
+ "capability": "root-causing and reworking claim denials before their deadlines",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per denial: a payer's rejection, or full or partial denial, of a submitted claim or of one claim line, received in a claim response or as a short payment on a remittance line, from receipt to the close of its rework; updated in place, and a resubmission denied again is a new row.",
+ "description": "Every denial or rejection the health system receives on a claim or claim line, from a payer's claim response (DP314) or a short-paid remittance line (DP300), to the close of its rework: payer reason code mapped to a denial category, root-cause stage, euro value at risk, deadline to correct or appeal, owner, action, amounts recovered and written off, and the coverage check behind eligibility denials (DP299). Revenue cycle teams work it, and the coding and billing worklist (DP317) reads it (FHIR ClaimResponse).",
+ "business_value": "Without one register, denials are reworked one by one with no record of the stage that caused them, so the same registration, entitlement, documentation and coding errors recur, correction and appeal deadlines lapse unseen, and denied income is written off without anyone deciding to.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "revenue-cycle-teams",
+  "clinical-coders",
+  "patient-administration",
+  "finance-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "revenue-cycle-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 ClaimResponse",
+  "HL7 FHIR R5 PaymentReconciliation"
+ ],
+ "topic": "health.billing.denial-case.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Denial management module of the patient accounting and billing engine (denial case events over Redpanda), merged on the denial key and conformed to claim submissions (DP314), remittance lines (DP300) and coverage checks (DP299)",
+ "taxonomy_lineage": "Denial management module, DP314, DP300, DP299, DP358 -> DP302 -> DP317; also read by DP308, DP321",
+ "consumes": [
+  [
+   "DP314",
+   "Claim submissions and the payer's responses: the rejections and denials that open a denial, their reason codes and amounts, and the submission type that sets repeat_denial_flag."
+  ],
+  [
+   "DP300",
+   "Remittance lines paid short, whose withheld amount and payer reason code open a denial when no claim response carried it."
+  ],
+  [
+   "DP299",
+   "Coverage checks for the billed encounter: the latest before the service date is linked to an eligibility denial as evidence for its root cause or appeal."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "outpatient"
+ ],
+ "partition_by": [
+  "denial_date"
+ ],
+ "columns": [
+  {
+   "name": "denial_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^DEN-[0-9]{10}$",
+   "desc": "Identifier of one denial, assigned by the denial management module when the rejection, denial or short payment is received",
+   "bd": "Keeps each denial on its own record from receipt to closure, so its root cause, rework and recovered money are traced and a repeat denial is never merged into the first.",
+   "example": "DEN-0000418772",
+   "syn": "denial number; denial case id; rejection id"
+  },
+  {
+   "name": "claim_submission_id",
+   "type": "STRING",
+   "fk": "DP314.claim_submission_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Payer Claim Submission and Response Register (DP314) key of the submission denied; null only while a short payment is still unmatched to a submission",
+   "bd": "Joins the denial to the invoice, coded episode, payer and claimed amount behind it, which is where the coding, documentation or registration error is corrected before resubmission.",
+   "example": "CLS-0000418772",
+   "syn": "claim submission; submission id; claim sent",
+   "regex": "^CLS-[0-9]{10}$"
+  },
+  {
+   "name": "remittance_line_id",
+   "type": "STRING",
+   "fk": "DP300.remittance_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RAL-[0-9]{12}$",
+   "desc": "Payer Remittance Advice Feed (DP300) key of the remittance line that paid short or carried the denial; null when the denial came only in a claim response",
+   "bd": "Ties the denial to the cash actually withheld, so receivables count a short payment once (here, not again in the remittance) and finance can see which denials have already hit the bank.",
+   "example": "RAL-000041877231",
+   "syn": "remittance line; payment advice line"
+  },
+  {
+   "name": "coverage_check_id",
+   "type": "STRING",
+   "fk": "DP299.coverage_check_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CVC-[0-9]{11}$",
+   "desc": "Patient Coverage Verification Event (DP299) key of the latest coverage check before the service date, set on ELIGIBILITY denials; null when no check was recorded or for other categories",
+   "bd": "An eligibility denial with no check is a registration failure to prevent; one where the funder had confirmed cover is evidence for an appeal (PAYER_ERROR).",
+   "example": "CVC-00041877215",
+   "syn": "eligibility check; coverage verification"
+  },
+  {
+   "name": "denial_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar date the denial was received (claim response or remittance advice); the time dimension and the partition key",
+   "bd": "Dates denials for monthly denial rates and ages open ones; correction and appeal deadlines usually run from this date.",
+   "example": "2026-11-05",
+   "syn": "denied date; date received; rejection date"
+  },
+  {
+   "name": "repeat_denial_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the denied submission is a correction or resubmission of a claim already denied once (DP314 submission type), so this is not the claim's first denial",
+   "bd": "Initial denial rates count each claim's first denial only: value at risk is summed where this is false, or a claim denied twice is counted twice.",
+   "example": "false",
+   "syn": "repeat denial; re-denial; second denial"
+  },
+  {
+   "name": "payer_reason_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "The payer's coded reason for the rejection or denial, in the payer's or the national exchange's code list as received, as DP300 names it",
+   "bd": "The evidence behind the category: appeals quote it, and recurring codes per payer show which rule the health system keeps breaking or which payer applies a rule wrongly.",
+   "example": "RC-114",
+   "syn": "denial reason code; rejection code; adjustment reason code"
+  },
+  {
+   "name": "denial_category",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ELIGIBILITY",
+    "AUTHORISATION",
+    "CODING",
+    "MEDICAL_NECESSITY",
+    "DOCUMENTATION",
+    "TIMELY_FILING",
+    "DUPLICATE",
+    "PRICING",
+    "TECHNICAL"
+   ],
+   "desc": "What the payer objected to, mapped from payer_reason_code by the denial module's per-payer mapping table; this product owns the list, and prevention work is planned by it",
+   "bd": "ELIGIBILITY no cover; AUTHORISATION approval missing; CODING codes or DRG; MEDICAL_NECESSITY admission or stay; DOCUMENTATION evidence; TIMELY_FILING late; DUPLICATE already billed; PRICING tariff; TECHNICAL format.",
+   "example": "CODING",
+   "syn": "denial type; denial reason group"
+  },
+  {
+   "name": "root_cause_stage",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "REGISTRATION",
+    "ENTITLEMENT",
+    "DOCUMENTATION",
+    "CODING",
+    "CHARGE_CAPTURE",
+    "CONTRACT",
+    "SUBMISSION",
+    "PAYER_ERROR"
+   ],
+   "desc": "Stage of the health system's process where the error arose, set by the rework owner after review; null until root-caused",
+   "bd": "Funds prevention: REGISTRATION details, ENTITLEMENT cover or approval, DOCUMENTATION, CODING, CHARGE_CAPTURE, CONTRACT tariff, SUBMISSION of the claim; PAYER_ERROR means no provider fault.",
+   "example": "DOCUMENTATION",
+   "syn": "root cause; origin stage; failure point"
+  },
+  {
+   "name": "denied_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Amount the payer denied or withheld on the claim or line, in euro, converted at the posting rate where the claim was in another currency",
+   "bd": "The income at risk: denials are prioritised by it against their deadline, and first-denied value over claimed value is the initial denial rate by value.",
+   "example": "332.20",
+   "syn": "denied value; amount at risk; withheld amount"
+  },
+  {
+   "name": "appeal_deadline_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Last date to correct, resubmit or appeal the denial under the contract, the payer's rules or national law, set by the denial module from the payer and category",
+   "bd": "Past this date the denial can no longer be contested and the money is lost, so open denials near it are worked first.",
+   "example": "2026-12-05",
+   "syn": "appeal deadline; correction deadline; objection deadline"
+  },
+  {
+   "name": "rework_owner_employee_id",
+   "type": "STRING",
+   "fk": "DP358.employee_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^EMP-[0-9]{7}$",
+   "desc": "Employee Register (DP358) key of the revenue cycle staff member who owns the rework; null while unassigned",
+   "bd": "Gives every denial one owner so none lapses unworked; unassigned denials near their deadline are escalated, and workload is reported by team rather than by person.",
+   "example": "EMP-0187342",
+   "syn": "rework owner; denial owner; assigned to"
+  },
+  {
+   "name": "rework_action",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CORRECT_AND_RESUBMIT",
+    "APPEAL",
+    "REBILL_OTHER_DEBTOR",
+    "WRITE_OFF"
+   ],
+   "desc": "Rework chosen: a corrected claim resubmitted (a new DP314 submission), an appeal or objection to the payer, a rebill to the right funder or the patient, or a write-off; null until decided",
+   "bd": "Shows how denied income is pursued: high WRITE_OFF shares in a category mean rework is not worth it there and prevention must carry the load.",
+   "example": "CORRECT_AND_RESUBMIT",
+   "syn": "rework type; resolution action"
+  },
+  {
+   "name": "recovered_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Amount accepted after rework, by the payer on resubmission or appeal or by the right funder on a rebill, in euro; zero until recovered",
+   "bd": "Denied income won back; set against first-denied value it shows which categories and actions repay the rework effort.",
+   "example": "332.20",
+   "syn": "recovered value; amount recovered"
+  },
+  {
+   "name": "written_off_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Amount written off when rework failed, was not worth pursuing or the deadline passed, in euro; zero until written off",
+   "bd": "Income permanently lost to denials, the figure prevention is measured against and the write-off finance posts against receivables.",
+   "example": "0.00",
+   "syn": "written-off value; write-off amount"
+  },
+  {
+   "name": "closed_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the denial was closed as recovered, rebilled, written off or carried into a repeat denial; null while open",
+   "bd": "Open denials are the rework backlog; time from denial_date to closure shows how fast each payer and category is worked.",
+   "example": "2026-11-21T14:08:00Z",
+   "syn": "close time; resolved at"
+  }
+ ],
+ "measures": [
+  {
+   "name": "denial_count",
+   "agg": "count_distinct",
+   "expr": "denial_id",
+   "desc": "Count of distinct denials in the selection; filter repeat_denial_flag = false for first denials."
+  },
+  {
+   "name": "denied_amount_total_eur",
+   "agg": "sum",
+   "expr": "denied_amount_eur",
+   "desc": "Value denied on the selected denials, in euro; sum it over first denials only to avoid counting a re-denied claim twice."
+  },
+  {
+   "name": "recovered_amount_total_eur",
+   "agg": "sum",
+   "expr": "recovered_amount_eur",
+   "desc": "Value recovered after rework on the selected denials, in euro; each euro is recorded once along a claim's denial chain."
+  },
+  {
+   "name": "written_off_amount_total_eur",
+   "agg": "sum",
+   "expr": "written_off_amount_eur",
+   "desc": "Value written off on the selected denials, in euro."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "initial_denied_amount_eur",
+   "type": "simple",
+   "measure": "denied_amount_total_eur",
+   "filter": "repeat_denial_flag = false",
+   "desc": "Value of first denials received in the period, in euro: the income put at risk, the numerator of the initial denial rate by value."
+  },
+  {
+   "name": "provider_caused_denied_amount_eur",
+   "type": "simple",
+   "measure": "denied_amount_total_eur",
+   "filter": "repeat_denial_flag = false AND root_cause_stage IS NOT NULL AND root_cause_stage <> 'PAYER_ERROR'",
+   "desc": "First-denied value root-caused to a stage of the health system's own process, by stage: the money prevention work can save."
+  },
+  {
+   "name": "recovered_value_share",
+   "type": "ratio",
+   "numerator": "recovered_amount_total_eur",
+   "denominator": "initial_denied_amount_eur",
+   "desc": "Share of first-denied value recovered so far, for denials received in the period; it matures as rework closes, so compare like-aged months."
+  },
+  {
+   "name": "lapsed_open_denial_count",
+   "type": "simple",
+   "measure": "denial_count",
+   "filter": "closed_at IS NULL AND appeal_deadline_date < current_date",
+   "desc": "Open denials past their deadline to correct or appeal: income that can no longer be contested and must be written off or escalated."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "claim_denial_and_rework_register_source_present",
+   "type": "completeness",
+   "selector": "claim_submission_id,remittance_line_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every denial names the claim submission it denies or the remittance line that carried it; a denial with neither cannot be matched to an invoice, reworked or root-caused."
+  },
+  {
+   "id": "claim_denial_and_rework_register_amounts_reconcile",
+   "type": "accuracy",
+   "selector": "denied_amount_eur,recovered_amount_eur,written_off_amount_eur,rework_action,closed_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Recovered plus written-off amounts are not negative and never exceed denied_amount_eur; closed_at is set only with a rework_action, and a WRITE_OFF closure carries a written-off amount; otherwise recovery and write-off figures misstate income."
+  }
+ ],
+ "ai_instructions": "One row per denial, updated in place; open while closed_at is null. Count with count distinct denial_id. A resubmission denied again is a new row with repeat_denial_flag = true: sum denied value at risk where it is false, never both rows. Amounts are euro flows. rework_owner_employee_id is personal data: answer by category, root cause, action and month, never by named staff.",
+ "ai_questions": "Which root-cause stages caused the most first-denied value in October 2026? | How many open denials are past their correction or appeal deadline, by denial category? | How many eligibility denials received this quarter had no coverage check recorded before the service?",
+ "ai_synonyms": "Denials Worklist; Denial Management Register; Claim Rejections Log; Denial and Appeal Tracker"
+}

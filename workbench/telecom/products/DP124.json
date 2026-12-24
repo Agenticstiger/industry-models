@@ -1,0 +1,290 @@
+{
+ "ref": "DP124",
+ "name": "Usage Suspense and Recycling Ledger",
+ "layer": "silver",
+ "schema_name": "usage_charging",
+ "table": "usage_suspense_and_recycling_ledger",
+ "domain": "Usage, Mediation and Charging",
+ "domain_code": "usage_charging",
+ "subdomain": "Mediation and Usage Control",
+ "capability": "holding every rejected usage record until it is rated, corrected or written off",
+ "value_stream": "Revenue",
+ "owner_team": "tc-charging",
+ "grain": "One row per usage record held in error by mediation or rating, from rejection through each recycling attempt to its resolution as rated, corrected, written off, non-chargeable or still open.",
+ "description": "A ledger of every usage record that mediation or rating held in error, from the moment it was rejected to its resolution: rated after recycling, corrected, written off, found non-chargeable, or still open. Each row names the stage that held it, the error code, the file it came from, the usage day, the number of recycling attempts, its estimated value at the expected tariff and the last date a charge can still be billed. It is the only place each held record is kept until its outcome is known.",
+ "business_value": "Without a ledger held records disappear: unrated usage is revenue the operator earned but never bills, and once its billing window closes the charge cannot be recovered, so the loss is written off unseen.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P6M",
+ "refresh": "hourly",
+ "consumers": [
+  "revenue-assurance-analysts",
+  "billing-operations"
+ ],
+ "standards": [
+  "TM Forum TMF635 Usage Management"
+ ],
+ "upstream_systems": "Derived in the lakehouse from usage status changes on the rated usage event stream (DP097), the mediated record stream (DP103) and the CDR file register (DP101); mediation-stage rejects come from the mediation platform's reject queue, which no R1 product holds",
+ "taxonomy_lineage": "Mediation (DP103), rating (DP097) and file register (DP101) -> DP124 -> DP123 and recovery work",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business",
+  "wholesale",
+  "iot"
+ ],
+ "derived": true,
+ "build_schedule": "20 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that opens a row when mediation rejects a record (mediation reject queue) or rating rejects an event (DP097 REJECTED), taking the stage and error code from the rejection. It counts each recycling attempt and closes the row when the record is rated, corrected, written off or found non-chargeable, setting resolved_ts. Rows are never deleted.",
+ "consumes": [
+  [
+   "DP097",
+   "Status changes of rated usage events (REJECTED, RECYCLED, RATED), which open, recycle or close a suspense row."
+  ]
+ ],
+ "partition_by": [
+  "usage_date"
+ ],
+ "columns": [
+  {
+   "name": "suspense_record_id",
+   "type": "STRING",
+   "pk": true,
+   "req": true,
+   "regex": "^SUS-[0-9]{8}-[0-9]{8}$",
+   "sens": "internal",
+   "desc": "Surrogate key of one held usage record: SUS-, the date it entered suspense as YYYYMMDD and an eight-digit sequence; kept for the life of the row through every recycling attempt.",
+   "bd": "The one key a suspense item carries into recovery work and the write-off approval, so a recycled record is never counted twice.",
+   "example": "SUS-20261201-00412877",
+   "syn": "suspense id; suspense record key"
+  },
+  {
+   "name": "mediated_record_id",
+   "type": "STRING",
+   "fk": "DP103.mediated_record_id",
+   "sens": "internal",
+   "desc": "Mediated Usage Record Stream (DP103) key of the normalised record held, null when the record was rejected before mediation emitted it.",
+   "bd": "Ties a held record back to the mediated record it came from, so its route and node can be read.",
+   "example": "MR-20261201-000000731244",
+   "syn": "mediated record; source record id"
+  },
+  {
+   "name": "usage_event_id",
+   "type": "STRING",
+   "fk": "DP097.usage_event_id",
+   "regex": "^UE-[0-9]{8}-[0-9]{12}$",
+   "sens": "internal",
+   "desc": "Rated Usage Event Stream (DP097) key of the usage event held, set when the rating function had received the event before it was held; null for mediation rejects.",
+   "bd": "Shows the priced event that was held, so its status history and any re-rating can be followed.",
+   "example": "UE-20261201-000000004821",
+   "syn": "usage event held; TMF635 usage id"
+  },
+  {
+   "name": "cdr_file_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP101.cdr_file_id",
+   "regex": "^CDF-[0-9]{8}-[0-9]{6}$",
+   "sens": "internal",
+   "desc": "CDR file (DP101) the held record arrived in, used to find the producing node of the record.",
+   "bd": "Shows which file and node a rejected record came from, so a faulty feed is traced rather than every rejection being searched for.",
+   "example": "CDF-20261201-000412",
+   "syn": "CDR file; batch id"
+  },
+  {
+   "name": "stage_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "MEDIATION",
+    "GUIDING",
+    "RATING"
+   ],
+   "sens": "internal",
+   "desc": "Stage that held the record: MEDIATION (decode or validation), GUIDING (line lookup) or RATING (tariff and allowance).",
+   "bd": "Sends each suspense item to the team that can fix it: mediation, the subscriber database or the tariff catalogue.",
+   "example": "RATING",
+   "syn": "stage; hold stage"
+  },
+  {
+   "name": "error_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "UNKNOWN_SUBSCRIBER",
+    "MISSING_TARIFF",
+    "DUPLICATE",
+    "INVALID_FIELD",
+    "LATE_RECORD"
+   ],
+   "sens": "internal",
+   "desc": "Reason the record was held: UNKNOWN_SUBSCRIBER, MISSING_TARIFF, DUPLICATE, INVALID_FIELD or LATE_RECORD.",
+   "bd": "Tells recovery work whether the fix is a new line, a missing tariff, a bad field or a record that arrived too late to bill.",
+   "example": "MISSING_TARIFF",
+   "syn": "error reason; hold reason"
+  },
+  {
+   "name": "record_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "VOICE",
+    "SMS",
+    "DATA_SESSION",
+    "IMS",
+    "IOT_NIDD",
+    "INTERCONNECT",
+    "ROAMING_INBOUND_PARTNER"
+   ],
+   "sens": "internal",
+   "desc": "Kind of usage record held: VOICE, SMS, DATA_SESSION, IMS, IOT_NIDD, INTERCONNECT or ROAMING_INBOUND_PARTNER, as DP103 classifies it.",
+   "bd": "Lets the suspense balance be grouped by service, matching the completeness balance in DP123.",
+   "example": "DATA_SESSION",
+   "syn": "record type; usage record class"
+  },
+  {
+   "name": "usage_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Usage day of the held record in the home network's local time, from the mediated event date or, for a mediation reject, the usage start of the file record; the time dimension and partition key.",
+   "bd": "The day the usage belongs to, which is what the completeness balance counts it under.",
+   "example": "2026-12-01",
+   "syn": "usage day; event date; held date"
+  },
+  {
+   "name": "estimated_value_eur",
+   "type": "DECIMAL(24,6)",
+   "range": ">= 0",
+   "range_msg": "an estimated charge is zero or more EUR",
+   "sens": "confidential",
+   "desc": "Charge the record would earn at the expected tariff, EUR ex VAT, to six decimals; null where the tariff is missing, which is itself the reason it is held.",
+   "bd": "The revenue at stake while the record is held; recovery work starts with the largest open values.",
+   "example": "0.420000",
+   "syn": "estimated value; expected charge; value at risk"
+  },
+  {
+   "name": "rejected_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the record entered suspense, from the stage's rejection status.",
+   "bd": "Starts the age of the held item, which decides its priority against the billing window.",
+   "example": "2026-12-01T08:14:22Z",
+   "syn": "entry time; suspense entry"
+  },
+  {
+   "name": "recycle_attempts",
+   "type": "INTEGER",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "a count of attempts is zero or more",
+   "sens": "internal",
+   "desc": "Number of times the record was resubmitted to mediation or rating without success.",
+   "bd": "A record that keeps failing points to a systemic fault rather than a one-off error, so it is escalated early.",
+   "example": "2",
+   "syn": "retries; recycle count"
+  },
+  {
+   "name": "suspense_resolution_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "OPEN",
+    "RECYCLED_RATED",
+    "CORRECTED",
+    "WRITTEN_OFF",
+    "NON_CHARGEABLE"
+   ],
+   "sens": "internal",
+   "desc": "Outcome of the held record: OPEN, RECYCLED_RATED, CORRECTED, WRITTEN_OFF or NON_CHARGEABLE; named apart from the trouble ticket resolution_code (DP263)",
+   "bd": "OPEN is revenue still at risk; the other values close the record and say how its value was settled.",
+   "example": "OPEN",
+   "syn": "suspense outcome; resolution status"
+  },
+  {
+   "name": "resolved_ts",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the record left suspense; null while suspense_resolution_code is OPEN.",
+   "bd": "Measures how long usage waited before it was billed, written off or found non-chargeable.",
+   "example": "2026-12-02T09:30:00Z",
+   "syn": "exit time; resolution time"
+  },
+  {
+   "name": "billing_window_expiry_date",
+   "type": "DATE",
+   "req": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last date a charge for the held record can still be billed under the operator's billing window.",
+   "bd": "The deadline for recovery: an open item past this date can no longer be billed and becomes a write-off.",
+   "example": "2027-06-01",
+   "syn": "billing window end; recovery deadline"
+  }
+ ],
+ "measures": [
+  {
+   "name": "suspense_record_count",
+   "agg": "count_distinct",
+   "expr": "suspense_record_id",
+   "desc": "Count of distinct held records; each record is one row, so a recycled record counts once."
+  },
+  {
+   "name": "estimated_value_total_eur",
+   "agg": "sum",
+   "expr": "estimated_value_eur",
+   "desc": "Estimated charges of the held records at the expected tariff, EUR ex VAT."
+  },
+  {
+   "name": "recycle_attempts_total",
+   "agg": "sum",
+   "expr": "recycle_attempts",
+   "desc": "Recycling attempts made across the held records, a measure of recovery effort."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_suspense_record_count",
+   "type": "simple",
+   "measure": "suspense_record_count",
+   "filter": "suspense_resolution_code = 'OPEN'",
+   "desc": "Records still held open in suspense, the workload for recovery."
+  },
+  {
+   "name": "open_suspense_value_eur",
+   "type": "simple",
+   "measure": "estimated_value_total_eur",
+   "filter": "suspense_resolution_code = 'OPEN'",
+   "desc": "Estimated value of open suspense, the revenue not yet billed."
+  },
+  {
+   "name": "written_off_value_eur",
+   "type": "simple",
+   "measure": "estimated_value_total_eur",
+   "filter": "suspense_resolution_code = 'WRITTEN_OFF'",
+   "desc": "Estimated value of usage written off from suspense, the revenue the operator gave up."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "open_rows_have_no_resolution_time",
+   "type": "accuracy",
+   "selector": "suspense_resolution_code,resolved_ts",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "resolved_ts is set exactly when suspense_resolution_code is not OPEN, so an open record is never aged as resolved."
+  }
+ ],
+ "ai_instructions": "One row per held record, updated in place as it is recycled or resolved: count distinct suspense_record_id and never add a resolved row to an open one. Report open value only where suspense_resolution_code is OPEN, and check billing_window_expiry_date before calling it recoverable. A row with no mediated_record_id was rejected before mediation emitted the record.",
+ "ai_questions": "How many usage records were still open in suspense on 30 November 2026, by stage? | What is the estimated value of open suspense records whose billing window expires before 31 January 2027? | How many held records were written off in November 2026, and what was their estimated value?",
+ "ai_synonyms": "Suspense Ledger; Usage Suspense; Recycling Queue; Rejected Usage Register"
+}

@@ -1,0 +1,373 @@
+{
+ "ref": "DP307",
+ "name": "Funder Contract Activity Position",
+ "layer": "silver",
+ "schema_name": "revenue",
+ "table": "funder_contract_activity_position",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Funder Contracts and International Income",
+ "capability": "monthly delivered against contracted activity and funding per funder contract",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per health system funder contract (DP293: FUNDER, CASE_BASED or GLOBAL_BUDGET) per service line per calendar month, year to date as at month end: service line rows hold coded activity delivered; one CONTRACT_LEVEL row per contract and month holds the contracted volume, value and fixed funding, the volume corridor and the uncoded estimate.",
+ "description": "Monthly position of each funder contract the health system bills, year to date: coded cases and case-mix points delivered on current coded versions (DP305) by service line, valued at the contract base rate, and on one CONTRACT_LEVEL row the contracted case-mix points, value and availability or budget funding phased to month end, the volume corridor and the discharges still uncoded with their estimated case mix. Finance, contract managers and the board steer the corridor here, not at year end.",
+ "business_value": "Without a monthly contract position the health system finds a case-mix shortfall or overrun only at the year-end settlement, when the corridor discount or clawback is already fixed, and the board cannot see how much income now rests on availability rather than cases.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "finance-controllers",
+  "revenue-cycle-teams",
+  "contract-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Contract"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived) from coded episodes, funder contracts, the DRG catalogue and inpatient stays; contracted figures are phased pro rata over the contract term, as no product yet holds an agreed monthly activity schedule",
+ "taxonomy_lineage": "DP305, DP293, DP296, DP047, DP006 -> DP307 -> funder contract reviews and the board's income position (no downstream product in this release); also read by DP308, DP404",
+ "derived": true,
+ "build_schedule": "0 6 5 * *",
+ "build_desc": "Monthly dbt model on Databricks, run on the 5th (the coding cut-off, a parameter) for the month just ended: sums current DP305 versions discharged in each contract term to month end by funder, the contract entity's hospitals and service line, values them at the DP293 base rate net of DP296 availability weights where availability is funded apart, phases DP293 contracted volume and fixed funding pro rata to the days of the term elapsed, and estimates uncoded DP047 discharges.",
+ "consumes": [
+  [
+   "DP305",
+   "Current coded versions discharged in the contract term up to month end and finalised by the cut-off: cases, case-mix points, service line, funder, billing hospital, DRG and grouper version."
+  ],
+  [
+   "DP293",
+   "Funder contract terms in force at month end: payment mechanism, base rate, contracted case-mix points, volume corridor, fixed funding, term dates and the contracting legal entity whose hospitals the contract covers."
+  ],
+  [
+   "DP296",
+   "Catalogue validity, so only versions grouped under the catalogue in force count as delivered, and availability weights, so case value excludes the part a reform pays as availability funding."
+  ],
+  [
+   "DP047",
+   "Discharged stays at the contract's hospitals with no current coded version and not merged into another case, counted as uncoded discharges at month end."
+  ]
+ ],
+ "sectors": [
+  "hospitals"
+ ],
+ "partition_by": [
+  "position_month"
+ ],
+ "unique": [
+  "contract_position_id",
+  "position_month",
+  "care_contract_id",
+  "service_line_code"
+ ],
+ "columns": [
+  {
+   "name": "contract_position_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Key of one position row: 'FCP-', the month as yyyymm, care_contract_id and service_line_code joined by hyphens, built from the natural key (no regex: service line codes are a local map)",
+   "bd": "A rebuilt month replaces its own rows instead of adding a second position, and every board figure traces to one contract, service line and month.",
+   "example": "FCP-202610-HCC-000214-RESPIRATORY_MEDICINE",
+   "syn": "position key; contract position"
+  },
+  {
+   "name": "position_month",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "Calendar month of the position, stored as its first day; every figure runs from the contract term start to the month's last day",
+   "bd": "Read one month at a time: each row is a year-to-date stock as at that month end, so months are compared with each other, never added.",
+   "example": "2026-10-01",
+   "syn": "position month; reporting month; month end"
+  },
+  {
+   "name": "care_contract_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP293.care_contract_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^HCC-[0-9]{6}$",
+   "desc": "Health System Care Contract Register (DP293) key of the FUNDER contract the activity is billed under; provider-side, never the payer's provider_contract_id",
+   "bd": "The contract whose base rate, volume corridor and availability funding the position is measured against; a contract's rows, CONTRACT_LEVEL included, add up to its total.",
+   "example": "HCC-000214",
+   "syn": "funder contract; care contract; budget agreement"
+  },
+  {
+   "name": "funder_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the funder: the contract's DP293 counterparty, matched to DP305 funder_organisation_id on each case",
+   "bd": "Groups positions by funder (statutory fund, regional authority, foreign or private insurer) without opening the confidential contract terms.",
+   "example": "ORG-000158",
+   "syn": "funder; payer; cost bearer"
+  },
+  {
+   "name": "payment_mechanism",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CASE_BASED",
+    "GLOBAL_BUDGET"
+   ],
+   "desc": "Payment mechanism of the contract from DP293, the two of its values this product covers: income per case-mix point, or a global budget with indicative case-mix",
+   "bd": "CASE_BASED positions are income valued at the base rate; GLOBAL_BUDGET positions track activity against the indicative volume, with the budget in fixed_funding_ytd_eur and no case value.",
+   "example": "CASE_BASED",
+   "syn": "payment mechanism; payment model"
+  },
+  {
+   "name": "service_line_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Service line or service group of the cases, as DP305 assigns it; CONTRACT_LEVEL on the one row per contract and month that holds the contracted figures, the corridor and uncoded discharges",
+   "bd": "Shows which services drive delivered activity; internal here as the rows hold no person. Contracted figures sit on CONTRACT_LEVEL, so a contract's delivery is read over all its rows.",
+   "example": "RESPIRATORY_MEDICINE",
+   "syn": "service line; service group"
+  },
+  {
+   "name": "unit_price_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A contract base rate cannot be negative",
+   "desc": "Contract base rate per case-mix point in euro, DP293 unit_price_eur of the version in force at month end; null for GLOBAL_BUDGET contracts",
+   "bd": "The price points are valued at; a base rate amended mid-year reprices the whole term to date, so value can move with no change in activity.",
+   "example": "4318.60",
+   "syn": "base rate; unit price; case-mix point price"
+  },
+  {
+   "name": "delivered_cases_ytd",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Delivered cases cannot be negative",
+   "desc": "Billable cases discharged from the term start to month end with a current DP305 version finalised by the cut-off, in this contract and service line; zero on CONTRACT_LEVEL rows",
+   "bd": "Coded activity delivered under the contract; with the uncoded estimate it shows the real volume before the corridor is tested.",
+   "example": "1102",
+   "syn": "delivered cases; actual cases to date"
+  },
+  {
+   "name": "contracted_case_mix_points_ytd",
+   "type": "DECIMAL(14,4)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Contracted case-mix points cannot be negative",
+   "desc": "On CONTRACT_LEVEL rows: DP293 contracted_activity_volume phased pro rata to the days of the contract term elapsed at month end; null on service line rows",
+   "bd": "The plan the volume corridor is tested around: a contract's delivered points over its contracted points is the position the board and the funder negotiate on.",
+   "example": "2264.1800",
+   "syn": "planned case-mix; contracted weighted activity"
+  },
+  {
+   "name": "volume_corridor_pct",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "On CONTRACT_LEVEL rows: DP293 volume_corridor_pct of the contract version in force at month end; null on service line rows and for contracts with no volume clause",
+   "bd": "Turns the delivery share into a verdict: delivered plus estimated uncoded points outside 100 percent plus or minus this band means a discount or clawback at settlement.",
+   "example": "2.00",
+   "syn": "volume corridor; tolerance band",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "The volume corridor is a percentage from 0 to 100"
+  },
+  {
+   "name": "delivered_case_mix_points_ytd",
+   "type": "DECIMAL(14,4)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Delivered case-mix points cannot be negative",
+   "desc": "Sum of DP305 relative_weight_effective over the current coded versions counted in delivered_cases_ytd",
+   "bd": "Weighted activity delivered: recoding after queries raises it and payer audit corrections lower it, so it can move for months already reported.",
+   "example": "2118.5200",
+   "syn": "delivered case-mix; actual weighted activity"
+  },
+  {
+   "name": "uncoded_discharge_estimate",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Uncoded discharges cannot be negative",
+   "desc": "On CONTRACT_LEVEL rows: DP047 discharges to month end with no current DP305 version and not merged, allocated to the contract by its hospitals' funder mix of the last three months; else null",
+   "bd": "The coding backlog behind the position: a month looks under-delivered until these are coded, so the corridor test adds their estimated points.",
+   "example": "214",
+   "syn": "uncoded discharges; coding backlog; not yet coded"
+  },
+  {
+   "name": "estimated_uncoded_case_mix_points",
+   "type": "DECIMAL(14,4)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Estimated case-mix points cannot be negative",
+   "desc": "uncoded_discharge_estimate times the contract's case-mix index to date (its delivered points over delivered cases); null on service line rows",
+   "bd": "Weighted activity still to be coded: an estimate for steering and accruals, never income or a figure to bill.",
+   "example": "411.3936",
+   "syn": "uncoded case-mix estimate; unbilled weighted activity"
+  },
+  {
+   "name": "contracted_value_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A contracted value cannot be negative",
+   "desc": "On CONTRACT_LEVEL rows of CASE_BASED contracts: contracted_case_mix_points_ytd times unit_price_eur, in euro; null on service line rows and for GLOBAL_BUDGET contracts",
+   "bd": "Case-based income the contract plans to date: the baseline a volume settlement is negotiated from.",
+   "example": "9778087.75",
+   "syn": "contracted value; planned case income"
+  },
+  {
+   "name": "delivered_value_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A delivered value cannot be negative",
+   "desc": "Delivered points, less the DP296 availability weights of the counted cases where availability is funded apart, times unit_price_eur, in euro, before settlement; null for GLOBAL_BUDGET",
+   "bd": "Case-based income earned to date at contract prices; the corridor discount or clawback is settled on the contract total, so no service line carries it.",
+   "example": "9149040.47",
+   "syn": "delivered value; case income to date"
+  },
+  {
+   "name": "fixed_funding_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Fixed funding cannot be negative",
+   "desc": "On CONTRACT_LEVEL rows: DP293 fixed_funding_eur phased pro rata to the days of the term elapsed (availability, reserve, block or global budget funding); null on service line rows",
+   "bd": "Income that holds when cases fall; set beside delivered value it shows how far funding has moved from cases to availability under a funding reform.",
+   "example": "52083333.33",
+   "syn": "availability funding to date; fixed funding; reserve funding"
+  }
+ ],
+ "measures": [
+  {
+   "name": "funder_contract_count",
+   "agg": "count_distinct",
+   "expr": "care_contract_id",
+   "desc": "Count of distinct funder contracts with a position in the selected month."
+  },
+  {
+   "name": "contracted_case_mix_points_total",
+   "agg": "sum",
+   "expr": "contracted_case_mix_points_ytd",
+   "non_additive": true,
+   "desc": "Contracted case-mix points to date across rows at one month end; a year-to-date stock, never summed across months."
+  },
+  {
+   "name": "delivered_case_mix_points_total",
+   "agg": "sum",
+   "expr": "delivered_case_mix_points_ytd",
+   "non_additive": true,
+   "desc": "Delivered case-mix points to date across rows at one month end; never summed across months."
+  },
+  {
+   "name": "uncoded_case_mix_points_total",
+   "agg": "sum",
+   "expr": "estimated_uncoded_case_mix_points",
+   "non_additive": true,
+   "desc": "Estimated case-mix points of uncoded discharges at one month end; an estimate, never summed across months."
+  },
+  {
+   "name": "delivered_cases_total",
+   "agg": "sum",
+   "expr": "delivered_cases_ytd",
+   "non_additive": true,
+   "desc": "Delivered coded cases to date across rows at one month end; never summed across months."
+  },
+  {
+   "name": "uncoded_discharges_total",
+   "agg": "sum",
+   "expr": "uncoded_discharge_estimate",
+   "non_additive": true,
+   "desc": "Estimated uncoded discharges at one month end across contracts; never summed across months."
+  },
+  {
+   "name": "delivered_value_total_eur",
+   "agg": "sum",
+   "expr": "delivered_value_ytd_eur",
+   "non_additive": true,
+   "desc": "Case income to date at contract prices across rows at one month end, in euro; never summed across months."
+  },
+  {
+   "name": "contracted_value_total_eur",
+   "agg": "sum",
+   "expr": "contracted_value_ytd_eur",
+   "non_additive": true,
+   "desc": "Contracted case income to date across rows at one month end, in euro; never summed across months."
+  },
+  {
+   "name": "fixed_funding_total_eur",
+   "agg": "sum",
+   "expr": "fixed_funding_ytd_eur",
+   "non_additive": true,
+   "desc": "Availability, reserve, block and budget funding to date across rows at one month end, in euro; never summed across months."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "case_mix_delivery_share",
+   "type": "ratio",
+   "numerator": "delivered_case_mix_points_total",
+   "denominator": "contracted_case_mix_points_total",
+   "desc": "Delivered against contracted case-mix points at one month end, per contract over all its rows (contracted points sit on CONTRACT_LEVEL); compare it with 100 percent plus or minus volume_corridor_pct."
+  },
+  {
+   "name": "uncoded_case_mix_share",
+   "type": "ratio",
+   "numerator": "uncoded_case_mix_points_total",
+   "denominator": "contracted_case_mix_points_total",
+   "desc": "Estimated uncoded case-mix points as a share of contracted points at one month end; added to the delivery share it gives the expected position once coding catches up."
+  },
+  {
+   "name": "case_based_income_to_date_eur",
+   "type": "simple",
+   "measure": "delivered_value_total_eur",
+   "filter": "payment_mechanism = 'CASE_BASED'",
+   "desc": "Case-based income earned to date at contract prices on case-based funder contracts at one month end, by funder and service line, before volume settlement."
+  },
+  {
+   "name": "availability_funding_to_date_eur",
+   "type": "simple",
+   "measure": "fixed_funding_total_eur",
+   "desc": "Availability, reserve, block and budget funding earned to date at one month end, by funder and contract: the part of income that does not move with cases."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "contract_position_key_and_contract_level_rows",
+   "type": "accuracy",
+   "selector": "contract_position_id,position_month,care_contract_id,service_line_code,contracted_case_mix_points_ytd,volume_corridor_pct,fixed_funding_ytd_eur,uncoded_discharge_estimate,estimated_uncoded_case_mix_points",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "contract_position_id equals 'FCP-' + yyyymm of position_month + '-' + care_contract_id + '-' + service_line_code and the natural key is unique; contracted points, the corridor, fixed funding and the uncoded estimate are set on CONTRACT_LEVEL rows only, so the plan and the backlog are never counted twice."
+  },
+  {
+   "id": "contract_position_reconciles_to_coded_cases",
+   "type": "accuracy",
+   "selector": "position_month,care_contract_id,delivered_cases_ytd,delivered_case_mix_points_ytd",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Per position_month, delivered cases and points summed over all contracts equal the current DP305 versions finalised by the cut-off, discharged in the contract terms, whose funder holds a FUNDER contract in force; a gap means a case is counted under two contracts or none."
+  }
+ ],
+ "ai_instructions": "Each row is a year-to-date stock as at month end: read one position_month and never add months. A contract's position is the sum of all its rows: contracted figures, corridor and uncoded estimates sit on CONTRACT_LEVEL, delivered activity on service lines. Uncoded figures are estimates, never income. Base rates and values are confidential: give totals and shares by funder and contract, no prices.",
+ "ai_questions": "What share of contracted case-mix points had each funder contract delivered by the end of October 2026, and how much more is still uncoded? | Which funder contracts would fall outside their volume corridor at the latest month end once uncoded discharges are counted? | How much availability funding against case-based income has the health system earned this year to date, by funder?",
+ "ai_synonyms": "Contract Activity Position; Funder Contract Position; Activity Against Contract; Case-Mix Plan Tracking; Volume Corridor Position"
+}

@@ -1,0 +1,259 @@
+{
+ "ref": "DP036",
+ "name": "Appointment Reminder and Response Log",
+ "layer": "bronze",
+ "schema_name": "access",
+ "table": "appointment_reminder_and_response_log",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Booking and Clinic Scheduling",
+ "capability": "reminders and booking messages sent to patients, with their delivery and replies",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per reminder or booking message sent for an appointment, with the delivery report and the patient's reply merged into the same row as they arrive",
+ "description": "Log of each reminder or booking message sent to a patient about an appointment, one row per message from the scheduling system's messaging gateway, with the delivery report and the patient's reply merged in as they arrive: channel, template code, reminder sequence, delivery result, reply and language. Its cvm-marketing equivalent is the outbound communication record (DP068); this product never carries that key. Wording never names a clinic that would reveal a restricted category.",
+ "business_value": "Without it no one can tell a patient who never got the reminder from one who ignored it, so failed contact details look like no-shows, reminders are not tuned by channel or timing, and cancel requests reach the clinic too late to refill.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "patient-administration",
+  "capacity-planners",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Communication",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.scheduling.appointment-reminder.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Scheduling system reminder and messaging gateway events, sent and reply status (streaming over Redpanda)",
+ "taxonomy_lineage": "Scheduling systems -> DP036 -> no downstream product yet; also read by DP062",
+ "sectors": [
+  "outpatient",
+  "primary-care",
+  "hospitals"
+ ],
+ "columns": [
+  {
+   "name": "reminder_message_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RM-[0-9]{12}$",
+   "desc": "Key minted by the messaging gateway when a reminder or booking message is queued for sending; the patient's reply is held on the same row",
+   "bd": "One key per message lets a reminder and its reply count once, so reach is measured against messages actually sent.",
+   "example": "RM-202611040001",
+   "syn": "message id; reminder id; reminder key"
+  },
+  {
+   "name": "appointment_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP026.appointment_id",
+   "regex": "^AP-[0-9]{11}$",
+   "desc": "Appointment Register (DP026) key of the appointment the message is about (FHIR Appointment.id)",
+   "bd": "Links each reminder to the booking, so reach and replies are read against whether the patient came.",
+   "example": "AP-20261104882",
+   "syn": "appointment; booking id"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "fk": "DP010.patient_id",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the recipient patient (FHIR Communication.recipient)",
+   "bd": "Shows whether this person was reached at all; follow DP010 merges to the survivor before counting people.",
+   "example": "PT-0004823117",
+   "syn": "recipient; patient"
+  },
+  {
+   "name": "reminder_channel",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SMS",
+    "APP_NOTIFICATION",
+    "EMAIL",
+    "LETTER",
+    "AUTOMATED_CALL"
+   ],
+   "desc": "Channel the message was sent by: SMS, APP_NOTIFICATION, EMAIL, LETTER or AUTOMATED_CALL",
+   "bd": "Reach differs sharply by channel; the reminder mix is set on these counts, and a letter is the fallback when no digital contact works.",
+   "example": "SMS",
+   "syn": "message channel; reminder channel"
+  },
+  {
+   "name": "message_template_code",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Code of the message template from the scheduling system's template library; a restricted service is sent under a generic template, so the restriction is applied and not shown",
+   "bd": "Shows which wording was used, so the rule that no restricted clinic name reaches a patient's phone or post can be audited against what was sent.",
+   "example": "TPL-APPT-GENERIC-01",
+   "syn": "template; message template"
+  },
+  {
+   "name": "reminder_number",
+   "type": "INTEGER",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Reminder numbers start at 1",
+   "desc": "Position of this message in the reminder sequence for the appointment: 1 for the first reminder or booking confirmation, 2 for the next, and so on",
+   "bd": "Shows whether the first reminder, a second chase or a last call was ignored; reply rates fall off quickly after the first message.",
+   "example": "1",
+   "syn": "reminder sequence; reminder order"
+  },
+  {
+   "name": "lead_time_hours",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Whole hours from sent_at to the appointment's scheduled start; negative when a message is sent after the start",
+   "bd": "Shows whether a reminder came too early to be remembered or too late to act on, the input to the reminder schedule.",
+   "example": "72",
+   "syn": "hours before appointment; lead hours"
+  },
+  {
+   "name": "sent_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the message was handed to the sending channel",
+   "bd": "Dates reach and replies, and anchors the lead time before the appointment.",
+   "example": "2026-11-01T08:00:00Z",
+   "syn": "send time; sent time"
+  },
+  {
+   "name": "sent_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day of sent_at; the as-of date of the message and the partition key",
+   "bd": "Counts messages by the clinic's calendar day, so a reminder sent at 23:30 is not counted on the next day.",
+   "example": "2026-11-01",
+   "syn": "send day; reminder date"
+  },
+  {
+   "name": "delivery_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SENT",
+    "DELIVERED",
+    "FAILED",
+    "BOUNCED"
+   ],
+   "desc": "Delivery result reported by the channel provider: SENT (handed to the channel, no delivery report yet), DELIVERED, FAILED (the channel refused the message) or BOUNCED (accepted, then returned undelivered); the row is merged as each report arrives",
+   "bd": "A failed or bounced reminder means the patient was never told, so it is a contact-details problem to fix, not a missed appointment to blame on the patient.",
+   "example": "DELIVERED",
+   "syn": "delivery result; send outcome"
+  },
+  {
+   "name": "reminder_response_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CONFIRMED",
+    "CANCEL_REQUESTED",
+    "REBOOK_REQUESTED",
+    "NONE"
+   ],
+   "desc": "The patient's reply to this message: CONFIRMED, CANCEL_REQUESTED, REBOOK_REQUESTED, or NONE when no reply came",
+   "bd": "A cancel request is a slot the clinic can refill; a NONE reply to a delivered reminder is an early warning of a missed attendance.",
+   "example": "CANCEL_REQUESTED",
+   "syn": "reply type; response"
+  },
+  {
+   "name": "responded_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) of the patient's reply; null when reminder_response_type is NONE",
+   "bd": "How long before the appointment the patient replied decides whether a freed slot can still be offered to the waiting list.",
+   "example": "2026-11-02T18:14:00Z",
+   "syn": "reply time; responded time"
+  },
+  {
+   "name": "language_code",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "language_code",
+   "desc": "BCP 47 language tag of the message wording, for example en or ro, matching the patient's preferred language on DP010",
+   "bd": "Shows whether reminders reach patients in their own language, the basis for interpreter and translation requests.",
+   "example": "en",
+   "syn": "message language; wording language",
+   "regex": "^[a-z]{2,3}(-[A-Z]{2})?$"
+  }
+ ],
+ "partition_by": [
+  "sent_date"
+ ],
+ "measures": [
+  {
+   "name": "reminder_count",
+   "agg": "count_distinct",
+   "expr": "reminder_message_id",
+   "desc": "Count of distinct reminder or booking messages; one appointment has several, so never read it as a count of appointments."
+  },
+  {
+   "name": "patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Distinct patients sent a message in the filter; a patient may get several messages, so never add it across channels."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "delivered_reminder_count",
+   "type": "simple",
+   "measure": "reminder_count",
+   "filter": "delivery_status = 'DELIVERED'",
+   "desc": "Messages that reached the channel; the base for reply rates, so undelivered messages are not counted as ignored."
+  },
+  {
+   "name": "reply_count",
+   "type": "simple",
+   "measure": "reminder_count",
+   "filter": "delivery_status = 'DELIVERED' AND reminder_response_type <> 'NONE'",
+   "desc": "Delivered messages that got a reply of any kind: confirmed, cancel requested or rebook requested."
+  },
+  {
+   "name": "reply_share",
+   "type": "ratio",
+   "numerator": "reply_count",
+   "denominator": "delivered_reminder_count",
+   "desc": "Share of delivered messages that got a reply, by channel, reminder number and month; the reminder response indicator."
+  },
+  {
+   "name": "cancel_request_count",
+   "type": "simple",
+   "measure": "reminder_count",
+   "filter": "reminder_response_type = 'CANCEL_REQUESTED'",
+   "desc": "Messages answered with a cancel request; each is a slot to refill before the appointment time."
+  }
+ ],
+ "ai_instructions": "One row per message with its reply on the same row: count distinct reminder_message_id, never appointments. Base reply rates on delivered messages only, since a failed or bounced reminder was never received. patient_id is personal data: answer with counts by reminder_channel, reminder_number and reminder_response_type, suppressing cells below 10.",
+ "ai_questions": "What share of delivered reminders got a reply in October 2026, by channel? | How many reminders failed or bounced in the last 30 days, by channel? | How many cancel requests came by reply to a reminder in September 2026, by reminder number?",
+ "ai_synonyms": "Appointment Reminder Log; Reminder Response Register; Booking Message Log"
+}

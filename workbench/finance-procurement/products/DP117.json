@@ -1,0 +1,343 @@
+{
+ "ref": "DP117",
+ "name": "Funder Income Reconciliation",
+ "layer": "silver",
+ "schema_name": "revenue_receivables",
+ "table": "funder_income_reconciliation",
+ "domain": "Revenue, Receivables and Credit",
+ "domain_code": "revenue-receivables",
+ "subdomain": "Industry Income and Settlements",
+ "product_kind": "overlay",
+ "industry_scope": "health-care",
+ "sectors": [
+  "health-care"
+ ],
+ "capability": "reconcile funder contract income to activity, billing, cash and the accrual",
+ "value_stream": "Earn It, Collect It",
+ "owner_team": "fin-order-to-cash",
+ "grain": "One row per health system funder contract (CASE_BASED or GLOBAL_BUDGET) and calendar month end, year to date: contracted, coded delivered and uncoded estimated activity value, fixed funding, activity outside the volume corridor and its booked settlement, billed, received, disputed and accrued income.",
+ "description": "Month-end reconciliation of each health system funder contract: contracted value, coded activity delivered, uncoded activity estimated, fixed and availability funding, activity outside the volume corridor and the settlement booked for it, then billed, received, disputed and accrued income. It ties the funder's activity position to billing, cash and the ledger accrual: the evidence for IFRS 15 variable consideration and for the public service compensation accounts.",
+ "business_value": "Without it funder income is accrued from activity no one has tied to billing and cash, uncoded discharges are missed or counted twice, and corridor clawbacks surface only at the year-end settlement, too late for the accounts the health system signs.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "financial-controllers",
+  "accounting-teams",
+  "accounts-receivable-teams",
+  "fpa-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "IFRS 15 Revenue from Contracts with Customers",
+  "Decision 2012/21/EU (public service compensation)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived) from the funder contract activity anchor, the customer account and invoice anchors, payer remittances, receivable open items and the general ledger",
+ "taxonomy_lineage": "DP201, DP185, DP186, DP110, DP109, DP006 -> DP117 -> health-care DP308 (equivalent, frozen R2)",
+ "derived": true,
+ "build_schedule": "0 7 6 * *",
+ "build_desc": "Monthly dbt model on Databricks after the DP201 load: totals each funder contract's DP201 rows for the month, values uncoded points at the base rate, compares delivered plus uncoded points with the corridor, finds the payer account in DP185, sums its DP186 invoices less credit notes and DP110 remittance lines over the term, takes its disputed open items from DP109 and links the booked month-end entry (DP006).",
+ "consumes": [
+  [
+   "DP201",
+   "Funder contract activity rows for the month: contracted points and value, delivered value by service line, uncoded points, fixed funding, base rate and volume corridor"
+  ],
+  [
+   "DP185",
+   "Payer account of each funder contract (source_register_code 'health-care DP293', source_record_ref the care_contract_id), on which billing, cash and open items are held"
+  ],
+  [
+   "DP186",
+   "Invoices and credit notes issued on the payer account during the contract term, for billed to date"
+  ],
+  [
+   "DP110",
+   "Payer remittance lines on the payer account (claim settlements, budget instalments, advances, recovery offsets), for received to date"
+  ],
+  [
+   "DP109",
+   "Open receivable items of the payer account in dispute at month end, for the disputed amount"
+  ]
+ ],
+ "partition_by": [
+  "position_month"
+ ],
+ "columns": [
+  {
+   "name": "funder_income_position_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^FIP-[0-9]{6}-HCC-[0-9]{6}$",
+   "desc": "Position key minted by the build: FIP-, the month as yyyymm and the care_contract_id; one per funder contract and month end",
+   "bd": "One key per contract and month end lets a re-run of the close replace the month's position instead of adding a second accrual.",
+   "example": "FIP-202610-HCC-000214",
+   "syn": "funder income position; contract month key"
+  },
+  {
+   "name": "care_contract_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^HCC-[0-9]{6}$",
+   "desc": "Health System Care Contract Register (health-care DP293) key of the FUNDER contract, as DP201 carries it; a plain attribute, because the health pack owns it",
+   "bd": "The contract whose volumes, base rate and corridor set the income and that the funder settles at year end, so every figure here reconciles contract by contract.",
+   "example": "HCC-000214",
+   "syn": "funder contract; care contract; activity contract"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP184.legal_entity_id",
+   "desc": "Legal Entity Anchor (DP184) key of the health system entity party to the contract, as DP201 holds it",
+   "bd": "The entity that earns and books the funder income; its controller signs off the month-end accrual and the public service compensation accounts.",
+   "example": "LE-529900T8BM49AURSDO55",
+   "syn": "entity; hospital entity; health system entity"
+  },
+  {
+   "name": "position_month",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "Calendar month of the position stored as its first day (DP201 position_month); year-to-date figures run from the contract term start to the month's last day",
+   "bd": "The month end being closed; figures are cumulative, so each month replaces the last rather than adding to it.",
+   "example": "2026-10-01",
+   "syn": "month; position month; month end"
+  },
+  {
+   "name": "payment_mechanism",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CASE_BASED",
+    "GLOBAL_BUDGET"
+   ],
+   "desc": "Payment mechanism from DP201: CASE_BASED (income per case-mix point at the base rate) or GLOBAL_BUDGET (a fixed budget paid in instalments)",
+   "bd": "Sets how income is earned: case-based income follows activity and the corridor, a global budget is earned over time and activity variances do not move it.",
+   "example": "CASE_BASED",
+   "syn": "payment mechanism; funding model"
+  },
+  {
+   "name": "contracted_value_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A contracted value cannot be negative",
+   "desc": "Contracted case-mix points to date times the base rate, in euro, from DP201's CONTRACT_LEVEL row; null for GLOBAL_BUDGET contracts",
+   "bd": "What the funder agreed to buy to date: the yardstick for over- and under-performance and the base the volume corridor is set around.",
+   "example": "9778087.75",
+   "syn": "contracted value; contract value to date"
+  },
+  {
+   "name": "delivered_value_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A delivered value cannot be negative",
+   "desc": "Coded activity delivered to date at the base rate, before corridor settlement, in euro: DP201 delivered_value_ytd_eur summed over the contract's service line rows; null for GLOBAL_BUDGET",
+   "bd": "Income earned on finalised coding; against contracted value it shows whether the hospital is heading above or below its corridor.",
+   "example": "9149040.47",
+   "syn": "delivered value; coded activity income"
+  },
+  {
+   "name": "uncoded_estimate_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An uncoded estimate cannot be negative",
+   "desc": "Discharges to month end not yet coded, valued as DP201 estimated_uncoded_case_mix_points times unit_price_eur, in euro; null for GLOBAL_BUDGET",
+   "bd": "Income earned but not yet countable, an estimate that falls as coding completes: leaving it out understates income, keeping it after coding counts it twice.",
+   "example": "1776644.40",
+   "syn": "uncoded activity estimate; uncoded income accrual"
+  },
+  {
+   "name": "fixed_funding_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Fixed funding cannot be negative",
+   "desc": "Availability, reserve, block or global budget funding phased pro rata to the term elapsed, in euro, from DP201's CONTRACT_LEVEL row; null when the contract has none",
+   "bd": "Income that does not depend on activity and is earned over time; for a global budget it is the whole income, and the corridor never moves it.",
+   "example": "1041666.67",
+   "syn": "fixed funding; availability funding; budget income"
+  },
+  {
+   "name": "corridor_excess_value_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "Delivered plus uncoded points beyond contracted points to date times (1 plus or minus volume_corridor_pct), at the base rate, in euro: positive above, negative below, zero within; null for GLOBAL_BUDGET",
+   "bd": "Income exposed to the contract's settlement terms: above the corridor it may be clawed back or paid at a lower rate, below it funding may be cut.",
+   "example": "952035.37",
+   "syn": "corridor exposure; over-performance value; volume variance"
+  },
+  {
+   "name": "corridor_settlement_provision_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "Settlement the controller booked for activity outside the corridor in the month-end entry (journal_entry_id), in euro: negative reduces income, positive adds it; null until booked; never computed here",
+   "bd": "The judgement auditors test against the corridor exposure; the build assumes no rate, because settlement terms beyond the corridor percentage are not yet held in data.",
+   "example": "-480000.00",
+   "syn": "corridor provision; clawback provision; volume settlement estimate"
+  },
+  {
+   "name": "billed_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Net amount of invoices less credit notes issued on the contract's payer account (DP185) from the term start to month end, in euro, from DP186; zero when nothing was billed",
+   "bd": "What the hospital has asked the funder to pay; recognised income above it is accrued income, and billing above it is income billed in advance.",
+   "example": "8912450.30",
+   "syn": "billed income; invoiced to date"
+  },
+  {
+   "name": "received_ytd_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Cash from the funder for the term to month end, in euro: claim settlements, budget instalments and advances less recovery offsets (DP110); INTEREST lines excluded as finance income",
+   "bd": "The cash side of the reconciliation: billed but unpaid is the funder receivable, and instalments paid ahead of activity are income received in advance.",
+   "example": "8105220.75",
+   "syn": "received income; funder cash to date"
+  },
+  {
+   "name": "accrued_income_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Delivered, uncoded and fixed income plus the booked corridor settlement, less billed to date (less received where a budget is paid without invoices), in euro; negative is deferred income",
+   "bd": "The month-end accrual the ledger must hold for the contract: positive is income earned but not billed, negative is income billed or paid ahead of being earned.",
+   "example": "2574901.24",
+   "syn": "accrued income; unbilled funder income; income accrual"
+  },
+  {
+   "name": "disputed_open_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A disputed open amount cannot be negative",
+   "desc": "Open amount at month end of the payer account's receivable items in dispute (DP109 items with in_dispute_flag true), in euro; zero when none",
+   "bd": "Billed income the funder contests or has denied: it may need a credit note or an allowance and must not be counted as cash to come.",
+   "example": "186420.55",
+   "syn": "disputed receivable; denied claims open"
+  },
+  {
+   "name": "journal_entry_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP006.journal_entry_id",
+   "desc": "Journal Entry Header (DP006) key of the month-end entry that booked the contract's accrued income and corridor settlement; null until booked; its preparer and approver are on DP006",
+   "bd": "Ties the reconciliation to the books, so the controller's sign-off and the posted accrual can be checked against the position computed here (protection rule D6).",
+   "example": "JE-LDG-DE01-0L-2026-1900004127",
+   "syn": "accrual entry; journal entry"
+  }
+ ],
+ "measures": [
+  {
+   "name": "funder_contract_count",
+   "agg": "count_distinct",
+   "expr": "care_contract_id",
+   "desc": "Count of distinct funder contracts in the selected month."
+  },
+  {
+   "name": "contracted_value_total_eur",
+   "agg": "sum",
+   "expr": "contracted_value_ytd_eur",
+   "non_additive": true,
+   "desc": "Contracted value to date across contracts at one month end, in euro; year to date, never summed across months."
+  },
+  {
+   "name": "delivered_value_total_eur",
+   "agg": "sum",
+   "expr": "delivered_value_ytd_eur",
+   "non_additive": true,
+   "desc": "Coded delivered value to date across contracts at one month end, in euro; never summed across months."
+  },
+  {
+   "name": "uncoded_estimate_total_eur",
+   "agg": "sum",
+   "expr": "uncoded_estimate_eur",
+   "non_additive": true,
+   "desc": "Uncoded activity estimate across contracts at one month end, in euro; never summed across months."
+  },
+  {
+   "name": "corridor_excess_total_eur",
+   "agg": "sum",
+   "expr": "corridor_excess_value_eur",
+   "non_additive": true,
+   "desc": "Activity value outside the corridor at one month end, in euro; filter by sign, since excess and shortfall offset."
+  },
+  {
+   "name": "accrued_income_total_eur",
+   "agg": "sum",
+   "expr": "accrued_income_eur",
+   "non_additive": true,
+   "desc": "Accrued (positive) less deferred (negative) funder income at one month end, in euro; never summed across months."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "accrued_funder_income_eur",
+   "type": "simple",
+   "measure": "accrued_income_total_eur",
+   "filter": "accrued_income_eur > 0",
+   "desc": "Funder income earned but not billed at one month end, by entity: the accrual the ledger must hold and the controller signs off."
+  },
+  {
+   "name": "above_corridor_value_eur",
+   "type": "simple",
+   "measure": "corridor_excess_total_eur",
+   "filter": "corridor_excess_value_eur > 0",
+   "desc": "Activity value above the volume corridor at one month end: the income at risk of clawback at the year-end settlement."
+  },
+  {
+   "name": "delivery_to_contract_share",
+   "type": "ratio",
+   "numerator": "delivered_value_total_eur",
+   "denominator": "contracted_value_total_eur",
+   "desc": "Coded delivered value over contracted value to date for case-based contracts; a ratio of totals, never an average of contract shares."
+  },
+  {
+   "name": "uncoded_to_coded_value_ratio",
+   "type": "ratio",
+   "numerator": "uncoded_estimate_total_eur",
+   "denominator": "delivered_value_total_eur",
+   "desc": "Uncoded estimate over coded delivered value at one month end: the coding backlog behind the income estimate."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "funder_income_accrual_arithmetic",
+   "type": "accuracy",
+   "selector": "payment_mechanism,delivered_value_ytd_eur,uncoded_estimate_eur,fixed_funding_ytd_eur,corridor_settlement_provision_eur,billed_ytd_eur,received_ytd_eur,accrued_income_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "accrued_income_eur equals delivered, uncoded and fixed income (nulls as zero) plus corridor_settlement_provision_eur less billed_ytd_eur, or less received_ytd_eur on a GLOBAL_BUDGET contract with no invoices, to the cent."
+  }
+ ],
+ "ai_instructions": "One row per funder contract and month: figures are year to date, so read one position_month and never add months. accrued_income_eur is signed (negative is deferred income). corridor_excess_value_eur is exposure at the base rate, not a provision; the settlement is the controller's booked estimate. The agent explains gaps and proposes accruals; a named controller decides what is booked.",
+ "ai_questions": "Which funder contracts were above their volume corridor at the October 2026 month end, and by how much? | How much funder income was accrued but not billed at that month end, by legal entity? | How large is the uncoded activity estimate this month compared with coded delivered activity?",
+ "ai_synonyms": "Funder Income Position; Contract Income Reconciliation; Activity Income Accrual; Corridor Position; Payer Contract Reconciliation"
+}

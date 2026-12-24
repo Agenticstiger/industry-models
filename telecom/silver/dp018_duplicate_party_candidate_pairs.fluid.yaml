@@ -1,0 +1,769 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP018 | Customer and Party
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic telco.mdm.duplicate-candidate.v1 -> Databricks Unity Catalog tc_silver.customer.duplicate_party_candidate_pairs (Delta)
+# Lineage   : Party matching run -> DP018 (fk DP003, DP010) -> steward queue and customer data quality (DP025)
+# Grain     : One row per candidate duplicate pair of parties found by a matching run, at its current stewardship status, with its score and the merge decision that resolved it, if any.
+# Standards : TM Forum SID Party; TM Forum TMF632 Party Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_customer.duplicate_party_candidate_pairs_v1
+name: Duplicate Party Candidate Pairs
+description: 'Stewardship queue of every pair of party records a matching run suspects to be one person or organisation:
+  the two party keys, the rule and its score, the attributes that agreed, whether one side has a protection need,
+  the status (OPEN, MERGED, REJECTED or DEFERRED), the dates found and resolved, and the merge decision that resolved
+  it. Every merge is also recorded in the merge log (DP010). It shows the duplicate backlog and how fast it clears.'
+domain: Customer and Party
+tags:
+- telecom
+- silver
+- domain-aggregated
+- customer
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp018
+  taxonomy-domain: customer
+  industry: telecom
+  layer: silver
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: tc-customer
+  business-value: Without a governed queue, duplicate parties build up unseen, one customer receives two bills and
+    two sets of contacts, and a merge is decided without checking whether the other record carries a protection
+    need.
+  grain: One row per candidate duplicate pair of parties found by a matching run, at its current stewardship status,
+    with its score and the merge decision that resolved it, if any.
+  consumers: customer-operations, data-protection-officers, billing-operations
+  generated-by: industry-models
+  standards: TM Forum SID Party; TM Forum TMF632 Party Management
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-customer
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-customer'
+    oncall: tc-customer-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Customer and Party
+    subdomain: Party and Identity Resolution
+    businessCapability: stewardship queue of suspected duplicate parties with rule, score and outcome
+    valueStream: Customer
+exposes:
+- exposeId: duplicate_party_candidate_pairs
+  title: Duplicate Party Candidate Pairs
+  description: 'Without a governed queue, duplicate parties build up unseen, one customer receives two bills and
+    two sets of contacts, and a merge is decided without checking whether the other record carries a protection
+    need. Grain: One row per candidate duplicate pair of parties found by a matching run, at its current stewardship
+    status, with its score and the merge decision that resolved it, if any.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - customer
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: customer
+      table: duplicate_party_candidate_pairs
+      region: eu-central-1
+      partitionBy: &id001
+      - detected_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: candidate_pair_id
+      type: STRING
+      required: true
+      description: Key of one suspected duplicate pair, minted by the matching run when it first finds the pair;
+        kept when the pair is resolved
+      sensitivity: internal
+      businessName: Candidate Pair ID
+      businessDefinition: Gives each suspicion one identity, so a steward's decision on it is traced and the queue
+        is counted without double-counting reruns.
+      validationRules:
+      - type: regex
+        constraint: ^DCP-[0-9]{4}-[0-9]{2}-[0-9]{6}$
+        message: Value must match pattern ^DCP-[0-9]{4}-[0-9]{2}-[0-9]{6}$
+      tags:
+      - primary-key
+      labels:
+        example: DCP-2026-11-004127
+        synonyms: pair key; duplicate candidate id
+    - name: party_id
+      type: STRING
+      required: true
+      description: party_id of the first of the two party records in the pair
+      sensitivity: pii
+      businessName: Party ID
+      businessDefinition: One side of the suspicion; the pair is read together with candidate_party_id and never
+        as one person.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{12}$
+        message: Value must match pattern ^PTY-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000123456789
+        synonyms: first party; party key
+        references: bronze.tc_customer.party_register_v1.party_id
+    - name: candidate_party_id
+      type: STRING
+      required: true
+      description: party_id of the second party record, the one the matching rule proposed as the same person or
+        organisation
+      sensitivity: pii
+      businessName: Candidate Party ID
+      businessDefinition: The other side of the suspicion; a steward merges it into the survivor or clears it, so
+        it is not counted as a second customer until then.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{12}$
+        message: Value must match pattern ^PTY-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000123401877
+        synonyms: candidate party; second party
+        references: bronze.tc_customer.party_register_v1.party_id
+    - name: match_rule_code
+      type: STRING
+      required: true
+      description: Code of the matching rule or model that proposed the pair, as the matching run names it
+      sensitivity: internal
+      businessName: Match Rule Code
+      businessDefinition: Shows which rules find real duplicates and which only add stewardship work, so the rules
+        can be tuned.
+      labels:
+        example: RULE-NAME-DOB-ADDR-02
+        synonyms: match rule; matching model
+    - name: match_score
+      type: DECIMAL(5,4)
+      required: true
+      description: Confidence from 0 to 1 that the two parties are one, as the matching rule or model scores it
+      sensitivity: internal
+      businessName: Match Score
+      businessDefinition: Orders the queue so the strongest suspicions are worked first; a score is a confidence
+        and is never summed.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 1'
+        message: match_score is a confidence from 0 to 1
+      labels:
+        example: '0.9312'
+        synonyms: match confidence; match score
+    - name: matched_attribute_list
+      type: STRING
+      required: false
+      description: Semicolon-separated names of the attributes that agreed between the two party records, such as
+        the birth date or the postal address; no values are stored
+      sensitivity: internal
+      businessName: Matched Attribute List
+      businessDefinition: Shows the evidence behind a suspicion, so a steward sees why two records were paired without
+        reading the personal values.
+      labels:
+        example: date_of_birth;postal_address
+        synonyms: matched attributes; agreeing attributes
+    - name: protection_conflict_flag
+      type: BOOLEAN
+      required: true
+      description: True when either party's customer holds a current DP017 protection signal or the party holds
+        an ACTIVE DP011 attorney, deputy or executor role, set as the pair is conformed
+      sensitivity: pii
+      businessName: Protection Conflict Flag
+      businessDefinition: Flags pairs where a merge could hide or expose a protection need or a representative's
+        authority, so a steward reviews them first and never merges them by rule.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: protection conflict; protection clash
+    - name: candidate_status
+      type: STRING
+      required: true
+      description: 'Stewardship state of the pair: OPEN (not yet decided), MERGED (the parties were merged), REJECTED
+        (not the same party) or DEFERRED (postponed for more evidence)'
+      sensitivity: internal
+      businessName: Candidate Status
+      businessDefinition: The open count is the duplicate backlog; a merged pair has left the queue, and a rejected
+        pair must not be suggested again.
+      validationRules:
+      - type: enum
+        constraint: OPEN,MERGED,REJECTED,DEFERRED
+        message: 'Value must be one of: OPEN, MERGED, REJECTED, DEFERRED'
+      tags:
+      - dimension
+      labels:
+        example: OPEN
+        synonyms: pair status; stewardship status
+    - name: detected_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the matching run first found the pair
+      sensitivity: internal
+      businessName: Detected At
+      businessDefinition: Starts the age of a suspicion, so long-open duplicates are escalated before the customer
+        is billed twice.
+      labels:
+        example: '2026-11-14T02:31:08Z'
+        synonyms: found at; detection time
+    - name: detected_date
+      type: DATE
+      required: true
+      description: Calendar date the pair was first found; the business as-of date and the partition key
+      sensitivity: internal
+      businessName: Detected Date
+      businessDefinition: Dates each pair in the queue for ageing reports and for counts of new duplicates per day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-14'
+        synonyms: detection date; found date
+    - name: resolved_at
+      type: TIMESTAMP
+      required: false
+      description: Timestamp (UTC) the steward or rule resolved the pair; null while the candidate is OPEN or DEFERRED
+      sensitivity: internal
+      businessName: Resolved At
+      businessDefinition: Measures how long a suspected duplicate waits for a decision, which is the speed of the
+        stewardship queue.
+      labels:
+        example: '2026-11-16T10:05:44Z'
+        synonyms: resolved at; decision time
+    - name: merge_event_id
+      type: STRING
+      required: false
+      description: merge_event_id of the MERGE decision in DP010 that resolved the pair, set only on MERGED pairs
+      sensitivity: internal
+      businessName: Merge Event ID
+      businessDefinition: Links the queue to the audit trail, so every merged duplicate traces to the rule or steward
+        that decided it.
+      validationRules:
+      - type: regex
+        constraint: ^MRG-[0-9]{4}-[0-9]{2}-[0-9]{6}$
+        message: Value must match pattern ^MRG-[0-9]{4}-[0-9]{2}-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: MRG-2026-11-004127
+        synonyms: merge decision; merge id
+        references: bronze.tc_customer.party_match_and_merge_event_log_v1.merge_event_id
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: duplicate_party_candidate_pairs_key_unique
+        type: uniqueness
+        selector: candidate_pair_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (candidate_pair_id) must be unique per record.
+      - id: duplicate_party_candidate_pairs_required_complete
+        type: completeness
+        selector: party_id,candidate_party_id,match_rule_code,match_score,protection_conflict_flag,candidate_status,detected_at,detected_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: duplicate_party_candidate_pairs_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: duplicate_party_candidate_pairs_candidate_pair_id_valid
+        type: valid_values
+        selector: candidate_pair_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^DCP-[0-9]{4}-[0-9]{2}-[0-9]{6}$.
+      - id: duplicate_party_candidate_pairs_party_id_valid
+        type: valid_values
+        selector: party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{12}$.
+      - id: duplicate_party_candidate_pairs_candidate_party_id_valid
+        type: valid_values
+        selector: candidate_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{12}$.
+      - id: duplicate_party_candidate_pairs_candidate_status_valid
+        type: valid_values
+        selector: candidate_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: OPEN, MERGED, REJECTED, DEFERRED.'
+      - id: duplicate_party_candidate_pairs_merge_event_id_valid
+        type: valid_values
+        selector: merge_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MRG-[0-9]{4}-[0-9]{2}-[0-9]{6}$.
+      - id: duplicate_party_candidate_pairs_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: duplicate_party_candidate_pairs_party_id_ref
+        type: valid_values
+        selector: party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null party_id must exist in Party Register (DP003).
+      - id: duplicate_party_candidate_pairs_candidate_party_id_ref
+        type: valid_values
+        selector: candidate_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null candidate_party_id must exist in Party Register (DP003).
+      - id: duplicate_party_candidate_pairs_merge_event_id_ref
+        type: valid_values
+        selector: merge_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null merge_event_id must exist in Party Match and Merge Event Log (DP010).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-customer
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-customer-operations
+      - group:tc-data-protection-officers
+      - group:tc-billing-operations
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-customer-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - party_id
+        - candidate_party_id
+        - protection_conflict_flag
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-billing-operations
+        columns:
+        - party_id
+        - candidate_party_id
+        - protection_conflict_flag
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Stewardship queue of suspected duplicate parties with rule, score and outcome within the
+        Customer and Party domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: duplicate_party_candidate_pairs_semantic_model
+    description: 'Business semantics of Duplicate Party Candidate Pairs (DP018) for analysts, BI tools and AI agents.
+      Grain: One row per candidate duplicate pair of parties found by a matching run, at its current stewardship
+      status, with its score and the merge decision that resolved it, if any. Exports to an Open Semantic Interchange
+      (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: detected_date
+    entities:
+    - name: candidate_pair_id
+      type: primary
+      expr: candidate_pair_id
+      description: Primary key. One row per candidate duplicate pair of parties found by a matching run, at its
+        current stewardship status, with its score and the merge decision that resolved it, if any.
+    - name: party_id
+      type: foreign
+      expr: party_id
+      description: References Party Register (DP003); joins to its primary entity of the same name. party_id of
+        the first of the two party records in the pair
+    - name: candidate_party_id
+      type: foreign
+      expr: candidate_party_id
+      description: References Party Register (DP003); joins to its primary entity of the same name. party_id of
+        the second party record, the one the matching rule proposed as the same person or organisation
+    - name: merge_event_id
+      type: foreign
+      expr: merge_event_id
+      description: References Party Match and Merge Event Log (DP010); joins to its primary entity of the same name.
+        merge_event_id of the MERGE decision in DP010 that resolved the pair, set only on MERGED pairs
+    dimensions:
+    - name: protection_conflict_flag
+      type: categorical
+      expr: protection_conflict_flag
+      description: True when either party's customer holds a current DP017 protection signal or the party holds
+        an ACTIVE DP011 attorney, deputy or executor role, set as the pair is conformed
+    - name: candidate_status
+      type: categorical
+      expr: candidate_status
+      description: 'Stewardship state of the pair: OPEN (not yet decided), MERGED (the parties were merged), REJECTED
+        (not the same party) or DEFERRED (postponed for more evidence)'
+    - name: detected_date
+      type: time
+      expr: detected_date
+      description: Calendar date the pair was first found; the business as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: candidate_pair_count
+      description: Count of distinct candidate pairs; each pair counts once at its current status.
+      agg: count_distinct
+      expr: candidate_pair_id
+      createMetric: false
+      aggTimeDimension: detected_date
+    metrics:
+    - name: open_candidate_count
+      description: 'Pairs still awaiting a steward or rule decision: the open duplicate backlog.'
+      type: simple
+      measure: candidate_pair_count
+      filter: candidate_status = 'OPEN'
+      owner: tc-customer
+    - name: open_protected_candidate_count
+      description: Open pairs where one party has a protection need, which a merge must not resolve without review.
+      type: simple
+      measure: candidate_pair_count
+      filter: candidate_status = 'OPEN' AND protection_conflict_flag = true
+      owner: tc-customer
+    - name: merged_candidate_count
+      description: Pairs resolved by a merge; each has a matching MERGE decision in the merge log.
+      type: simple
+      measure: candidate_pair_count
+      filter: candidate_status = 'MERGED'
+      owner: tc-customer
+    - name: open_candidate_share
+      description: 'Share of all candidate pairs still open: the duplicate backlog as a share of suspicions found.'
+      type: ratio
+      numerator: open_candidate_count
+      denominator: candidate_pair_count
+      owner: tc-customer
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per candidate duplicate pair of parties found by a matching run, at its current stewardship
+        status, with its score and the merge decision that resolved it, if any.
+      ai-instructions: 'One row per suspected pair, updated as stewards decide: take each candidate_pair_id once,
+        at its current status. Count pairs with candidate_pair_count, never rows, and never sum match_score. party_id
+        and candidate_party_id are personal keys: give counts only, and never say which two people were matched.'
+      ai-example-questions: How many duplicate candidate pairs are still open, and how many of them carry a protection
+        conflict? | Which matching rules propose the most pairs that end MERGED? | How many pairs were detected
+        in November 2026, and how many of those were resolved in the same month?
+      ai-synonyms: Duplicate Party Queue; Suspected Duplicate Pairs; Party Match Candidates; Stewardship Duplicate
+        Queue
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp018_duplicate_party_candidate_pairs.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+builds:
+- id: ingest-duplicate-party-candidate-pairs
+  description: Continuously lands telco.mdm.duplicate-candidate.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table tc_silver.customer.duplicate_party_candidate_pairs on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - duplicate_party_candidate_pairs
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.mdm.duplicate-candidate.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_silver/customer/dlq/duplicate_party_candidate_pairs
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.mdm.duplicate-candidate.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-duplicate-party-candidate-pairs-v1
+consumes:
+- productId: bronze.tc_customer.customer_register_v1
+  exposeId: customer_register
+  versionConstraint: ^1.0.0
+  purpose: Current customer versions of each party, to find the customers whose protection signals the pair is tested
+    against.
+  tags:
+  - derivation-input
+- productId: silver.tc_customer.customer_protection_signal_register_v1
+  exposeId: customer_protection_signal_register
+  versionConstraint: ^1.0.0
+  purpose: Current protection signals with protection_flag true on either party's customers, for protection_conflict_flag;
+    never the signal type.
+  tags:
+  - derivation-input
+- productId: bronze.tc_customer.party_role_register_v1
+  exposeId: party_role_register
+  versionConstraint: ^1.0.0
+  purpose: Current ACTIVE POWER_OF_ATTORNEY, COURT_APPOINTED_DEPUTY and EXECUTOR roles on either party, for protection_conflict_flag.
+  tags:
+  - derivation-input
+- productId: bronze.tc_customer.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column candidate_party_id is a foreign key into DP003, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.tc_customer.party_match_and_merge_event_log_v1
+  exposeId: party_match_and_merge_event_log
+  versionConstraint: ^1.0.0
+  purpose: Column merge_event_id is a foreign key into DP010, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_customer.party_data_quality_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_customer.customer_register_v1
+    exposeId: customer_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.tc_customer.customer_protection_signal_register_v1
+    exposeId: customer_protection_signal_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_customer.party_role_register_v1
+    exposeId: party_role_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_customer.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_customer.party_match_and_merge_event_log_v1
+    exposeId: party_match_and_merge_event_log
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Party matching run and data steward queue (incremental merge over Redpanda, hourly), keyed
+      on the Party Register
+    taxonomy-lineage: Party matching run -> DP018 (fk DP003, DP010) -> steward queue and customer data quality (DP025)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-customer
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp018_duplicate_party_candidate_pairs.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp018_duplicate_party_candidate_pairs.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-customer-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-protection-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-customer-pipeline
+    permissions:
+    - write
+    - insert
+    - update

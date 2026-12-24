@@ -1,0 +1,370 @@
+{
+ "ref": "DP060",
+ "name": "Hospital Bed Demand and Occupancy Forecast",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "hospital_bed_demand_and_occupancy_forecast",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Bed Management and Discharge",
+ "capability": "forecasting hospital bed demand and occupancy by bed pool, every issue kept",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per forecast issue, hospital site, bed category and target day, with predicted elective and emergency admissions, discharges and occupied beds with their interval; every issue is kept",
+ "description": "Forecast of demand for beds at each hospital site, by bed category, for each target day up to 28 days ahead: expected elective and emergency admissions, expected discharges and occupied beds, with a 10th to 90th percentile interval on occupancy. Every issue is kept with its run time and model version, so a forecast is judged on what the bed managers knew when it was made. Actual occupied beds are back-filled from the Daily Ward Census once the day closes. Winter and surge bed plans read it.",
+ "business_value": "Without issued forecasts of admissions, discharges and occupied beds by bed pool, winter and surge plans rest on last week's census, and surge pressure is found on the ward instead of planned days ahead.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "bed-managers",
+  "capacity-planners",
+  "discharge-coordinators",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EU) 2024/1689 (AI Act)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived), with the bed forecasting service's model output and its registered AI system",
+ "taxonomy_lineage": "DP045, DP047, DP038, DP046, DP031, DP032, DP092, DP004, DP383 -> DP060 -> winter and surge bed plans and bed meeting reports",
+ "sectors": [
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that issues a forecast for each hospital site, bed category and target day up to 28 days ahead, using only inputs known at issued_at: occupied and open beds from the Daily Ward Census (DP045) summed to the bed category, admission history from DP047 and planned theatre admissions from DP031, expected discharge dates from DP038 and open delays from DP046, the waiting list from DP032, the latest emergency admissions issue from DP092 and calendar and weather drivers from DP004. It back-fills actual_occupied_beds for days that have closed and never rewrites a past issue.",
+ "consumes": [
+  [
+   "DP045",
+   "Daily ward census: beds open and occupied by ward and day, summed to the bed category as the occupancy history, the baseline beds open and the actual occupied beds."
+  ],
+  [
+   "DP047",
+   "Inpatient stays: admission and discharge history by day, the flow history the admission forecasts learn from."
+  ],
+  [
+   "DP038",
+   "Discharge readiness events: the current expected discharge date of each stay, for the discharge forecast."
+  ],
+  [
+   "DP046",
+   "Delayed discharges open at issue time, as a discharge-timing feature."
+  ],
+  [
+   "DP031",
+   "Theatre cases booked for planned admission, as the elective demand driver."
+  ],
+  [
+   "DP032",
+   "Waiting list entries open at issue time, as the elective demand pipeline."
+  ],
+  [
+   "DP092",
+   "Emergency and ambulance demand forecasts: the latest issue known at issued_at, as the emergency admissions driver."
+  ],
+  [
+   "DP004",
+   "Calendar and weather demand drivers known at issue time, as features."
+  ]
+ ],
+ "unique": [
+  "bed_forecast_id",
+  "issued_at",
+  "location_id",
+  "bed_category",
+  "target_date"
+ ],
+ "partition_by": [
+  "target_date"
+ ],
+ "columns": [
+  {
+   "name": "bed_forecast_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^BF-[0-9]{11}$",
+   "desc": "Forecast row key the build mints: BF- followed by the target date as yyyymmdd and a three-digit sequence over the issue, site and bed category rows for that target date; never reused",
+   "bd": "Lets a re-run of one issue replace its own row rather than add a second forecast for the same day, so a bed plan never counts one day twice.",
+   "example": "BF-20261221001",
+   "syn": "bed forecast id; forecast row key; bed plan row id"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP383.ai_system_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AI-[0-9]{4}$",
+   "desc": "AI System Inventory (DP383) key of the bed forecasting system that produced the row",
+   "bd": "Names the registered system behind each bed forecast, so the AI governance team traces every figure to its approved model.",
+   "example": "AI-0051",
+   "syn": "AI system; bed forecasting system"
+  },
+  {
+   "name": "ai_model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Version of the model that produced the forecast row, as registered for ai_system_id",
+   "bd": "Lets a forecast be traced to the exact model in use when it was issued, which an accuracy review or a model change needs.",
+   "example": "1.3.0",
+   "syn": "model version; forecasting model version"
+  },
+  {
+   "name": "issued_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the forecast run was issued; every input is taken as at this time, with no later data",
+   "bd": "Fixes what the bed managers knew when the forecast was made, so accuracy is judged on the information the forecast had.",
+   "example": "2026-12-14T05:30:00Z",
+   "syn": "issue time; forecast run time"
+  },
+  {
+   "name": "target_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Health system's local calendar day the forecast is for, the partition key and business date of the row",
+   "bd": "The day a bed plan or surge decision is set for; forecasts are read by the local day the beds are needed.",
+   "example": "2026-12-21",
+   "syn": "target day; forecast date"
+  },
+  {
+   "name": "lead_time_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Lead time cannot be negative",
+   "desc": "Whole days from the local calendar day of issued_at to target_date; the forecast horizon of the row",
+   "bd": "Accuracy falls as the horizon lengthens, so a day-ahead plan is judged only against the day-ahead forecast.",
+   "example": "7",
+   "syn": "horizon; lead time; days ahead"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the hospital site forecast, a location of type SITE",
+   "bd": "Places the forecast at the hospital whose beds and staff the plan sets, so a surge is assigned to the right site.",
+   "example": "LOC-0021450",
+   "syn": "hospital site; site; location"
+  },
+  {
+   "name": "bed_category",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "GENERAL_AND_ACUTE",
+    "CRITICAL_CARE",
+    "MATERNITY",
+    "MENTAL_HEALTH",
+    "VIRTUAL_WARD"
+   ],
+   "sens": "internal",
+   "desc": "Bed pool forecast, using the bed_category list of the Care Location Register (DP001): GENERAL_AND_ACUTE, CRITICAL_CARE, MATERNITY, MENTAL_HEALTH or VIRTUAL_WARD",
+   "bd": "General and acute occupancy carries the headline pressure; critical care, maternity and mental health beds run to their own thresholds, so each pool is planned apart.",
+   "example": "GENERAL_AND_ACUTE",
+   "syn": "bed pool; bed type; bed category"
+  },
+  {
+   "name": "beds_available_baseline",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A bed count cannot be negative",
+   "desc": "Beds open for patients in the pool at the last complete Daily Ward Census before issued_at, summed over the site's wards of the category (DP045 beds_available)",
+   "bd": "The bed base the forecast is set against, so pressure is read as occupied beds over beds open and not as a raw count.",
+   "example": "412",
+   "syn": "beds open; bed base; available beds"
+  },
+  {
+   "name": "predicted_elective_admissions",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Expected elective admissions to the pool on the target day (DP047 admission_method ELECTIVE), the central forecast",
+   "bd": "Planned admissions can be moved by booking and cancellation, so they are the first lever in a winter bed plan.",
+   "example": "38.40",
+   "syn": "elective demand; planned admissions; booked admissions"
+  },
+  {
+   "name": "predicted_emergency_admissions",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Expected emergency admissions to the pool on the target day (DP047 admission_method EMERGENCY), the central forecast, aligned with the emergency admissions issue of DP092",
+   "bd": "Emergency admissions cannot be booked, so they set the surge that beds and staff must absorb; a rise here is the early warning of bed pressure.",
+   "example": "27.10",
+   "syn": "emergency demand; unplanned admissions; emergency admissions"
+  },
+  {
+   "name": "predicted_discharges",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Expected discharges and transfers out of the pool on the target day, from the expected discharge dates in DP038 and the discharge history in DP047, the central forecast",
+   "bd": "Discharges free beds; the gap between admissions and discharges is the change in occupancy the plan must absorb.",
+   "example": "44.70",
+   "syn": "discharge forecast; beds freed; outflow"
+  },
+  {
+   "name": "predicted_occupied_beds",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Expected patients occupying beds in the pool at the census time on the target day, the central forecast",
+   "bd": "The occupancy a bed plan is set against; compared with beds_available_baseline it shows whether the pool holds the surge.",
+   "example": "389.20",
+   "syn": "occupied beds; bed occupancy forecast; expected occupancy"
+  },
+  {
+   "name": "predicted_occupied_beds_p10",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Lower 10th percentile of predicted_occupied_beds for the same row: the occupancy the model expects to be exceeded nine times in ten",
+   "bd": "The quiet case: the minimum staffing that holds on the day if demand comes in low.",
+   "example": "352.00",
+   "syn": "low case; lower interval"
+  },
+  {
+   "name": "predicted_occupied_beds_p90",
+   "type": "DECIMAL(8,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A forecast count cannot be negative",
+   "desc": "Upper 90th percentile of predicted_occupied_beds for the same row: the occupancy the model expects to be exceeded one time in ten",
+   "bd": "The surge case: the occupancy that surge beds and extra cover should be ready for, so a peak is not met unplanned.",
+   "example": "421.60",
+   "syn": "high case; upper interval; surge case"
+  },
+  {
+   "name": "actual_occupied_beds",
+   "type": "DECIMAL(8,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Patients occupying beds in the pool at the census time on target_date, summed over the site's wards from DP045 beds_occupied, back-filled once the day has closed; null until then",
+   "bd": "The outcome the forecast is judged against, so accuracy is shown in the open and drift is seen before a plan relies on it.",
+   "example": "381.00",
+   "syn": "observed occupancy; actual occupied beds; outturn"
+  }
+ ],
+ "measures": [
+  {
+   "name": "predicted_occupied_beds_total",
+   "agg": "sum",
+   "expr": "predicted_occupied_beds",
+   "desc": "Expected occupied beds summed over the rows selected; sum within one issue only."
+  },
+  {
+   "name": "beds_available_baseline_total",
+   "agg": "sum",
+   "expr": "beds_available_baseline",
+   "desc": "Beds open at the baseline census summed over the rows selected, the denominator of occupancy within one issue."
+  },
+  {
+   "name": "predicted_elective_admissions_total",
+   "agg": "sum",
+   "expr": "predicted_elective_admissions",
+   "desc": "Expected elective admissions summed over the rows selected; sum within one issue only."
+  },
+  {
+   "name": "predicted_emergency_admissions_total",
+   "agg": "sum",
+   "expr": "predicted_emergency_admissions",
+   "desc": "Expected emergency admissions summed over the rows selected; sum within one issue only."
+  },
+  {
+   "name": "actual_occupied_beds_total",
+   "agg": "sum",
+   "expr": "actual_occupied_beds",
+   "desc": "Observed occupied beds summed over the closed rows selected, to compare with the forecast for the same issue."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "day_ahead_predicted_occupied_beds",
+   "type": "simple",
+   "measure": "predicted_occupied_beds_total",
+   "filter": "lead_time_days = 1",
+   "desc": "Expected occupied beds forecast one day ahead, the figure a day-ahead bed plan is set against."
+  },
+  {
+   "name": "day_ahead_beds_available",
+   "type": "simple",
+   "measure": "beds_available_baseline_total",
+   "filter": "lead_time_days = 1",
+   "desc": "Beds open at the baseline census for the day-ahead forecasts, the denominator of day-ahead occupancy."
+  },
+  {
+   "name": "day_ahead_occupancy_share",
+   "type": "ratio",
+   "numerator": "day_ahead_predicted_occupied_beds",
+   "denominator": "day_ahead_beds_available",
+   "desc": "Share of beds open that the day-ahead forecast expects to be occupied, by site, bed pool and period; a share, never summed."
+  },
+  {
+   "name": "day_ahead_actual_occupied_beds",
+   "type": "simple",
+   "measure": "actual_occupied_beds_total",
+   "filter": "lead_time_days = 1 AND actual_occupied_beds IS NOT NULL",
+   "desc": "Observed occupied beds for the days whose one-day-ahead forecast has closed, to compare with day_ahead_predicted_occupied_beds."
+  },
+  {
+   "name": "day_ahead_predicted_occupied_beds_closed",
+   "type": "simple",
+   "measure": "predicted_occupied_beds_total",
+   "filter": "lead_time_days = 1 AND actual_occupied_beds IS NOT NULL",
+   "desc": "Day-ahead predicted occupied beds on days that have closed, the base the actual is compared with."
+  },
+  {
+   "name": "day_ahead_forecast_to_actual_ratio",
+   "type": "ratio",
+   "numerator": "day_ahead_predicted_occupied_beds_closed",
+   "denominator": "day_ahead_actual_occupied_beds",
+   "desc": "Day-ahead predicted over actual occupied beds on closed days: above 1 the model over-forecasts, below 1 it under-forecasts; the accuracy figure the bed meeting and model monitoring read."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "bed_forecast_interval_order",
+   "type": "accuracy",
+   "selector": "predicted_occupied_beds_p10,predicted_occupied_beds,predicted_occupied_beds_p90",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On every row the 10th percentile is no more than the central forecast, and the central forecast is no more than the 90th percentile; an inverted interval means the model output was mis-mapped."
+  }
+ ],
+ "ai_instructions": "One row per issue, site, bed category and target day. Pick one issued_at for a target day before adding, and keep an issue's rows together. Sum beds only within one issue, never across issues. Read occupancy as occupied beds over beds open, never as a summed share. Judge accuracy only on rows where actual_occupied_beds is set.",
+ "ai_questions": "What is the day-ahead forecast of occupied general and acute beds at each hospital site for 21 December 2026, with its interval? | How did the day-ahead forecast of occupied beds compare with the actual census over the last 14 days? | Which hospital sites are forecast to run the highest critical care occupancy share over the next seven days?",
+ "ai_synonyms": "Bed Forecast; Bed Demand Forecast; Occupancy Forecast; Winter Bed Plan Forecast"
+}

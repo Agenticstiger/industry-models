@@ -1,0 +1,354 @@
+{
+ "ref": "DP158",
+ "name": "Closed-Loop Dose Ledger",
+ "layer": "silver",
+ "schema_name": "medicines",
+ "table": "closed_loop_dose_ledger",
+ "domain": "Medicines and Pharmacy",
+ "domain_code": "medicines",
+ "subdomain": "Dispensing and Administration",
+ "capability": "proof that each inpatient dose went from order to scanned bedside dose",
+ "value_stream": "Medicines Optimisation",
+ "owner_team": "hc-medicines",
+ "grain": "One row per dose of an INPATIENT prescription: each dose its schedule plans and each as-needed (PRN) dose given, traced from the order through its supply to the bedside administration or its omission; updated in place until the dose is given, recorded as not given, left undocumented or cancelled.",
+ "description": "Dose-by-dose ledger of the inpatient medicines loop: for each scheduled or as-needed dose, the prescription, patient, stay, hospital and ward, product, due time, time-critical status, how it was supplied (patient-specific dispense, cabinet pull, or ward stock or patient's own), the eMAR record that closed it, minutes from schedule, whether patient and product were both scanned, and the loop status. Nursing, pharmacy and medication safety teams read it ward by ward.",
+ "business_value": "Without a dose ledger, omitted and late time-critical doses (Parkinson's medicines, insulin, anticoagulants, antimicrobials) and doses given unscanned stay invisible per ward, and barcode scanning compliance cannot be proven or improved.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "nursing-teams",
+  "pharmacists",
+  "quality-and-safety-teams",
+  "clinical-safety-officers",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "nursing-teams",
+  "pharmacists"
+ ],
+ "standards": [
+  "HL7 FHIR R5 MedicationRequest",
+  "HL7 FHIR R5 MedicationDispense",
+  "HL7 FHIR R5 MedicationAdministration",
+  "WHO Medication Without Harm"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived every 15 minutes from inpatient prescriptions, pharmacy dispenses, eMAR administrations, ward stays and the time-critical medicines value set)",
+ "taxonomy_lineage": "DP144, DP150, DP147, DP154, DP149, DP003, DP054, DP142, DP028, DP010, DP001, DP006 -> DP158 -> ward medicines safety dashboards and medication safety reviews; also read by DP165, DP166",
+ "derived": true,
+ "build_schedule": "*/15 * * * *",
+ "build_desc": "Incremental dbt model on Databricks, run every 15 minutes: expands the current version of each INPATIENT prescription (DP144) into its due doses from its timing, adds as-needed doses when given, matches each dose to its DP149 record (given: COMPLETED, IN_PROGRESS or STOPPED; or NOT_DONE), marks the supply PATIENT_SPECIFIC_DISPENSE when a DP150 dispense for the patient and order preceded it, or CABINET when a DP147 cabinet pull for the patient and order did, sets UNVERIFIED_GIVEN when no DP154 VERIFIED or AMENDED verification of the order preceded the dose, takes the ward from the DP054 segment at the due time and the time-critical list from DP003, converts due times to the local day, and cancels doses of stopped orders. Dose keys are held in a key map.",
+ "consumes": [
+  [
+   "DP144",
+   "Current versions of INPATIENT prescriptions: start, timing and as-needed status that generate due doses, and stops that cancel the doses after them."
+  ],
+  [
+   "DP149",
+   "eMAR records that close each dose: given (COMPLETED, IN_PROGRESS, STOPPED) or NOT_DONE, with due and given times and barcode_scan_status."
+  ],
+  [
+   "DP150",
+   "Patient-specific dispenses against the order, which make a dose's supply PATIENT_SPECIFIC_DISPENSE."
+  ],
+  [
+   "DP003",
+   "The health system's time-critical medicines value set, in the version valid on the dose date."
+  ],
+  [
+   "DP054",
+   "The ward and bed segment covering each dose's due time, for ward_location_id."
+  ],
+  [
+   "DP147",
+   "Automated dispensing cabinet pulls for the patient and order (transaction_type PULL with prescription_id) before the dose, which make its supply CABINET."
+  ],
+  [
+   "DP154",
+   "Pharmacist verification checks per prescription (pharmacist_review_type VERIFICATION, current verification_outcome VERIFIED or AMENDED, verified_ts) before the dose; a dose given with none is UNVERIFIED_GIVEN."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "pharmacy",
+  "mental-health"
+ ],
+ "partition_by": [
+  "dose_date"
+ ],
+ "columns": [
+  {
+   "name": "scheduled_dose_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SD-[0-9]{12}$",
+   "desc": "Dose key the build mints for each due or as-needed dose and keeps in a key map, so a rebuild never re-keys a dose: SD- and a 12-digit sequence",
+   "bd": "One key per dose owed or given: the unit omissions, lateness and scanning are counted in, and the row a medication incident review starts from.",
+   "example": "SD-000418722305",
+   "syn": "dose id; scheduled dose number; dose instance"
+  },
+  {
+   "name": "prescription_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP144.prescription_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RX-[0-9]{11}$",
+   "desc": "Prescription Register (DP144) key of the INPATIENT order the dose belongs to (FHIR MedicationAdministration.request)",
+   "bd": "The order that makes the dose owed, and through DP144 its prescriber, dose and timing; doses of an order after it is stopped become CANCELLED.",
+   "example": "RX-20261030551",
+   "syn": "prescription; medication order; inpatient order"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient the dose is for (FHIR MedicationAdministration.subject)",
+   "bd": "Builds each inpatient's dose history for the pharmacist worklist and incident review; personal data, so analysts and agents count doses, never patients by key.",
+   "example": "PT-0004823117",
+   "syn": "patient; patient number"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the inpatient stay the dose falls in",
+   "bd": "Groups doses by stay for the pharmacist review worklist and puts each omission in the admission it harmed, for incident review and stay-level safety measures.",
+   "example": "EN-20261030417",
+   "syn": "encounter; admission; inpatient stay"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital: the encounter's service provider (DP028)",
+   "bd": "The hospital each dose is reported under, so scanning compliance and omitted time-critical doses can be compared across the six hospitals.",
+   "example": "ORG-000147",
+   "syn": "hospital; provider; site"
+  },
+  {
+   "name": "ward_location_id",
+   "type": "STRING",
+   "dim": true,
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the ward the patient was on at the due time (the given time for as-needed doses), from the Ward Stay segment (DP054)",
+   "bd": "Puts omissions, lateness and scanning gaps on the ward that owns them; a ward key is not personal data, so agents count by ward (below 10 suppressed); restricted-category doses follow DP022 labels.",
+   "example": "LOC-0021450",
+   "syn": "ward; ward at dose time"
+  },
+  {
+   "name": "medication_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP142.medication_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^MED-[0-9]{7}$",
+   "desc": "Medicinal Product Formulary (DP142) key of the product given or, when the dose was not given, of the product prescribed",
+   "bd": "What the dose is, and through DP142 its high-alert status, for omissions and timeliness by medicine; on a patient's row it reveals treatment, so it is health data.",
+   "example": "MED-0041877",
+   "syn": "medicine; product; drug"
+  },
+  {
+   "name": "dose_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar date the dose was due, or was given for an as-needed dose, as DP149 administration_date counts days; the time dimension and partition key",
+   "bd": "Dates each dose for daily ward dashboards and monthly safety indicators; a dose belongs to one date only, so doses are never counted twice across days.",
+   "example": "2026-11-18",
+   "syn": "dose date; due date; administration date"
+  },
+  {
+   "name": "scheduled_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the dose was due, from the prescription's timing (FHIR Timing) or, for a one-off dose, the order's signing time; null for as-needed (PRN) doses",
+   "bd": "The reference for lateness and omission; as-needed doses have none, so they are counted only when given and never as omitted.",
+   "example": "2026-11-18T08:00:00Z",
+   "syn": "due time; planned time; scheduled time"
+  },
+  {
+   "name": "time_critical_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the product's medicine or ATC class is on the health system's time-critical medicines value set (DP003) in the version valid on the dose date",
+   "bd": "Marks doses where delay or omission harms (Parkinson's medicines, insulin, anticoagulants, antimicrobials, as the local list says); their omissions and delays are tracked apart.",
+   "example": "true",
+   "syn": "time-critical medicine; critical timing"
+  },
+  {
+   "name": "supply_source",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PATIENT_SPECIFIC_DISPENSE",
+    "CABINET",
+    "WARD_STOCK_OR_PATIENT_OWN"
+   ],
+   "desc": "How the dose given was supplied: a PATIENT_SPECIFIC_DISPENSE from pharmacy for the patient and order (DP150), a CABINET pull for the patient and order from an automated dispensing cabinet (DP147), or WARD_STOCK_OR_PATIENT_OWN (open ward stock or medicines brought in); null when not given",
+   "bd": "PATIENT_SPECIFIC_DISPENSE and CABINET leave a supply trace tied to the order; WARD_STOCK_OR_PATIENT_OWN leaves none for the patient, the doses supply audits and stock-out reviews target first.",
+   "example": "PATIENT_SPECIFIC_DISPENSE",
+   "syn": "supply route; dose source"
+  },
+  {
+   "name": "medication_administration_id",
+   "type": "STRING",
+   "fk": "DP149.medication_administration_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Medication Administration Events (DP149) key of the eMAR record that closed the dose, given or recorded as not given; null while OPEN or when undocumented",
+   "bd": "Links the dose to the bedside record of who gave what, when and with which scans, and to the reason recorded when a dose was not given.",
+   "example": "MAD-000418722316",
+   "syn": "administration record; eMAR entry",
+   "regex": "^MAD-[0-9]{12}$"
+  },
+  {
+   "name": "administered_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the dose was given, from the eMAR record (DP149); null when not given",
+   "bd": "When the patient actually received the dose, set against scheduled_at for lateness and against the order's signing time for doses given before the order existed.",
+   "example": "2026-11-18T08:42:00Z",
+   "syn": "given at; administration time"
+  },
+  {
+   "name": "minutes_from_scheduled",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Whole minutes from scheduled_at to administered_at, negative when early; null for as-needed doses and doses not given",
+   "bd": "Timeliness of each dose; a time-critical dose given later than the local window (a parameter) counts as delayed in omission and delay audits.",
+   "example": "42",
+   "syn": "minutes late; delay minutes; timing deviation"
+  },
+  {
+   "name": "fully_scanned_flag",
+   "type": "BOOLEAN",
+   "sens": "internal",
+   "desc": "True when DP149 barcode_scan_status is PATIENT_AND_PRODUCT (wristband and product both scanned) for the administration; null when not given",
+   "bd": "The barcode scanning compliance measure: a dose given with one scan, none, or on a ward without scanning has no check against the wrong patient or the wrong product.",
+   "example": "true",
+   "syn": "both scanned; barcode compliant"
+  },
+  {
+   "name": "loop_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CLOSED",
+    "UNSCANNED_GIVEN",
+    "UNVERIFIED_GIVEN",
+    "NOT_GIVEN",
+    "UNDOCUMENTED",
+    "OPEN",
+    "CANCELLED"
+   ],
+   "desc": "Dose state at the last build. Given: CLOSED (order verified by a pharmacist, patient and product both scanned), UNSCANNED_GIVEN (verified, one scan or none) or UNVERIFIED_GIVEN (given before any pharmacist verification, DP154). Not given: NOT_GIVEN, UNDOCUMENTED. Not owed yet or any more: OPEN, CANCELLED",
+   "bd": "NOT_GIVEN has a recorded reason; UNDOCUMENTED has no record once its window closed; OPEN is not yet due or still in its window; CANCELLED was withdrawn when the order stopped or changed, so is not owed.",
+   "example": "CLOSED",
+   "syn": "loop state; dose status"
+  }
+ ],
+ "measures": [
+  {
+   "name": "dose_count",
+   "agg": "count_distinct",
+   "expr": "scheduled_dose_id",
+   "desc": "Count of distinct doses; one row per dose, so no version filter applies. Filter loop_status for given or omitted doses."
+  },
+  {
+   "name": "median_minutes_from_scheduled",
+   "agg": "median",
+   "expr": "minutes_from_scheduled",
+   "desc": "Median minutes from schedule across given scheduled doses; never summed or averaged across wards or hospitals."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "given_dose_count",
+   "type": "simple",
+   "measure": "dose_count",
+   "filter": "loop_status IN ('CLOSED', 'UNSCANNED_GIVEN', 'UNVERIFIED_GIVEN')",
+   "desc": "Doses given at the bedside, scanned or not; the denominator of scanning compliance."
+  },
+  {
+   "name": "fully_scanned_dose_count",
+   "type": "simple",
+   "measure": "dose_count",
+   "filter": "loop_status IN ('CLOSED', 'UNSCANNED_GIVEN', 'UNVERIFIED_GIVEN') AND fully_scanned_flag = true",
+   "desc": "Given doses with both the patient's wristband and the product barcode scanned."
+  },
+  {
+   "name": "scan_compliance_share",
+   "type": "ratio",
+   "numerator": "fully_scanned_dose_count",
+   "denominator": "given_dose_count",
+   "desc": "Share of given doses with both scans, by hospital and day; the barcode medication administration compliance measure."
+  },
+  {
+   "name": "omitted_time_critical_dose_count",
+   "type": "simple",
+   "measure": "dose_count",
+   "filter": "time_critical_flag = true AND loop_status IN ('NOT_GIVEN', 'UNDOCUMENTED')",
+   "desc": "Time-critical doses not given or left undocumented; each is reviewed for harm, and medicines unavailable on the ward are escalated to pharmacy."
+  },
+  {
+   "name": "unverified_given_dose_count",
+   "type": "simple",
+   "measure": "dose_count",
+   "filter": "loop_status = 'UNVERIFIED_GIVEN'",
+   "desc": "Doses given before a pharmacist verified the order (no VERIFIED or AMENDED verification in DP154 before the dose), by ward and day; the verification gap in the closed loop."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "closed_loop_dose_status_consistent",
+   "type": "accuracy",
+   "selector": "loop_status,administered_at,medication_administration_id,supply_source,fully_scanned_flag,minutes_from_scheduled,scheduled_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Given doses (CLOSED, UNSCANNED_GIVEN, UNVERIFIED_GIVEN) carry administered_at, medication_administration_id, supply_source and fully_scanned_flag, CLOSED only when fully_scanned_flag = true and UNSCANNED_GIVEN only when it is false; other doses have no administered_at; minutes_from_scheduled equals administered_at minus scheduled_at."
+  },
+  {
+   "id": "closed_loop_dose_administration_reconciled",
+   "type": "accuracy",
+   "selector": "medication_administration_id,prescription_id",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "Each medication_administration_id closes at most one dose, and at least 99% of DP149 records against INPATIENT prescriptions close one; otherwise doses double count or bedside records fall outside the loop."
+  }
+ ],
+ "ai_instructions": "One row per dose, re-derived every 15 minutes; OPEN and CANCELLED doses are not yet or no longer owed. Scanning compliance counts given doses only. Read minutes_from_scheduled as a median, never a sum. Patient and medicine are denied health data: count distinct doses by hospital, ward, day, loop status, supply source, time-critical flag; suppress counts below 10; DP022-labelled doses never leave.",
+ "ai_questions": "What share of doses given yesterday on each ward had both the patient and the product scanned? | How many time-critical doses were not given or left undocumented on each ward last week? | What was the median minutes from schedule of time-critical doses given in October 2026, by hospital?",
+ "ai_synonyms": "Dose Ledger; Closed-Loop Medication Ledger; eMAR Dose Tracker; Medication Administration Loop; Dose Omission Tracker"
+}

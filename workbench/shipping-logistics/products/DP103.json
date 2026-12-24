@@ -1,0 +1,280 @@
+{
+ "ref": "DP103",
+ "name": "Container Equipment Cycle Register",
+ "layer": "silver",
+ "schema_name": "liner_network",
+ "table": "container_equipment_cycle_register",
+ "domain": "Liner Network, Booking and Equipment",
+ "domain_code": "liner_network",
+ "subdomain": "Container Fleet, Moves and Reefer",
+ "capability": "container turn time and cycle tracking from empty release to empty return",
+ "value_stream": "Commercial",
+ "owner_team": "sl-liner",
+ "grain": "One row per container per cycle, from empty release to empty return",
+ "description": "Register of each cycle of a group-owned, leased or managed container: from empty release at a depot, through the full gate-in, load, discharge and full gate-out, to empty return. It holds the cycle and haulage type, the release and return locations, the basis moves, the gate and move times, the turn time in hours and the demurrage and detention clock starts. Equipment control sizes the fleet from its turn times; demurrage and detention bills are checked against it.",
+ "business_value": "Without the full cycle, the line cannot tell how many boxes it really needs or how long each one sits idle, so it leases too many boxes, and detention and demurrage clocks are started from single moves and charged wrongly.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "equipment-controllers",
+  "liner-network-planners",
+  "terminal-planners",
+  "ai-agents"
+ ],
+ "standards": [
+  "DCSA Track and Trace 2.2.0",
+  "ISO 6346 (field names only)"
+ ],
+ "topic": "sl.liner-equipment.equipment-cycle.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Container equipment events from the terminal and equipment control systems (incremental merge over Redpanda), joined to the container and booking masters",
+ "taxonomy_lineage": "Equipment control and terminal events, DP084, DP091, DP092, DP399 -> DP103 -> DP093, DP122 (container turn time and fleet sizing); also read by DP124",
+ "sectors": [
+  "liner-shipping"
+ ],
+ "partition_by": [
+  "empty_release_at"
+ ],
+ "columns": [
+  {
+   "name": "equipment_cycle_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^ECY-[0-9]{9}$",
+   "desc": "Group surrogate key of one container cycle, minted at empty release and kept until the cycle is closed by empty return",
+   "bd": "The key turn-time and fleet-sizing reports count one cycle by; a box that goes out empty again starts a new cycle, so cycles are never added across returns.",
+   "example": "ECY-000412771",
+   "syn": "cycle key; equipment cycle id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "equipment_reference",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP084.equipment_reference",
+   "sens": "internal",
+   "desc": "ISO 6346 container number of the group's own, leased or managed container, from the Container Equipment Register",
+   "bd": "Names the box whose cycle this is, so turn time and idle days roll up to the fleet lessor and the ownership type.",
+   "example": "SLGU1234563",
+   "syn": "container number; box number; equipment reference",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "booking_id",
+   "type": "STRING",
+   "fk": "DP091.booking_id",
+   "sens": "internal",
+   "desc": "Booking the cycle serves, from the Booking Register; null for empty repositioning with no customer booking",
+   "bd": "Links the cycle to the customer who caused it, so haulage and detention cost can be recovered from the right party.",
+   "example": "BKG-00412771",
+   "syn": "booking key; booking id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "cycle_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "EXPORT",
+    "IMPORT",
+    "TRANSHIPMENT",
+    "EMPTY_REPOSITIONING"
+   ],
+   "desc": "Kind of cycle: EXPORT loaded outbound, IMPORT discharged and returned, TRANSHIPMENT moved through a hub port, EMPTY_REPOSITIONING moved empty between depots",
+   "bd": "Separates customer-driven cycles from the line's own empty moves, which carry cost but no revenue and are planned apart.",
+   "example": "EXPORT",
+   "syn": "cycle type; movement type"
+  },
+  {
+   "name": "haulage_type_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CARRIER",
+    "MERCHANT"
+   ],
+   "desc": "Who arranges the inland leg of the cycle: CARRIER where the line hauls the box, MERCHANT where the customer collects or returns it",
+   "bd": "Carrier haulage adds haulage cost and drives empty release and return timing; merchant haulage moves the timing risk to the customer.",
+   "example": "CARRIER",
+   "syn": "haulage type; carrier or merchant haulage"
+  },
+  {
+   "name": "empty_release_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "hour",
+   "sens": "internal",
+   "desc": "Time (UTC) the empty box was released to the customer or the move began; the start of the cycle and the partition key",
+   "bd": "Starts the turn-time clock, so the cycle is dated to when the box left the depot, which is what fleet utilisation is measured from.",
+   "example": "2026-11-12T06:30:00Z",
+   "syn": "empty release; cycle start; as of time"
+  },
+  {
+   "name": "release_location_id",
+   "type": "STRING",
+   "fk": "DP399.location_id",
+   "sens": "internal",
+   "desc": "Facility where the empty box was released, from the Location Register",
+   "bd": "Shows which depot the cycle started from, so empty stock by depot and the cost of moving boxes to it are planned.",
+   "example": "LOC-000412",
+   "syn": "release depot; empty release location",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "full_gate_in_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "granularity": "hour",
+   "desc": "Time (UTC) the loaded box was accepted in at the origin terminal, null before gate-in",
+   "bd": "The point the line takes responsibility for the box; the detention clock and the cut-off performance are read from it.",
+   "example": "2026-11-13T09:10:00Z",
+   "syn": "full gate in; gate in time"
+  },
+  {
+   "name": "load_container_move_id",
+   "type": "STRING",
+   "fk": "DP092.container_move_id",
+   "sens": "internal",
+   "desc": "Container move that loaded the box onto the vessel, from the Container Move Register; null before loading",
+   "bd": "Confirms the box actually sailed and when, which closes the export part of the cycle.",
+   "example": "MOV-000412771",
+   "syn": "load move; loading move",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "discharge_container_move_id",
+   "type": "STRING",
+   "fk": "DP092.container_move_id",
+   "sens": "internal",
+   "desc": "Container move that discharged the box from the vessel, from the Container Move Register; null before discharge",
+   "bd": "Confirms the box reached the destination port and starts the import part of the cycle.",
+   "example": "MOV-000412778",
+   "syn": "discharge move; discharging move",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "full_gate_out_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "granularity": "hour",
+   "desc": "Time (UTC) the loaded box left the destination terminal with the customer or its haulier; null while the box is still in the terminal",
+   "bd": "Ends the terminal part of the cycle and starts the empty-return clock, the point where demurrage stops for the customer.",
+   "example": "2026-11-18T16:40:00Z",
+   "syn": "full gate out; gate out time"
+  },
+  {
+   "name": "empty_return_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "granularity": "hour",
+   "desc": "Time (UTC) the empty box was returned to a depot, which closes the cycle; null while the cycle is open",
+   "bd": "Closes the cycle, so turn time and the box's idle days are fixed, and detention stops for the customer.",
+   "example": "2026-11-21T11:15:00Z",
+   "syn": "empty return; cycle end"
+  },
+  {
+   "name": "return_location_id",
+   "type": "STRING",
+   "fk": "DP399.location_id",
+   "sens": "internal",
+   "desc": "Facility where the empty box was returned, from the Location Register; null while the cycle is open",
+   "bd": "Shows where empty stock lands, which tells planners where the next release can come from without repositioning.",
+   "example": "LOC-000377",
+   "syn": "return depot; empty return location",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "turn_hours",
+   "type": "DECIMAL(10,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "turn time cannot be negative",
+   "desc": "Hours from empty release to empty return for a closed cycle, computed from the two event times; null while open",
+   "bd": "The time the box is out of the line's pool. Fleet size is set so that turn time covers demand; a rising turn tells planners to buy or lease fewer boxes.",
+   "example": "189.25",
+   "syn": "turn time; cycle hours; round-trip hours"
+  },
+  {
+   "name": "demurrage_clock_start_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "granularity": "hour",
+   "desc": "Time (UTC) the demurrage clock starts for the cycle, the box's arrival in the terminal at discharge or the start of the export period",
+   "bd": "The moment terminal storage charges can begin; the demurrage charge is counted from it, so the clock is set from the whole cycle and not from one move.",
+   "example": "2026-11-14T02:00:00Z",
+   "syn": "demurrage start; terminal clock start"
+  },
+  {
+   "name": "detention_clock_start_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "granularity": "hour",
+   "desc": "Time (UTC) the detention clock starts for the cycle, when the box leaves the terminal with the customer; null before full gate-out",
+   "bd": "The moment out-of-terminal holding charges can begin; detention is charged from it, so an early or late start changes the bill.",
+   "example": "2026-11-18T16:40:00Z",
+   "syn": "detention start; out-of-terminal clock start"
+  }
+ ],
+ "measures": [
+  {
+   "name": "cycle_count",
+   "agg": "count_distinct",
+   "expr": "equipment_cycle_id",
+   "desc": "Count of distinct container cycles in the selection."
+  },
+  {
+   "name": "equipment_count",
+   "agg": "count_distinct",
+   "expr": "equipment_reference",
+   "desc": "Count of distinct containers with a cycle in the selection."
+  },
+  {
+   "name": "turn_hours_avg",
+   "agg": "avg",
+   "expr": "turn_hours",
+   "desc": "Average turn time in hours across closed cycles in the selection; an average, never a total."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "closed_cycle_turn_hours",
+   "type": "simple",
+   "measure": "turn_hours_avg",
+   "filter": "empty_return_at IS NOT NULL",
+   "desc": "Average hours from empty release to empty return over closed cycles: the turn time that sets how many boxes the fleet needs; never summed."
+  },
+  {
+   "name": "open_cycle_count",
+   "type": "simple",
+   "measure": "cycle_count",
+   "filter": "empty_return_at IS NULL",
+   "desc": "Cycles still open, boxes the line has not yet got back empty and so cannot count as available fleet."
+  },
+  {
+   "name": "export_cycle_count",
+   "type": "simple",
+   "measure": "cycle_count",
+   "filter": "cycle_type_code = 'EXPORT'",
+   "desc": "Export cycles in the selection, the outbound demand that drives empty release."
+  },
+  {
+   "name": "carrier_haulage_cycle_count",
+   "type": "simple",
+   "measure": "cycle_count",
+   "filter": "haulage_type_code = 'CARRIER'",
+   "desc": "Cycles where the line arranges the inland leg, the cycles that carry haulage cost to the line."
+  }
+ ],
+ "ai_instructions": "One row per container cycle from empty release to empty return. Only closed cycles have empty_return_at and turn_hours, so average turn time over closed cycles and never sum it. A box appears in many cycles: count distinct equipment_cycle_id. Join on equipment_cycle_id or equipment_reference; booking_id where one exists. No personal fields are held.",
+ "ai_questions": "What is the average turn time in hours for export cycles released in November 2026, by release depot? | How many containers are still out on an open cycle with a carrier haulage leg? | Which cycles on booking BKG-00412771 are still open with a detention clock running?",
+ "ai_synonyms": "container turn time register; box cycle register; equipment cycle register"
+}

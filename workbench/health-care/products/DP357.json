@@ -1,0 +1,346 @@
+{
+  "ref": "DP357",
+  "name": "Risk Equalisation Data Submission",
+  "layer": "gold",
+  "schema_name": "payer",
+  "table": "risk_equalisation_data_submission",
+  "domain": "Coverage, Claims and Reimbursement",
+  "domain_code": "payer",
+  "subdomain": "Actuarial, Risk Equalisation and Returns",
+  "capability": "member-level risk equalisation filings reconciled to the body's settlement",
+  "value_stream": "Fund Care Fairly",
+  "owner_team": "hc-payer-operations",
+  "grain": "One row per insured member per equalisation year per submission version, as filed with the equalisation body",
+  "description": "Member-year submission to the risk equalisation body: for each insured member and year, the risk model's allocation, the fund's actual benefit cost, the allocation the body confirms and the correction between them, with the coverage and coding facts behind it. A monthly Databricks build files each version as FIRST, CORRECTED or FINAL. The national scheme sets its reference year, age classes, model release and filing calendar as parameters.",
+  "business_value": "Without it the fund cannot show which diagnoses and costs sit behind its allocation, so incomplete or wrong coding lowers income and the body's corrections arrive after the money is spent.",
+  "criticality": "high",
+  "classification": "restricted",
+  "ai_tier": "restricted",
+  "retention": "P10Y",
+  "refresh": "monthly",
+  "consumers": [
+    "regulatory-reporting",
+    "payment-integrity-teams",
+    "finance-teams",
+    "ai-agents"
+  ],
+  "pii_readers": [
+    "regulatory-reporting",
+    "payment-integrity-teams"
+  ],
+  "standards": [
+    "WHO ICD-10",
+    "WHO ATC/DDD Index 2026",
+    "Regulation (EU) 2016/679 (GDPR) Article 9"
+  ],
+  "upstream_systems": "Fund risk equalisation engine, derived in Databricks from the payer core claims and coverage registers, with the equalisation body's settlement notices",
+  "taxonomy_lineage": "Claims engine, DP324, DP326, DP338, DP339, DP341 -> DP357",
+  "sectors": [
+    "payers"
+  ],
+  "derived": true,
+  "build_schedule": "0 3 5 * *",
+  "build_desc": "Monthly dbt model on Databricks that builds one row per insured member, equalisation year and submission version. It takes insured days from DP324 and birth date and sex from DP326 as at the equalisation date, the claim owner and status from DP341, the current ICD-10 coding from DP338 (current_version_flag = true), paid lines from DP339 with pharmacy lines grouped by their atc_code, applies the risk model release in force, and joins the body's settlement notices.",
+  "consumes": [
+    [
+      "DP341",
+      "Claim register: member_id, claim origin and status, which link every claim line and code to the insured person."
+    ],
+    [
+      "DP338",
+      "Current coding (current_version_flag = true) for the morbidity groups and the plausibility checks."
+    ],
+    [
+      "DP339",
+      "Paid line amounts for actual_cost_eur, and the ATC codes of pharmacy lines for the ATC-based morbidity groups."
+    ],
+    [
+      "DP324",
+      "Coverage periods in the year for days_insured."
+    ],
+    [
+      "DP326",
+      "Birth date and administrative gender for age_band and administrative_gender, from the version in force on the equalisation date."
+    ]
+  ],
+  "partition_by": [
+    "submission_date"
+  ],
+  "unique": [
+    "risk_equalisation_record_id",
+    "member_id",
+    "equalisation_year",
+    "submission_version"
+  ],
+  "columns": [
+    {
+      "name": "risk_equalisation_record_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "desc": "Surrogate key of one member-year submission version: a 16-hex-character hash of member_id, equalisation_year and submission_version, minted by the risk equalisation engine.",
+      "bd": "The stable handle a correction or a settlement notice points at, so one member-year is never counted twice across versions.",
+      "example": "RE-3f9a0c71b2d45e08",
+      "syn": "record key; submission record id",
+      "pk": true,
+      "regex": "^RE-[0-9a-f]{16}$"
+    },
+    {
+      "name": "member_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "desc": "Insured Member Register (DP326) key of the insured person the row covers, as the payer core system holds it.",
+      "bd": "Joins the member's coverage, coding and costs into one row for the allocation; the equalisation body's pseudonym replaces it on export.",
+      "example": "MB-7700124598",
+      "syn": "insured person key; member number",
+      "fk": "DP326.member_id",
+      "regex": "^MB-[0-9]{10}$"
+    },
+    {
+      "name": "equalisation_year",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Calendar year the submission equalises: the year whose insured days, benefit costs and morbidity it describes, as the national scheme sets it.",
+      "bd": "Which year's allocation the row pays for; amounts compare across years only where risk_model_version is the same.",
+      "example": "2025",
+      "syn": "reference year; equalised year",
+      "range": ">= 2000 AND <= 2100",
+      "range_msg": "equalisation year must be between 2000 and 2100"
+    },
+    {
+      "name": "submission_version",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Version of the fund's submission for the year: FIRST as filed, CORRECTED for each later correction filed, FINAL for the version the body settles on.",
+      "bd": "Settled figures use FINAL only; FIRST and CORRECTED show how the data changed, which measures the quality of the fund's coding.",
+      "example": "FINAL",
+      "syn": "filing version; submission stage",
+      "dim": true,
+      "enum": [
+        "FIRST",
+        "CORRECTED",
+        "FINAL"
+      ]
+    },
+    {
+      "name": "submission_date",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "desc": "Date the fund filed this version with the equalisation body, as the national filing calendar records it.",
+      "bd": "When the data left the fund; the time dimension for filings, for version comparison and for the close.",
+      "example": "2026-05-31",
+      "syn": "filing date; submission day; as-of date",
+      "tdim": true,
+      "granularity": "day"
+    },
+    {
+      "name": "age_band",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "desc": "Age class of the member on the equalisation date, using the age classes of the national risk model, derived from the birth date in DP326.",
+      "bd": "The main demographic driver of the model allocation; a band set wrong moves the member's expected cost and the fund's income.",
+      "example": "65-69",
+      "syn": "age class; age group"
+    },
+    {
+      "name": "administrative_gender",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Administrative gender held by the fund on the equalisation date (FHIR AdministrativeGender), as the risk model uses it where it prices by sex.",
+      "bd": "MALE and FEMALE as recorded; OTHER and UNKNOWN are reported to the fund as data gaps where the model prices by sex, never assigned a class.",
+      "example": "FEMALE",
+      "syn": "sex class; gender class",
+      "dim": true,
+      "enum": [
+        "MALE",
+        "FEMALE",
+        "OTHER",
+        "UNKNOWN"
+      ]
+    },
+    {
+      "name": "days_insured",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Days in the equalisation year the member was insured with the fund, summed from the coverage periods in DP324 and capped at the year length.",
+      "bd": "Allocations are paid per insured day; a member under-counted here loses part of the year's allocation.",
+      "example": "365",
+      "syn": "insured days; days covered",
+      "range": ">= 0 AND <= 366",
+      "range_msg": "days insured cannot exceed the days in the equalisation year"
+    },
+    {
+      "name": "morbidity_group_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "phi",
+      "desc": "Number of distinct morbidity groups the risk model assigns for the year, from the current ICD-10 coding (DP338) and the ATC codes of paid pharmacy lines (DP339).",
+      "bd": "The morbidity part of the allocation: a diagnosis coded wrongly or left out lowers the count and the money, so coding quality is income.",
+      "example": "3",
+      "syn": "morbidity group count; risk group count",
+      "range": ">= 0",
+      "range_msg": "a count cannot be negative"
+    },
+    {
+      "name": "risk_model_version",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Release of the national risk model the allocation was computed with, as the equalisation body publishes it, a version label such as 2026.1.",
+      "bd": "Allocations from different model releases are not comparable, so every amount is read within one release.",
+      "example": "2026.1",
+      "syn": "model release; risk model version",
+      "dim": true
+    },
+    {
+      "name": "model_allocation_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Allocation in euro the risk model assigns the member for the year under risk_model_version, before any correction by the equalisation body.",
+      "bd": "The fund's expected income for the member: the baseline for the reconciliation and the denominator of the cost-to-allocation ratio.",
+      "example": "2412.50",
+      "syn": "expected allocation; model allocation; risk allocation",
+      "range": ">= 0",
+      "range_msg": "allocation cannot be negative"
+    },
+    {
+      "name": "actual_cost_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Benefit cost paid by the fund for the member in the year, in euro: the sum of paid_amount_eur on the member's claim lines (DP339) with service dates in the year.",
+      "bd": "The cost the allocation is meant to cover; the gap to model_allocation_eur shows where the model under- or over-pays for this member.",
+      "example": "2087.30",
+      "syn": "actual benefit cost; incurred cost; claims cost",
+      "range": ">= 0",
+      "range_msg": "cost cannot be negative"
+    },
+    {
+      "name": "allocation_received_eur",
+      "type": "DECIMAL(24,2)",
+      "req": false,
+      "sens": "confidential",
+      "desc": "Allocation in euro the equalisation body confirms as paid to the fund for the member-year, from its settlement notice for this version; null until notified.",
+      "bd": "The money the fund actually receives; the close reconciles it to the settlement notice and to the bank.",
+      "example": "2398.75",
+      "syn": "allocation received; settled allocation; confirmed allocation",
+      "range": ">= 0",
+      "range_msg": "allocation received cannot be negative"
+    },
+    {
+      "name": "reconciliation_difference_eur",
+      "type": "DECIMAL(24,2)",
+      "req": false,
+      "sens": "confidential",
+      "desc": "Difference in euro: allocation_received_eur less model_allocation_eur for the member-year; null until the settlement notice arrives.",
+      "bd": "The correction the body makes to the model allocation; large or recurring corrections point to coding or data the fund filed wrongly.",
+      "example": "-14.25",
+      "syn": "allocation correction; reconciliation difference; settlement difference"
+    },
+    {
+      "name": "plausibility_finding_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "phi",
+      "desc": "Number of plausibility checks the member-year fails before filing: an invalid or inactive code, a sex-specific code on the wrong sex, or a diagnosis outside the insured days.",
+      "bd": "Each failure is a diagnosis or fact the body may disallow; the count sets the data-quality queue to clear before FINAL is filed.",
+      "example": "1",
+      "syn": "plausibility findings; data-quality findings",
+      "range": ">= 0",
+      "range_msg": "a count cannot be negative"
+    }
+  ],
+  "measures": [
+    {
+      "name": "member_count",
+      "agg": "count_distinct",
+      "expr": "member_id",
+      "desc": "Distinct insured members in the selection; a member in two years or two versions counts once in each, so sum across years only with care."
+    },
+    {
+      "name": "model_allocation_total_eur",
+      "agg": "sum",
+      "expr": "model_allocation_eur",
+      "desc": "Sum of model allocations in euro across the selected rows; add only within one submission version and one risk model release."
+    },
+    {
+      "name": "actual_cost_total_eur",
+      "agg": "sum",
+      "expr": "actual_cost_eur",
+      "desc": "Sum of benefit cost in euro across the selected rows; add only within one submission version and one equalisation year."
+    },
+    {
+      "name": "allocation_received_total_eur",
+      "agg": "sum",
+      "expr": "allocation_received_eur",
+      "desc": "Sum of allocations confirmed as received in euro; null rows are not yet settled and are left out of the total."
+    },
+    {
+      "name": "reconciliation_difference_total_eur",
+      "agg": "sum",
+      "expr": "reconciliation_difference_eur",
+      "desc": "Net correction in euro the equalisation body made across the selected rows; positive means the body paid more than the model."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "final_member_count",
+      "type": "simple",
+      "measure": "member_count",
+      "filter": "submission_version = 'FINAL'",
+      "desc": "Insured members with a FINAL submission for the year: the count the fund reports as equalised."
+    },
+    {
+      "name": "final_model_allocation_eur",
+      "type": "simple",
+      "measure": "model_allocation_total_eur",
+      "filter": "submission_version = 'FINAL'",
+      "desc": "Model allocation in euro on FINAL submissions: the income the fund expected from the risk model before correction."
+    },
+    {
+      "name": "final_actual_cost_eur",
+      "type": "simple",
+      "measure": "actual_cost_total_eur",
+      "filter": "submission_version = 'FINAL'",
+      "desc": "Benefit cost in euro on FINAL submissions: the cost side the allocation is meant to cover."
+    },
+    {
+      "name": "cost_to_allocation_ratio",
+      "type": "ratio",
+      "numerator": "final_actual_cost_eur",
+      "denominator": "final_model_allocation_eur",
+      "desc": "Actual benefit cost divided by model allocation on FINAL submissions; above 1 means the model allocation did not cover the cost."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "risk_equalisation_submission_unique",
+      "type": "uniqueness",
+      "selector": "member_id,equalisation_year,submission_version",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "Each member, year and submission version appears once, so a re-run of the monthly build never doubles an allocation or a cost."
+    },
+    {
+      "id": "risk_equalisation_reconciliation_consistent",
+      "type": "accuracy",
+      "selector": "allocation_received_eur,model_allocation_eur,reconciliation_difference_eur",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "reconciliation_difference_eur equals allocation_received_eur less model_allocation_eur, and is null until the settlement notice for that version arrives, so no correction is invented before the body settles."
+    }
+  ],
+  "ai_instructions": "Use FINAL rows for settled figures; FIRST and CORRECTED show how data changed. Never sum across versions, and never add model_allocation_eur to allocation_received_eur. member_id, age_band and morbidity counts are personal or health data: answer in aggregates, suppress cells below small_cell_threshold (default 10), and never list a member.",
+  "ai_questions": "How many insured members have a FINAL submission for 2025, by administrative gender? | What is the cost-to-allocation ratio on FINAL submissions for 2025? | What net correction in euro did the equalisation body make on the FINAL submissions for 2025?",
+  "ai_synonyms": "Risk Equalisation Submission; Equalisation Data Return; Risk Adjustment Submission; Morbidity Allocation Register"
+}

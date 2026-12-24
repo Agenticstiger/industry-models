@@ -1,0 +1,837 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP210 | Customs and Trade Compliance
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.tariff-db.classification.v1 -> Databricks Unity Catalog sl_silver.customs_trade.tariff_classification_register (Delta)
+# Lineage   : Tariff and classification database, DP398, DP404 -> DP210 -> DP211, DP444; DP203, DP216 and DP217 carry its key
+# Grain     : One row per client product per classification version (BTI reference where held)
+# Standards : Regulation (EEC) No 2658/87 (EU Combined Nomenclature); Regulation (EU) No 952/2013 (Union Customs Code); HS 2022 six-digit codes (WCO)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_customs_trade.tariff_classification_register_v1
+name: Tariff Classification Register
+description: 'Book of record of the tariff classification applied to each client product: one row per client product
+  per classification version, with the HS edition and six-digit code, EU CN eight-digit, TARIC ten-digit and any
+  additional code, the basis (a binding tariff information decision or self-assessment), validity, expiry and the
+  party who decided it. Declarations and the duty, origin and CBAM products take the code from here, so each product
+  is classified once and re-mapped once to a new HS edition.'
+domain: Customs and Trade Compliance
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- customs-trade
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp210
+  taxonomy-domain: customs_trade
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-customs
+  business-value: Without a governed classification the same article is coded differently on each declaration, a
+    wrong code causes duty errors and customs holds, and no binding decision can be produced when an authority asks
+    for the basis.
+  grain: One row per client product per classification version (BTI reference where held)
+  consumers: customs-brokers, trade-compliance-officers, emissions-compliance-officers, ai-agents
+  generated-by: industry-models
+  standards: Regulation (EEC) No 2658/87 (EU Combined Nomenclature); Regulation (EU) No 952/2013 (Union Customs
+    Code); HS 2022 six-digit codes (WCO)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-customs
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-customs'
+    oncall: sl-customs-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Customs and Trade Compliance
+    subdomain: Classification, Origin, Controls and CBAM
+    businessCapability: one governed tariff classification per client product, reused on declarations
+    valueStream: Risk
+exposes:
+- exposeId: tariff_classification_register
+  title: Tariff Classification Register
+  description: 'Without a governed classification the same article is coded differently on each declaration, a wrong
+    code causes duty errors and customs holds, and no binding decision can be produced when an authority asks for
+    the basis. Grain: One row per client product per classification version (BTI reference where held)'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - customs-trade
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: customs_trade
+      table: tariff_classification_register
+      region: eu-central-1
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: tariff_classification_id
+      type: STRING
+      required: true
+      description: Group surrogate of one classification of one client product, one version (TCL-, eight-digit sequence).
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Tariff Classification ID
+      businessDefinition: The key each declaration item uses to take its code, so a declaration cites one governed
+        decision rather than retyping the goods.
+      validationRules:
+      - type: regex
+        constraint: ^TCL-[0-9]{8}$
+        message: Value must match pattern ^TCL-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: TCL-00041277
+        synonyms: classification id; tariff decision id
+    - name: client_party_id
+      type: STRING
+      required: true
+      description: Client party whose product is classified; the client the brokerage works for on the goods.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Client Party ID
+      businessDefinition: Keeps each client's classifications apart, so one client's product codes are never reused
+        for another's goods.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{9}$
+        message: Value must match pattern ^PTY-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000412771
+        synonyms: client party; client id
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: client_product_reference
+      type: STRING
+      required: true
+      description: The client's own product or article code the classification applies to, as the client sends it
+        on goods lines.
+      sensitivity: confidential
+      businessName: Client Product Reference
+      businessDefinition: Lets the next declaration for the same article reuse its governed code instead of a new
+        classification.
+      labels:
+        example: ART-004127
+        synonyms: client product code; article code; product reference
+    - name: classification_version
+      type: INTEGER
+      required: true
+      description: Version of this client product's classification, starting at 1; a new version starts when the
+        code or basis changes.
+      sensitivity: internal
+      businessName: Classification Version
+      businessDefinition: Shows how often a product's code has changed, which is where duty errors and disputes
+        tend to start.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: The version starts at 1
+      labels:
+        example: '2'
+        synonyms: version; classification revision
+    - name: goods_description_text
+      type: STRING
+      required: true
+      description: Description of the goods as the classification records it, in the client's own words.
+      sensitivity: confidential
+      businessName: Goods Description Text
+      businessDefinition: Lets a broker check a new product against an existing classification before anyone decides
+        it again.
+      labels:
+        example: Roasted coffee, not decaffeinated, in 1 kg retail packs
+        synonyms: goods description; product description
+    - name: hs_code
+      type: STRING
+      required: true
+      description: HS six-digit subheading of the classification under the edition in hs_edition_code, held as plain
+        text
+      sensitivity: none
+      businessName: Hs Code
+      businessDefinition: The international code every EU cn code begins with, the first check on any classification.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{6}$
+        message: Value must match pattern ^[0-9]{6}$
+      labels:
+        example: 090121
+        synonyms: HS code; HS six digits; heading code
+    - name: hs_edition_code
+      type: STRING
+      required: true
+      description: 'Edition of the Harmonized System the classification''s codes belong to: HS2022 (in force) or
+        HS2028 (the next WCO edition), set when a version is created'
+      sensitivity: none
+      businessName: Hs Edition Code
+      businessDefinition: 'HS2022: codes in use now. HS2028: a version re-mapped ahead of the next edition, valid
+        from its entry into force; the share already re-mapped is the readiness measure.'
+      validationRules:
+      - type: enum
+        constraint: HS2022,HS2028
+        message: 'Value must be one of: HS2022, HS2028'
+      tags:
+      - dimension
+      labels:
+        example: HS2022
+        synonyms: HS edition; nomenclature edition
+    - name: cn_code
+      type: STRING
+      required: true
+      description: EU Combined Nomenclature eight-digit code, as published in the EU CN for the classification date.
+      sensitivity: none
+      businessName: Cn Code
+      businessDefinition: Sets the EU duty and statistical code on every import and export declaration for the product.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{8}$
+        message: Value must match pattern ^[0-9]{8}$
+      labels:
+        example: 09012100
+        synonyms: CN code; EU CN code; eight-digit code
+    - name: taric_code
+      type: STRING
+      required: false
+      description: TARIC ten-digit code, where the goods are imported into the EU and TARIC applies.
+      sensitivity: none
+      businessName: Taric Code
+      businessDefinition: Points to the TARIC measures that set the duty on an import, which a classification must
+        match exactly.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{10}$
+        message: Value must match pattern ^[0-9]{10}$
+      labels:
+        example: 0901210000
+        synonyms: TARIC code; ten-digit code
+    - name: additional_code
+      type: STRING
+      required: false
+      description: TARIC additional code for the classification, four characters as published, where one applies.
+      sensitivity: none
+      businessName: Additional Code
+      businessDefinition: Some duties and controls turn on an additional code, so a missing one can cost duty or
+        cause a hold.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9A-Z]{4}$
+        message: Value must match pattern ^[0-9A-Z]{4}$
+      labels:
+        example: C999
+        synonyms: additional code; TARIC additional
+    - name: classification_basis_code
+      type: STRING
+      required: true
+      description: 'Basis of the classification: a binding tariff information decision (BTI) or the group''s own
+        self-assessment.'
+      sensitivity: none
+      businessName: Classification Basis Code
+      businessDefinition: A binding decision protects the client against a later reclassification, so the basis
+        decides how much weight the code can carry.
+      validationRules:
+      - type: enum
+        constraint: BTI,SELF_ASSESSMENT
+        message: 'Value must be one of: BTI, SELF_ASSESSMENT'
+      tags:
+      - dimension
+      labels:
+        example: BTI
+        synonyms: classification basis; decision basis
+    - name: bti_reference
+      type: STRING
+      required: false
+      description: Reference of the binding tariff information decision, as the authority issued it, where one is
+        held; null for self-assessments.
+      sensitivity: none
+      businessName: Bti Reference
+      businessDefinition: Lets the group show the authority's decision when a declaration's code is questioned.
+      labels:
+        example: BTI-NL-000412
+        synonyms: BTI reference; binding decision reference
+    - name: bti_expiry_date
+      type: DATE
+      required: false
+      description: Date a binding tariff information decision expires, three years after issue under UCC Article
+        33(3); null without a BTI.
+      sensitivity: none
+      businessName: Bti Expiry Date
+      businessDefinition: After this date the decision cannot be relied on, so the code must be reviewed before
+        the next declaration.
+      labels:
+        example: '2029-03-31'
+        synonyms: BTI expiry; decision expiry
+    - name: classified_by_party_id
+      type: STRING
+      required: true
+      description: 'Party that decided the classification: the group entity''s classifier or the authority that
+        issued the decision.'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Classified By Party ID
+      businessDefinition: Names the decision maker, so the classification can be traced to a person's role when
+        an authority asks.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{9}$
+        message: Value must match pattern ^PTY-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000000318
+        synonyms: decision maker party; classifier party
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: valid_from_date
+      type: DATE
+      required: true
+      description: First day the classification applies to declarations.
+      sensitivity: none
+      businessName: Valid From Date
+      businessDefinition: Sets which code a declaration on a given date must use, so an old classification is not
+        applied to new goods.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30'
+        synonyms: start date; valid from
+    - name: valid_to_date
+      type: DATE
+      required: false
+      description: Last day the classification applies; null while it is the current version.
+      sensitivity: none
+      businessName: Valid To Date
+      businessDefinition: A null end date marks the current code; a dated end marks a superseded version that must
+        not be reused.
+      labels:
+        example: '2027-01-14'
+        synonyms: end date; valid to; superseded on
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: tariff_classification_register_key_unique
+        type: uniqueness
+        selector: tariff_classification_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (tariff_classification_id) must be unique per record.
+      - id: tariff_classification_register_required_complete
+        type: completeness
+        selector: client_party_id,client_product_reference,classification_version,goods_description_text,hs_code,hs_edition_code,cn_code,classification_basis_code,classified_by_party_id,valid_from_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: tariff_classification_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: tariff_classification_register_tariff_classification_id_valid
+        type: valid_values
+        selector: tariff_classification_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TCL-[0-9]{8}$.
+      - id: tariff_classification_register_client_party_id_valid
+        type: valid_values
+        selector: client_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{9}$.
+      - id: tariff_classification_register_hs_code_valid
+        type: valid_values
+        selector: hs_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{6}$.
+      - id: tariff_classification_register_hs_edition_code_valid
+        type: valid_values
+        selector: hs_edition_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: HS2022, HS2028.'
+      - id: tariff_classification_register_cn_code_valid
+        type: valid_values
+        selector: cn_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{8}$.
+      - id: tariff_classification_register_taric_code_valid
+        type: valid_values
+        selector: taric_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{10}$.
+      - id: tariff_classification_register_additional_code_valid
+        type: valid_values
+        selector: additional_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9A-Z]{4}$.
+      - id: tariff_classification_register_classification_basis_code_valid
+        type: valid_values
+        selector: classification_basis_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: BTI, SELF_ASSESSMENT.'
+      - id: tariff_classification_register_classified_by_party_id_valid
+        type: valid_values
+        selector: classified_by_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{9}$.
+      - id: tariff_classification_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: tariff_classification_register_client_party_id_ref
+        type: valid_values
+        selector: client_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null client_party_id must exist in Party Register (DP398).
+      - id: tariff_classification_register_classified_by_party_id_ref
+        type: valid_values
+        selector: classified_by_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null classified_by_party_id must exist in Party Register (DP398).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-customs
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-customs-brokers
+      - group:sl-trade-compliance-officers
+      - group:sl-emissions-compliance-officers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-customs_trade-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: One governed tariff classification per client product, reused on declarations within the
+        Customs and Trade Compliance domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: tariff_classification_register_semantic_model
+    description: 'Business semantics of Tariff Classification Register (DP210) for analysts, BI tools and AI agents.
+      Grain: One row per client product per classification version (BTI reference where held) Exports to an Open
+      Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: valid_from_date
+    entities:
+    - name: tariff_classification_id
+      type: primary
+      expr: tariff_classification_id
+      description: Primary key. One row per client product per classification version (BTI reference where held)
+    - name: client_party_id
+      type: foreign
+      expr: client_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Client party
+        whose product is classified; the client the brokerage works for on the goods.
+    - name: classified_by_party_id
+      type: foreign
+      expr: classified_by_party_id
+      description: 'References Party Register (DP398); joins to its primary entity of the same name. Party that
+        decided the classification: the group entity''s classifier or the authority that issued the decision.'
+    dimensions:
+    - name: hs_edition_code
+      type: categorical
+      expr: hs_edition_code
+      description: 'Edition of the Harmonized System the classification''s codes belong to: HS2022 (in force) or
+        HS2028 (the next WCO edition), set when a version is created'
+    - name: classification_basis_code
+      type: categorical
+      expr: classification_basis_code
+      description: 'Basis of the classification: a binding tariff information decision (BTI) or the group''s own
+        self-assessment.'
+    - name: valid_from_date
+      type: time
+      expr: valid_from_date
+      description: First day the classification applies to declarations.
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: classification_count
+      description: Count of distinct classification versions in the selected period, including superseded ones.
+      agg: count_distinct
+      expr: tariff_classification_id
+      createMetric: false
+      aggTimeDimension: valid_from_date
+    - name: client_count
+      description: Count of distinct clients with at least one classified product in the selected period.
+      agg: count_distinct
+      expr: client_party_id
+      createMetric: false
+      aggTimeDimension: valid_from_date
+    metrics:
+    - name: current_classification_count
+      description: 'Current classifications: the codes declarations should use today for each client product.'
+      type: simple
+      measure: classification_count
+      filter: valid_to_date IS NULL
+      owner: sl-customs
+    - name: bti_backed_count
+      description: Classification versions backed by a binding tariff information decision.
+      type: simple
+      measure: classification_count
+      filter: classification_basis_code = 'BTI'
+      owner: sl-customs
+    - name: bti_backed_share
+      description: Share of classification versions backed by a binding decision rather than self-assessment.
+      type: ratio
+      numerator: bti_backed_count
+      denominator: classification_count
+      owner: sl-customs
+    - name: classifications_on_2028_edition_count
+      description: 'Current classifications already re-mapped to the HS 2028 edition: the numerator of the code-change
+        readiness share, read against current_classification_count.'
+      type: simple
+      measure: classification_count
+      filter: hs_edition_code = 'HS2028' AND valid_to_date IS NULL
+      owner: sl-customs
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per client product per classification version (BTI reference where held)
+      ai-instructions: 'One row per client product per classification version: valid_to_date IS NULL is the current
+        code; count distinct tariff_classification_id for volumes. A product re-mapped to HS2028 gets a new version
+        starting on the edition''s entry into force. Codes are not amounts. A BTI holds only until bti_expiry_date.
+        client_product_reference is confidential: answer only for the client''s own products.'
+      ai-example-questions: Which client products have a binding tariff information decision expiring in the next
+        90 days? | How many current classifications are backed by a binding decision, and how many are self-assessed,
+        for each client? | Which client products changed their CN code in the last year?
+      ai-synonyms: Tariff Classifications; Goods Classification Register; BTI and Classification Book; Client Product
+        Classifications
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp210_tariff_classification_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-tariff-classification-register
+  description: Continuously lands sl.tariff-db.classification.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_silver.customs_trade.tariff_classification_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - tariff_classification_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.tariff-db.classification.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/customs_trade/dlq/tariff_classification_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.tariff-db.classification.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-tariff-classification-register-v1
+consumes:
+- productId: bronze.sl_reference.tariff_nomenclature_and_measure_reference_v1
+  exposeId: tariff_nomenclature_and_measure_reference
+  versionConstraint: ^1.0.0
+  purpose: validates each cn_code and taric_code against the published TARIC measure reference
+  tags:
+  - derivation-input
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column classified_by_party_id is a foreign key into DP398, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_customs_trade.customs_declaration_item_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_customs_trade.cbam_declarant_data_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_customs_trade.export_control_classification_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_customs_trade.origin_and_preference_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.landed_cost_estimate_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_reference.tariff_nomenclature_and_measure_reference_v1
+    exposeId: tariff_nomenclature_and_measure_reference
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Tariff and classification database (classification decisions and binding tariff information
+      records, incremental merge over Redpanda), keyed to the Party Register (DP398) and the TARIC measure reference
+      (DP404)
+    taxonomy-lineage: Tariff and classification database, DP398, DP404 -> DP210 -> DP211, DP444; DP203, DP216 and
+      DP217 carry its key
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-customs
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp210_tariff_classification_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp210_tariff_classification_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-customs-brokers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-trade-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-emissions-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-customs_trade-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: tariff_classification_register
+    rules:
+    - id: tariff_classification_bti_fields
+      type: accuracy
+      selector: classification_basis_code,bti_reference,bti_expiry_date
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Rows with classification_basis_code BTI carry bti_reference and bti_expiry_date; SELF_ASSESSMENT
+        rows carry neither, so a binding decision is never assumed without its reference.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: classification_basis_code (STRING), bti_reference
+        (STRING), bti_expiry_date (DATE)'

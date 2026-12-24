@@ -1,0 +1,318 @@
+{
+ "ref": "DP046",
+ "name": "Pay Period Earnings Ledger",
+ "layer": "silver",
+ "schema_name": "reward",
+ "table": "pay_period_earnings_ledger",
+ "domain": "Pay, Reward and Benefits",
+ "domain_code": "reward",
+ "subdomain": "Payroll",
+ "capability": "one settled earnings record per engagement and pay period, after every run and correction",
+ "value_stream": "Pay Right and Fair",
+ "owner_team": "hr-reward-payroll",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "grain": "One row per engagement and pay period, holding the latest corrected earnings for that period after every payroll run",
+ "description": "Ledger of what each engagement was paid for each pay period after every payroll run and correction: ordinary basic pay, complementary or variable pay, benefits in kind, employer social cost, paid hours and FTE, each split by the pay element classification. It keeps the latest settled figures per period and counts how often and why a period changed. Built daily on Databricks from payroll result lines, pay element and compensation records, and time and absence records.",
+ "business_value": "Without one settled pay record per period, labour cost, pay transparency reporting and leave liability each recompute pay from raw runs and disagree, and late HR keying that changes pay after the run stays hidden.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "payroll-teams",
+  "reward-managers",
+  "finance-controllers",
+  "people-analytics-teams"
+ ],
+ "standards": [
+  "Directive (EU) 2023/970 (Pay Transparency Directive) Articles 3 and 9",
+  "Delegated Regulation (EU) 2023/2772 (ESRS S1 Own workforce)",
+  "Regulation (EU) 2016/679 (GDPR) Article 88"
+ ],
+ "upstream_systems": "Payroll (pay-run extract) and Core HR (CDC over Redpanda), settled in the Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP042, DP040, DP036, DP001, DP052, DP051, DP017 -> DP046 -> DP045, DP059, DP132",
+ "pii_readers": [
+  "payroll-teams",
+  "reward-managers"
+ ],
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that settles one row per engagement and pay period from payroll result lines (special-category lines such as union dues are excluded before any sum): it classifies each element as ordinary basic, complementary or variable and benefit in kind, takes paid hours and FTE from time and contract records and pay start and end from current lifecycle events (DP017 superseded_flag = false), joins cost centre and legal entity, and counts each later correction with its cause.",
+ "consumes": [
+  [
+   "DP042",
+   "Payroll result lines per run: the amounts the period's earnings are summed from, in EUR, lines with special_category_flag true left out."
+  ],
+  [
+   "DP040",
+   "Pay element classification (ordinary basic, complementary or variable, benefit in kind) that splits each amount."
+  ],
+  [
+   "DP036",
+   "Compensation record in force at the period end: the engagement's equal-value category (worker_category_id) and the base pay that ordinary pay is checked against."
+  ],
+  [
+   "DP001",
+   "Engagement contract FTE and paid hours basis for the period."
+  ],
+  [
+   "DP052",
+   "Daily working time records that give the paid hours of the period."
+  ],
+  [
+   "DP051",
+   "Absence spells that change paid hours or pay in the period, for the late absence correction cause."
+  ],
+  [
+   "DP017",
+   "Lifecycle events (hire, move, leave) that start or end pay for the period, read with superseded_flag = false so corrected or cancelled events never count."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "earnings_period_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "pii",
+   "desc": "Key of one engagement's pay period, built from engagement_id and the pay period end date; one row per key",
+   "bd": "Lets a payroll correction or a pay-gap figure cite the exact period it used, and lets a later run replace that period's row instead of adding a second one.",
+   "example": "EPR-ENG-7F3A9C21-02-20261130",
+   "syn": "pay period key; earnings period id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "engagement_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "fk": "DP001.engagement_id",
+   "desc": "Engagement paid for the period (Engagement Register, DP001); the worker and gender are read from the masters at the period end",
+   "bd": "Pay follows the engagement that the contract attaches it to, so one worker with two engagements shows two separate pay records.",
+   "example": "ENG-7F3A9C21-02",
+   "syn": "engagement reference; contract id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP145.legal_entity_id",
+   "desc": "Employer that paid the period (Legal Entity Anchor, DP145)",
+   "bd": "Pay reporting is per employer, so the pay gap and labour cost of each legal entity add up without mixing a subsidiary's payroll with the group's.",
+   "example": "LE-529900T8BM49AURSDO55",
+   "syn": "employer; paying entity",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "pay_period_end",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last day of the pay period the earnings are for, on the employer's payroll calendar",
+   "bd": "The period axis for labour cost, pay transparency and leave liability, so a correction is placed in the period it belongs to and not the month it was keyed.",
+   "example": "2026-11-30",
+   "syn": "period end; pay date basis"
+  },
+  {
+   "name": "worker_category_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "fk": "DP038.worker_category_id",
+   "desc": "Equal value worker category (DP038) of the engagement at the period end, from the compensation record in force (DP036)",
+   "bd": "The category of equal value decides which comparators count in an equal pay check, so pay is compared only between workers doing work of equal value.",
+   "example": "WCAT-DE-0412",
+   "syn": "equal value category; comparator group"
+  },
+  {
+   "name": "ordinary_basic_pay_eur",
+   "type": "DECIMAL(18,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "Ordinary basic pay cannot be negative in a settled period.",
+   "desc": "Ordinary basic pay for the period in EUR, from payroll result lines classified as ordinary basic",
+   "bd": "The fixed core of pay that pay transparency and equal pay tests compare, the first split of every gender pay indicator.",
+   "example": "2875.00",
+   "syn": "basic pay; base salary EUR"
+  },
+  {
+   "name": "complementary_variable_pay_eur",
+   "type": "DECIMAL(18,2)",
+   "req": false,
+   "sens": "pii",
+   "desc": "Complementary or variable pay components for the period in EUR, such as allowances, bonuses and overtime premiums",
+   "bd": "Shows the variable share of pay that pay gap reporting splits out, since the variable pay gap is reported on its own line.",
+   "example": "310.50",
+   "syn": "variable pay EUR; allowances and bonuses"
+  },
+  {
+   "name": "benefits_in_kind_eur",
+   "type": "DECIMAL(18,2)",
+   "req": false,
+   "sens": "pii",
+   "desc": "Taxable benefits in kind for the period in EUR, valued as payroll reports them",
+   "bd": "Captures pay that is not cash, so total reward and any pay comparison do not miss a company car or housing benefit.",
+   "example": "45.00",
+   "syn": "benefits EUR; taxable benefits"
+  },
+  {
+   "name": "employer_social_cost_eur",
+   "type": "DECIMAL(18,2)",
+   "req": true,
+   "sens": "pii",
+   "desc": "Employer social security and pension contributions for the period in EUR; personal pay data because it follows one engagement's pay",
+   "bd": "Completes the labour cost of the engagement that finance and workforce planning need, beyond the pay the worker sees.",
+   "example": "612.40",
+   "syn": "employer on-costs; employer contributions"
+  },
+  {
+   "name": "paid_hours",
+   "type": "DECIMAL(9,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "Paid hours cannot be negative.",
+   "desc": "Hours paid for the period, from working time records and the contracted basis",
+   "bd": "The hours behind the pay, so a per-hour rate and a labour cost per productive hour use the same hours that were paid.",
+   "example": "151.67",
+   "syn": "hours paid; paid time"
+  },
+  {
+   "name": "fte",
+   "type": "DECIMAL(6,4)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "FTE cannot be negative.",
+   "desc": "Contracted full-time equivalent of the engagement during the period, from the engagement contract",
+   "bd": "Lets pay and labour cost be compared between full-time and part-time engagements, the basis of pro rata pay checks.",
+   "example": "0.8000",
+   "syn": "full-time equivalent; contracted FTE"
+  },
+  {
+   "name": "cost_centre_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP141.cost_centre_id",
+   "desc": "Cost centre the period's earnings are charged to (Cost Centre Anchor, DP141)",
+   "bd": "Lets labour cost roll up to the budget holder who approved it, so the cost of a team is read from one place.",
+   "example": "CC-ES-4120",
+   "syn": "cost centre; charge centre",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "correction_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "Correction count cannot be negative.",
+   "desc": "Number of later payroll runs that changed this period's earnings after its first settlement",
+   "bd": "Shows how often a period was reopened, so payroll accuracy is measured and not hidden behind a final figure.",
+   "example": "2",
+   "syn": "later corrections; reopen count"
+  },
+  {
+   "name": "last_correction_cause_code",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "pii",
+   "enum": [
+    "LATE_HR_CHANGE",
+    "LATE_TIME",
+    "LATE_ABSENCE",
+    "RETRO_AWARD",
+    "CALCULATION_ERROR",
+    "MANUAL_INPUT"
+   ],
+   "desc": "Cause of the most recent correction to the period, empty when the period was never corrected",
+   "bd": "Separates corrections caused by late HR keying or late time from payroll's own calculation errors, so each cause has its own fix.",
+   "example": "LATE_HR_CHANGE",
+   "syn": "correction cause; reason for change"
+  }
+ ],
+ "partition_by": [
+  "pay_period_end"
+ ],
+ "measures": [
+  {
+   "name": "ordinary_basic_pay_eur",
+   "agg": "sum",
+   "expr": "ordinary_basic_pay_eur",
+   "desc": "Ordinary basic pay summed across the selected settled periods, in EUR."
+  },
+  {
+   "name": "complementary_variable_pay_eur",
+   "agg": "sum",
+   "expr": "complementary_variable_pay_eur",
+   "desc": "Complementary and variable pay summed across the selected settled periods, in EUR."
+  },
+  {
+   "name": "employer_social_cost_eur",
+   "agg": "sum",
+   "expr": "employer_social_cost_eur",
+   "desc": "Employer social cost summed across the selected settled periods, in EUR."
+  },
+  {
+   "name": "paid_hours",
+   "agg": "sum",
+   "expr": "paid_hours",
+   "desc": "Hours paid summed across the selected settled periods."
+  },
+  {
+   "name": "correction_count",
+   "agg": "sum",
+   "expr": "correction_count",
+   "desc": "Later corrections summed across the selected settled periods."
+  },
+  {
+   "name": "fte",
+   "agg": "sum",
+   "expr": "fte",
+   "non_additive": true,
+   "desc": "Contracted FTE summed across engagements for one pay period end; a stock, never added across periods."
+  },
+  {
+   "name": "period_count",
+   "agg": "count_distinct",
+   "expr": "earnings_period_id",
+   "desc": "Count of distinct engagement pay periods in the selected rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "corrected_period_count",
+   "desc": "Pay periods changed by at least one later run; the numerator of the payroll correction rate.",
+   "type": "simple",
+   "measure": "period_count",
+   "filter": "correction_count > 0"
+  },
+  {
+   "name": "payroll_correction_rate",
+   "desc": "Share of pay periods changed by a later run; the payroll accuracy measure that record quality reads.",
+   "type": "ratio",
+   "numerator": "corrected_period_count",
+   "denominator": "period_count"
+  },
+  {
+   "name": "late_hr_change_period_count",
+   "desc": "Pay periods whose last correction was a late HR change, the most common cause of payroll rework.",
+   "type": "simple",
+   "measure": "period_count",
+   "filter": "last_correction_cause_code = 'LATE_HR_CHANGE'"
+  }
+ ],
+ "ai_instructions": "One row per engagement and pay period: use the latest row per period and never add pay from different runs of the same period. Sum pay only over a named window. Union-dues and other special-category lines never enter this ledger. Pay is personal data: no individual figure leaves payroll and reward, aggregates under five workers are suppressed, and pay is never used to rank or score a person.",
+ "ai_questions": "What share of pay periods were corrected after the run, by last_correction_cause_code, in the latest quarter? | What are the ordinary basic pay and employer social cost by legal entity for one pay month? | Which cost centres had the most late HR change corrections in the last three pay periods?",
+ "ai_synonyms": "Period Earnings; Pay Period Ledger; Earnings Ledger; Settled Pay Record"
+}

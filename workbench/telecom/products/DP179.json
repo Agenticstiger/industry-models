@@ -1,0 +1,271 @@
+{
+ "ref": "DP179",
+ "name": "Charging to Billing Reconciliation",
+ "layer": "silver",
+ "table": "charging_to_billing_reconciliation",
+ "subdomain": "Usage, Order-to-Bill and Partner Reconciliation",
+ "domain": "Revenue Assurance and Fraud",
+ "domain_code": "revenue_assurance",
+ "schema_name": "revenue_assurance",
+ "value_stream": "Revenue",
+ "owner_team": "tc-revenue-assurance",
+ "capability": "usage and charge reconciliation from rating to invoice, per bill cycle",
+ "grain": "One row per customer account and bill cycle end, comparing rated and expected charges with the charges invoiced",
+ "description": "Silver reconciliation of each customer account's charges at every bill cycle close: usage rated in the cycle against usage invoiced, recurring charges and discounts the installed base and catalogue allow against those invoiced, and a signed variance with a break flag where it exceeds tolerance. Built after each bill run. It is the core usage-to-bill control: usage dropped at bill run and discounts applied outside the catalogue both show here before a bill is sent. Retained seven years.",
+ "business_value": "Without it, usage dropped at bill run and discounts applied outside the catalogue reach customers unnoticed, and the revenue lost or overbilled is found only after a complaint or an audit.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-assurance-analysts",
+  "billing-operations"
+ ],
+ "pii_readers": [
+  "revenue-assurance-analysts",
+  "billing-operations"
+ ],
+ "standards": [
+  "TM Forum TMF678 Customer Bill",
+  "TM Forum TMF635 Usage Management"
+ ],
+ "upstream_systems": "Rated usage stream, installed base and invoice register (streaming and CDC over Redpanda)",
+ "taxonomy_lineage": "Rating, billing and catalogue systems -> DP097, DP066, DP027, DP131, DP130, DP176 -> DP179 -> DP186",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "dbt model run daily after the bill run closes: sums rated usage and expected recurring charges and discounts per account and cycle, sums the cycle's applied billing charges by charge type, computes the variance and sets the break flag from the control's tolerance",
+ "consumes": [
+  [
+   "DP097",
+   "Rated usage events summed per account and bill cycle: the usage side of the reconciliation."
+  ],
+  [
+   "DP066",
+   "Recurring charges expected per active line: the installed-base side of the expectation."
+  ],
+  [
+   "DP027",
+   "Recurring prices and discount rules from the product offering catalogue: the catalogue side of the expectation."
+  ],
+  [
+   "DP131",
+   "Applied billing charges of the cycle by charge type (USAGE, RECURRING, DISCOUNT): the invoiced side of every comparison."
+  ],
+  [
+   "DP176",
+   "Tolerance of the charging-to-billing control in force for the account's operating company, which sets break_flag."
+  ]
+ ],
+ "partition_by": [
+  "bill_cycle_end_date"
+ ],
+ "unique": [
+  "charging_billing_recon_id",
+  "customer_account_id",
+  "bill_cycle_end_date"
+ ],
+ "columns": [
+  {
+   "name": "charging_billing_recon_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one reconciliation row: CBR, the year and month the cycle closed and a nine-digit sequence, derived from the account and cycle so reruns keep it",
+   "bd": "The handle a revenue assurance analyst cites when a break is raised, so the fix and the invoice correction point at the same row.",
+   "example": "CBR-2026-11-000481277",
+   "syn": "reconciliation id; charging check id",
+   "pk": true,
+   "regex": "^CBR-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "bill_cycle_end_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Calendar date (UTC) the bill cycle closed for the account; the as-of date and the partition key",
+   "bd": "Sets the cycle the reconciliation covers, so breaks are reported by the bill run that should have caught them.",
+   "example": "2026-11-30",
+   "syn": "cycle end date; bill date; as of date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Customer Account Register (DP001) key of the billing account whose cycle is reconciled",
+   "bd": "Identifies the account to correct or credit when a charge does not match the catalogue or the usage.",
+   "example": "TEL-ACC-00081234",
+   "syn": "billing account; account number",
+   "fk": "DP001.customer_account_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Invoice Register (DP130) key of the invoice produced for the cycle; null while the cycle has not yet been billed",
+   "bd": "Links the reconciled charges to the bill the customer received, so a break can be traced to the invoice line that caused it.",
+   "example": "INV-2026-11-004482117",
+   "syn": "invoice number; bill id",
+   "fk": "DP130.invoice_id"
+  },
+  {
+   "name": "rated_usage_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Value of the usage rated in the cycle, in EUR, summed from the rated usage events of the account",
+   "bd": "The usage the network says the customer consumed; if it exceeds the usage invoiced, usage has been dropped at bill run.",
+   "example": "86.40",
+   "syn": "rated usage value; usage charge rated",
+   "range": ">= 0",
+   "range_msg": "rated usage is zero or positive"
+  },
+  {
+   "name": "invoiced_usage_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Value of the usage charges billed for the cycle, in EUR, from the applied billing charges of type USAGE and ROAMING",
+   "bd": "The usage the customer was actually billed for; the gap to rated usage is the first revenue leak this product tests.",
+   "example": "81.10",
+   "syn": "usage invoiced; billed usage",
+   "range": ">= 0",
+   "range_msg": "invoiced usage is zero or positive"
+  },
+  {
+   "name": "recurring_expected_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Recurring charges the installed base and catalogue expect for the cycle, in EUR, before discounts",
+   "bd": "The subscription fees the customer should be paying this cycle, which a line that is served but not billed will miss.",
+   "example": "49.99",
+   "syn": "expected recurring charges; expected subscription fees",
+   "range": ">= 0"
+  },
+  {
+   "name": "recurring_invoiced_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Recurring charges billed for the cycle, in EUR, before discounts, from the applied billing charges of type RECURRING",
+   "bd": "The subscription fees the customer was billed; a shortfall against the expectation means a service is served but not billed.",
+   "example": "49.99",
+   "syn": "recurring billed; subscription fees billed",
+   "range": ">= 0"
+  },
+  {
+   "name": "discount_expected_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Discounts the catalogue allows the account this cycle, in EUR, as a positive amount",
+   "bd": "The discounts the customer is entitled to under the offer; a discount applied outside the catalogue shows here as more applied than expected.",
+   "example": "5.00",
+   "syn": "allowed discount; catalogue discount",
+   "range": ">= 0",
+   "range_msg": "a discount is zero or positive"
+  },
+  {
+   "name": "discount_applied_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Discounts applied on the bill for the cycle, in EUR, as a positive amount, from the applied billing charges of type DISCOUNT",
+   "bd": "The discounts the customer actually received; more applied than allowed means money given away outside the offer.",
+   "example": "5.00",
+   "syn": "applied discount; discount given",
+   "range": ">= 0",
+   "range_msg": "a discount is zero or positive"
+  },
+  {
+   "name": "variance_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Expected charges less invoiced charges, in EUR, where expected is rated usage plus recurring less allowed discount; a positive value means under-billed revenue",
+   "bd": "The unexplained difference the control sizes; a positive value is revenue not billed, a negative value is a customer overbilled and due a refund.",
+   "example": "-12.40",
+   "syn": "unexplained variance; charging gap"
+  },
+  {
+   "name": "break_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the absolute variance is beyond the tolerance of the charging-to-billing control in the catalogue (DP176)",
+   "bd": "Raises the exception that the assurance team works; the tolerance is set by the control owner, not by the product.",
+   "example": "true",
+   "syn": "break; exception flag",
+   "dim": true
+  },
+  {
+   "name": "rated_usage_event_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Number of rated usage events in the account's cycle, counted from the rated usage stream",
+   "bd": "Shows whether usage was dropped: events rated in the cycle but missing from the invoice show up as a volume gap, not only a value gap.",
+   "example": "412",
+   "syn": "usage event count; rated events",
+   "range": ">= 0",
+   "range_msg": "an event count is zero or positive"
+  }
+ ],
+ "measures": [
+  {
+   "name": "charging_billing_recon_count",
+   "agg": "count_distinct",
+   "expr": "charging_billing_recon_id",
+   "desc": "Count of distinct account and cycle reconciliation rows."
+  },
+  {
+   "name": "rated_usage_total_eur",
+   "agg": "sum",
+   "expr": "rated_usage_amount_eur",
+   "desc": "Rated usage value in EUR across account cycles; each cycle row is one account at one close."
+  },
+  {
+   "name": "invoiced_usage_total_eur",
+   "agg": "sum",
+   "expr": "invoiced_usage_amount_eur",
+   "desc": "Invoiced usage value in EUR across account cycles."
+  },
+  {
+   "name": "variance_total_eur",
+   "agg": "sum",
+   "expr": "variance_eur",
+   "desc": "Signed variance in EUR across account cycles; positive is under-billed, negative is over-billed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "break_cycle_count",
+   "type": "simple",
+   "measure": "charging_billing_recon_count",
+   "filter": "break_flag = true",
+   "desc": "Account cycles whose variance is beyond tolerance: the number of breaks the assurance team must clear."
+  },
+  {
+   "name": "under_billed_variance_eur",
+   "type": "simple",
+   "measure": "variance_total_eur",
+   "filter": "variance_eur > 0",
+   "desc": "Sum of positive variances in EUR: revenue that was rated or expected but not invoiced in the cycle."
+  }
+ ],
+ "ai_instructions": "One row per account and bill cycle; never add rated or invoiced amounts across overlapping cycles, and count breaks with break_flag = true. Variance is expected less invoiced: positive is under-billed revenue, negative is over-billed customers owed a refund. Account rows are pii and per-line usage never reaches a marketing or churn score; answer with totals and counts, not account identities.",
+ "ai_questions": "How many customer accounts broke the usage-to-bill tolerance in the cycle that closed on 30 November 2026? | What is the total under-billed variance in EUR across cycles closed this quarter? | Which bill cycles show the largest gap between rated and invoiced usage?",
+ "ai_synonyms": "usage to bill reconciliation; charging to billing check; rating to invoice reconciliation"
+}

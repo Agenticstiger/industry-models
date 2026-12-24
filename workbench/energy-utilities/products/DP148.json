@@ -1,0 +1,318 @@
+{
+ "ref": "DP148",
+ "name": "Renewable Availability Interval Ledger",
+ "layer": "silver",
+ "domain": "Generation and Plant Operations",
+ "domain_code": "generation",
+ "subdomain": "Availability",
+ "schema_name": "generation",
+ "table": "renewable_availability_interval_ledger",
+ "capability": "one agreed availability allocation for every renewable interval",
+ "value_stream": "Generate and Optimise",
+ "owner_team": "eu-generation",
+ "grain": "One row per turbine, inverter or hydro unit per 10-minute interval, allocated to one availability category.",
+ "description": "One allocation for every 10-minute interval of every wind turbine, solar inverter and hydro unit in the renewables fleet: energy produced, energy potential, energy lost, the cause, the party responsible and whether the interval falls outside the OEM guarantee. Losses are classed under the IEC 61400-26-1 information categories, applied by the group to solar and hydro too, and linked to the instruction and service agreement behind them. Rebuilt hourly, it is the single basis for warranty and curtailment claims.",
+ "business_value": "Without one allocation of every interval, warranty, curtailment and investor availability figures come from separate spreadsheets, and the group loses claims it could recover or concedes losses the OEM contract excludes.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "renewables-asset-managers",
+  "oem-warranty-managers",
+  "market-operations-analysts",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "standards": [
+  "IEC 61400-26-1 (availability for wind energy generation systems)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from wind turbine SCADA, solar inverter telemetry, hydro unit data and renewable SCADA status events)",
+ "taxonomy_lineage": "DP125, DP130, DP132, DP139, DP140, DP142, DP145 -> DP148 -> DP146, DP154, DP305",
+ "derived": true,
+ "build_schedule": "30 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that allocates each 10-minute interval to one availability category from turbine SCADA (DP145), inverter telemetry (DP140, two five-minute readings per interval), hydro unit minute data (DP142) and status events (DP139), links curtailment instructions (DP132) and OEM agreement terms (DP125), and computes potential and lost energy with the method named on the row.",
+ "consumes": [
+  [
+   "DP139",
+   "Status and alarm events that show whether an interval was a fault, a stop or a grid outage."
+  ],
+  [
+   "DP140",
+   "Solar inverter production and status telemetry, the source for solar intervals."
+  ],
+  [
+   "DP145",
+   "Wind turbine 10-minute SCADA production, wind speed and status, the source for wind intervals."
+  ],
+  [
+   "DP142",
+   "Hydro unit minute output and operating mode, aggregated to 10-minute intervals for hydro units."
+  ],
+  [
+   "DP132",
+   "Instructions in force in each interval (effective period, unit, setpoint), which explain an operator-curtailment loss and link it."
+  ],
+  [
+   "DP125",
+   "OEM agreement terms: the guarantee basis and excluded categories that set warranty_excluded_flag and the responsible party."
+  ]
+ ],
+ "partition_by": [
+  "interval_date"
+ ],
+ "columns": [
+  {
+   "name": "availability_interval_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one asset's availability allocation for one 10-minute interval",
+   "bd": "The single allocation that warranty, curtailment and market teams all argue from, so the group does not hold competing versions of the same interval.",
+   "example": "AVI-EQ10458723-202611120810",
+   "syn": "interval allocation; availability record",
+   "pk": true,
+   "semanticType": "identifier"
+  },
+  {
+   "name": "asset_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Wind turbine, solar inverter or hydro unit the interval is allocated to, as held in the Enterprise Asset Register (DP110)",
+   "bd": "Traces an availability loss to the exact turbine or inverter that caused it, which is what an OEM warranty claim has to name.",
+   "example": "EQ-10458723",
+   "syn": "turbine id; inverter id",
+   "fk": "DP110.asset_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "generating_unit_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Generating unit the asset belongs to, as registered in the Generating Unit Register (DP130)",
+   "bd": "Rolls availability from the turbine up to the unit and park that market, REMIT and capacity obligations are reported on.",
+   "example": "GU-0412-01",
+   "syn": "unit id; park id",
+   "fk": "DP130.generating_unit_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "interval_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the 10-minute interval, the partition key",
+   "bd": "Groups intervals into the days that availability is claimed and reported on, so a daily warranty or curtailment claim can be cut without scanning every interval.",
+   "example": "2026-11-12",
+   "syn": "interval day; period date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "interval_start_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start of the 10-minute interval in UTC",
+   "bd": "Fixes each allocation to a clock time, so it lines up with SCADA readings and curtailment instructions for the same moment.",
+   "example": "2026-11-12T08:10:00Z",
+   "syn": "interval start; period start"
+  },
+  {
+   "name": "iec_61400_26_category",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "IEC 61400-26-1 information category the interval is assigned, such as FULL_PERFORMANCE, PARTIAL_PERFORMANCE, TECHNICAL_STANDBY, REQUESTED_SHUTDOWN, SCHEDULED_MAINTENANCE, FORCED_OUTAGE or FORCE_MAJEURE",
+   "bd": "Defines whether an interval counts as available or as lost, and under which category, which sets the side of a contractual availability guarantee the energy falls on.",
+   "example": "FORCED_OUTAGE",
+   "syn": "availability category; IEC category",
+   "dim": true
+  },
+  {
+   "name": "actual_energy_kwh",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Energy the asset produced in the interval, in kWh, from its revenue or turbine meter",
+   "bd": "Measured output the availability claim is measured against, and the energy the group sells on the market for the interval.",
+   "example": "512.400",
+   "syn": "produced kWh; actual output"
+  },
+  {
+   "name": "potential_energy_kwh",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Energy the asset could have produced in the interval without the recorded loss, in kWh",
+   "bd": "The baseline for every loss: an understated figure hides a warranty shortfall, and an overstated one claims losses that never happened.",
+   "example": "548.900",
+   "syn": "potential kWh; possible energy"
+  },
+  {
+   "name": "lost_energy_kwh",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Potential minus actual energy in the interval, in kWh; zero when the asset ran at its potential",
+   "bd": "The energy that was not produced and must be explained: it is claimed under a warranty, compensated under curtailment, or absorbed by the group.",
+   "example": "36.500",
+   "syn": "energy lost; lost kWh"
+  },
+  {
+   "name": "loss_cause",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Cause of the energy lost in the interval, from the allocation rules; NO_LOSS when nothing was lost",
+   "bd": "Splits the loss into causes that belong to the owner, the OEM, the grid or the weather, so each cost is claimed or absorbed by the party that caused it.",
+   "example": "TECHNICAL_FAULT",
+   "syn": "loss reason; cause of loss",
+   "dim": true,
+   "enum": [
+    "NO_LOSS",
+    "TECHNICAL_FAULT",
+    "MAINTENANCE",
+    "GRID_OUTAGE",
+    "OPERATOR_CURTAILMENT",
+    "SELF_CURTAILMENT",
+    "ENVIRONMENTAL",
+    "WEATHER"
+   ]
+  },
+  {
+   "name": "loss_responsible_party",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Party held responsible for the loss under the allocation rules; NONE when no energy was lost",
+   "bd": "Decides who pays for the lost energy: the OEM or service provider under a warranty, the system operator for a curtailment, or the group itself when neither applies.",
+   "example": "OEM_OR_SERVICE_PROVIDER",
+   "syn": "liable party; loss responsibility",
+   "dim": true,
+   "enum": [
+    "OEM_OR_SERVICE_PROVIDER",
+    "GROUP_OWNER",
+    "SYSTEM_OPERATOR",
+    "AUTHORITY",
+    "FORCE_MAJEURE",
+    "NONE"
+   ]
+  },
+  {
+   "name": "curtailment_instruction_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Curtailment or redispatch instruction that explains the loss, from Curtailment and Redispatch Instructions (DP132), blank if none",
+   "bd": "Links an interval's loss to the instruction that caused it, which is the evidence that curtailment compensation depends on.",
+   "example": "CI-20261108-000412",
+   "syn": "curtailment order; instruction id",
+   "fk": "DP132.curtailment_instruction_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "warranty_excluded_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the interval falls outside the contractual availability guarantee, for example during a grid outage the contract excludes",
+   "bd": "Removes intervals the OEM contract does not cover from the warranty calculation, so the group neither claims nor concedes losses the contract excludes.",
+   "example": "false",
+   "syn": "excluded from warranty; warranty exclusion flag"
+  },
+  {
+   "name": "service_agreement_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "confidential",
+   "desc": "OEM or service agreement whose availability guarantee the interval is measured against, from the OEM Service Agreement Register (DP125); blank if none",
+   "bd": "Names the contract whose guarantee the loss counts against, so a warranty claim is raised under the right agreement and on its terms.",
+   "example": "SA-WF-0412-2024",
+   "syn": "service agreement; OEM contract",
+   "fk": "DP125.service_agreement_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "potential_method",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Method used to estimate the potential energy: power curve, peer-turbine comparison or available-power signal",
+   "bd": "Shows how the baseline was estimated, because the estimation method is the first point of challenge in any warranty dispute.",
+   "example": "POWER_CURVE",
+   "syn": "potential estimation method; estimation method",
+   "dim": true,
+   "enum": [
+    "POWER_CURVE",
+    "PEER_TURBINE",
+    "AVAILABLE_POWER"
+   ]
+  }
+ ],
+ "measures": [
+  {
+   "name": "interval_count",
+   "agg": "count_distinct",
+   "expr": "availability_interval_id",
+   "desc": "Distinct asset-interval allocations in the selection."
+  },
+  {
+   "name": "actual_energy_kwh",
+   "agg": "sum",
+   "expr": "actual_energy_kwh",
+   "desc": "Energy produced across the selected intervals, in kWh."
+  },
+  {
+   "name": "potential_energy_kwh",
+   "agg": "sum",
+   "expr": "potential_energy_kwh",
+   "desc": "Energy that could have been produced across the selected intervals, in kWh."
+  },
+  {
+   "name": "lost_energy_kwh",
+   "agg": "sum",
+   "expr": "lost_energy_kwh",
+   "desc": "Energy lost across the selected intervals, in kWh."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "energy_loss_share",
+   "type": "ratio",
+   "numerator": "lost_energy_kwh",
+   "denominator": "potential_energy_kwh",
+   "desc": "Share of potential energy lost across the selection, computed on summed energy; the basis of the availability loss figure."
+  },
+  {
+   "name": "warranty_excluded_lost_energy_kwh",
+   "type": "simple",
+   "measure": "lost_energy_kwh",
+   "filter": "warranty_excluded_flag = true",
+   "desc": "Lost energy the OEM contract excludes from the guarantee; never claimed."
+  },
+  {
+   "name": "curtailment_lost_energy_kwh",
+   "type": "simple",
+   "measure": "lost_energy_kwh",
+   "filter": "loss_cause = 'OPERATOR_CURTAILMENT'",
+   "desc": "Lost energy caused by system-operator curtailment; the base for compensation claims."
+  },
+  {
+   "name": "oem_claimable_lost_energy_kwh",
+   "type": "simple",
+   "measure": "lost_energy_kwh",
+   "filter": "loss_responsible_party = 'OEM_OR_SERVICE_PROVIDER' AND warranty_excluded_flag = false",
+   "desc": "Lost energy the OEM or service provider is responsible for under the guarantee; the warranty claim base."
+  }
+ ],
+ "ai_instructions": "One row per asset per 10-minute interval, and each interval has exactly one category: never count an interval twice. Sum energy only, and compute loss shares as summed lost energy over summed potential energy, never as an average of interval percentages. Warranty and curtailment figures are confidential: share asset-level claims only with the OEM and service teams.",
+ "ai_questions": "What share of potential energy did each turbine lose last month, and to which cause? | How much lost energy is excluded from the OEM warranty, and why? | Which curtailment instructions account for the largest lost energy this quarter?",
+ "ai_synonyms": "Availability Ledger; Turbine Availability Intervals; Warranty Availability Allocation",
+ "sectors": [
+  "renewables"
+ ]
+}

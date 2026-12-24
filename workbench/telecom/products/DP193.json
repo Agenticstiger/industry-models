@@ -1,0 +1,285 @@
+{
+ "ref": "DP193",
+ "name": "Usage Completeness Reconciliation",
+ "layer": "silver",
+ "schema_name": "revenue_assurance",
+ "table": "usage_completeness_reconciliation",
+ "domain": "Revenue Assurance and Fraud",
+ "domain_code": "revenue_assurance",
+ "subdomain": "Usage, Order-to-Bill and Partner Reconciliation",
+ "capability": "hourly reconciliation of usage records from the network through mediation to rating",
+ "value_stream": "Revenue",
+ "owner_team": "tc-revenue-assurance",
+ "grain": "One row per network element, usage record type and usage date, comparing the records the element reported with those mediation accepted, rejected and passed to rating, at the daily grain of the Usage Completeness Balance (DP123)",
+ "description": "Silver daily reconciliation with one row per network element, usage record type and usage date: records the element reported in its control totals, records mediation accepted and rejected, records rating priced, missing collection files and the estimated value of accepted usage left unpriced. Counts and values only, with no subscriber data. A break flag marks each variance beyond its revenue assurance control tolerance. It finds usage lost between the network and charging before bills are cut.",
+ "business_value": "Without it, usage lost between the switch and the rating engine is found only when a customer disputes a bill, after the revenue has gone.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-assurance-analysts",
+  "billing-operations"
+ ],
+ "standards": [
+  "3GPP TS 32.240",
+  "TM Forum TMF635 Usage Management"
+ ],
+ "upstream_systems": "Network element usage control totals (streaming), the daily usage completeness balance and rated usage events, built daily",
+ "taxonomy_lineage": "Mediation and charging -> DP174, DP123, DP097, DP176 -> DP193 -> DP186 and the revenue assurance break queue",
+ "sectors": [
+  "consumer-mobile",
+  "wholesale",
+  "cross-industry"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks, run after the Usage Completeness Balance (DP123): sums the element control totals whose window starts on the usage date by element and record type, takes the mediation stage counts of the same element, record type and date from DP123, counts sequence gaps from the control totals, values unpriced records at the record type's average rated value, applies the tolerance of the control in force and rebuilds the previous four usage dates for late files.",
+ "consumes": [
+  [
+   "DP174",
+   "Element control totals per collection file: the reported record counts and the file sequence numbers for the gap count"
+  ],
+  [
+   "DP123",
+   "Mediation stage counts per element, record type and usage date: loaded, in suspense, written off, routed to wholesale, non-chargeable and rated records"
+  ],
+  [
+   "DP097",
+   "Priced usage events of the record type over the previous day, for the average rated value behind the unrated value estimate"
+  ]
+ ],
+ "unique": [
+  "usage_recon_id",
+  "resource_id",
+  "record_type_code",
+  "usage_date"
+ ],
+ "partition_by": [
+  "usage_date"
+ ],
+ "columns": [
+  {
+   "name": "usage_recon_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one reconciliation row: URC, the usage date as eight digits and a seven-digit sequence minted by the build from the element and record type",
+   "bd": "Gives each element, record type and day one reconciliation row, so a rebuild replaces the row and the break list is not doubled.",
+   "example": "URC-20261128-0004821",
+   "syn": "usage recon id; completeness reconciliation id",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^URC-[0-9]{8}-[0-9]{7}$"
+  },
+  {
+   "name": "usage_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date (UTC) of the usage reconciled, the usage_date of DP123 and the start date of the element's collection windows; the partition key",
+   "bd": "Puts the network, mediation and rating counts of one day side by side, the day a gap opened and the day the bill run must not close on incomplete usage.",
+   "example": "2026-11-28",
+   "syn": "usage day; reconciled date"
+  },
+  {
+   "name": "resource_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Network Resource Register (DP231) key of the network element that produced the records",
+   "bd": "Names the element whose usage did not reach charging, so the fix goes to a specific switch, gateway or function.",
+   "example": "RES-0004412871",
+   "syn": "network element id; element key",
+   "fk": "DP231.resource_id",
+   "semanticType": "identifier",
+   "regex": "^RES-[0-9]{10}$"
+  },
+  {
+   "name": "record_type_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Kind of usage record reconciled: VOICE, SMS, DATA_SESSION, IMS, IOT_NIDD, INTERCONNECT or ROAMING_INBOUND_PARTNER, the list of the mediated usage record stream",
+   "bd": "Keeps each usage type on its own line, since a missing voice gap and a missing data gap have different fixes and values.",
+   "example": "DATA_SESSION",
+   "syn": "record type; usage record kind",
+   "dim": true,
+   "enum": [
+    "VOICE",
+    "SMS",
+    "DATA_SESSION",
+    "IMS",
+    "IOT_NIDD",
+    "INTERCONNECT",
+    "ROAMING_INBOUND_PARTNER"
+   ]
+  },
+  {
+   "name": "element_record_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "desc": "Records the element reported in its control totals (DP174 record_count) for the usage date, summed over its collection files",
+   "bd": "The count the network says it produced, the starting point of the reconciliation; a gap against it is lost usage.",
+   "example": "184213",
+   "syn": "element records; reported record count",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative"
+  },
+  {
+   "name": "mediation_accepted_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "desc": "Records mediation accepted for the element, record type and date: DP123 records_loaded less the records held in suspense or written off",
+   "bd": "Shows how many records survived decoding and validation, so the loss between the element and mediation is measured without recounting files.",
+   "example": "183977",
+   "syn": "accepted records; mediated record count",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative"
+  },
+  {
+   "name": "mediation_rejected_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "desc": "Records rejected into suspense or written off by mediation for the element, record type and date (DP123 in_suspense plus written_off)",
+   "bd": "Records held in suspense are not billed until someone clears them, so the count shows usage that is waiting, not lost.",
+   "example": "236",
+   "syn": "rejected records; suspense count",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative"
+  },
+  {
+   "name": "rated_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "desc": "Records rating priced for the element, record type and date (DP123 rated: usage events RATED, RERATED or BILLED)",
+   "bd": "The last stage: a record that is reported and accepted but never rated is revenue that no bill will carry.",
+   "example": "183801",
+   "syn": "rated records; charged record count",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative"
+  },
+  {
+   "name": "accepted_not_rated_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "desc": "Accepted records neither priced nor routed to wholesale nor filtered as non-chargeable (from DP123), floored at zero",
+   "bd": "Isolates retail usage mediation handed on but charging did not price, the leakage between the two systems; wholesale and non-chargeable records are excluded.",
+   "example": "176",
+   "syn": "accepted not rated; unrated accepted records",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative"
+  },
+  {
+   "name": "missing_file_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Gaps in the file sequence numbers the element reported for the date (DP174), each gap a collection file that never arrived",
+   "bd": "A missing file means the usage in it was never collected; the count points to the element and the period to recover.",
+   "example": "2",
+   "syn": "missing files; sequence gaps",
+   "range": ">= 0",
+   "range_msg": "a count cannot be negative"
+  },
+  {
+   "name": "unrated_value_estimate_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Estimated value in EUR of the records accepted but not priced on the date: accepted_not_rated_count times the record type's average rated value over the previous day (DP097)",
+   "bd": "Puts a euro figure on the gap so that revenue assurance ranks the breaks by money, not only by record count.",
+   "example": "8430.00",
+   "syn": "unrated value; estimated leakage value",
+   "range": ">= 0",
+   "range_msg": "a value cannot be negative"
+  },
+  {
+   "name": "ra_control_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Revenue Assurance Control Catalogue (DP176) key of the usage completeness control the reconciliation runs under",
+   "bd": "Ties the break to the control that owns it, so the owner of the control sees the breaks it must clear.",
+   "example": "RAC-0412",
+   "syn": "control; RA control",
+   "fk": "DP176.ra_control_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "break_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the variance between element_record_count and the mediation and rating counts is beyond the tolerance of the control (DP176) in force on the date",
+   "bd": "Flags only the variances that matter, so the assurance team works the list of breaks and not every small timing difference.",
+   "example": "true",
+   "syn": "break; usage break flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "recon_row_count",
+   "agg": "count_distinct",
+   "expr": "usage_recon_id",
+   "desc": "Count of distinct element, record type and day rows in the period selected."
+  },
+  {
+   "name": "element_record_total",
+   "agg": "sum",
+   "expr": "element_record_count",
+   "desc": "Sum of records the elements reported across the elements and days selected, in records; records add across elements and hours."
+  },
+  {
+   "name": "accepted_record_total",
+   "agg": "sum",
+   "expr": "mediation_accepted_count",
+   "desc": "Sum of records mediation accepted across the elements and days selected."
+  },
+  {
+   "name": "rated_record_total",
+   "agg": "sum",
+   "expr": "rated_count",
+   "desc": "Sum of records charging rated across the elements and days selected."
+  },
+  {
+   "name": "missing_file_total",
+   "agg": "sum",
+   "expr": "missing_file_count",
+   "desc": "Sum of missing collection files across the elements and days selected."
+  },
+  {
+   "name": "unrated_value_total_eur",
+   "agg": "sum",
+   "expr": "unrated_value_estimate_eur",
+   "desc": "Sum of the estimated value of unrated records across the elements and days selected, in euro."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "break_row_count",
+   "desc": "Element, record type and day rows whose variance is beyond the control tolerance.",
+   "type": "simple",
+   "measure": "recon_row_count",
+   "filter": "break_flag = true"
+  },
+  {
+   "name": "rated_completeness_ratio",
+   "desc": "Records priced divided by records accepted by mediation; read it per record type, as wholesale-routed records (INTERCONNECT, ROAMING_INBOUND_PARTNER) are never retail-priced.",
+   "type": "ratio",
+   "numerator": "rated_record_total",
+   "denominator": "accepted_record_total"
+  }
+ ],
+ "ai_instructions": "One row per element, record type and usage date. Count rows with count distinct usage_recon_id. Sum counts and values across elements and days, but never sum rated_completeness_ratio, and read it per record type. Counts and values only, no subscriber data, so the table can be read widely within the operator.",
+ "ai_questions": "Which network elements had a break in the last seven days, ranked by unrated value? | How many voice records were accepted by mediation but not priced in November 2026? | Which elements reported missing collection files in the last week?",
+ "ai_synonyms": "Usage Completeness Recon; Usage Break Reconciliation; Network to Rating Reconciliation"
+}

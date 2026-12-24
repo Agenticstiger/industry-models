@@ -1,0 +1,307 @@
+{
+  "ref": "DP193",
+  "name": "Shipping Instruction and Draft Document Register",
+  "layer": "silver",
+  "schema_name": "shipments_visibility",
+  "table": "shipping_instruction_and_draft_document_register",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Transport Documents and eFTI",
+  "capability": "shipping instruction versions through draft approval to document issue",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per shipping instruction version per booking of the group's line, from receipt through draft approval to document issue",
+  "description": "Register of the shipping instructions the group's line receives for its bookings, one row per instruction version: the instruction reference and version, the booking and the export call whose documentation cut-off applies, receipt time and whether it came after the cut-off, the document type and form asked for, the draft's issue and approval times, whether it amends an issued document and its fee, and the document issued from it (DCSA Bill of Lading 3.0).",
+  "business_value": "Late and amended shipping instructions cause most document errors, rolled cargo and amendment fees; without each version and its timing the documentation desk cannot show which customers and sailings miss the cut-off, or bill amendments consistently.",
+  "criticality": "medium",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P7Y",
+  "refresh": "hourly",
+  "consumers": [
+    "customer-service-agents",
+    "forwarding-operators",
+    "key-account-managers",
+    "control-tower-analysts",
+    "ai-agents"
+  ],
+  "standards": [
+    "DCSA Bill of Lading 3.0",
+    "DCSA Booking 2.0.5"
+  ],
+  "topic": "sl.doc-platform.shipping-instruction.v1",
+  "acquisition_mode": "incremental_merge",
+  "upstream_systems": "The line's documentation platform (shipping instructions received by DCSA API, EDI or portal, drafts and approvals, over Redpanda), merged per instruction version and joined to the booking, the export call's published cut-off (DP098) and the document registers",
+  "taxonomy_lineage": "Documentation platform, DP091, DP098, DP190 -> DP193 -> DP123 and documentation desk and cut-off reporting",
+  "sectors": [
+    "liner-shipping",
+    "forwarding-customs"
+  ],
+  "columns": [
+    {
+      "name": "shipping_instruction_version_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^SIV-[0-9]{9}$",
+      "desc": "Group surrogate of one version of one shipping instruction (SIV- plus 9 digits), minted when the version is received; never reused",
+      "bd": "The key a draft, an amendment fee or a document issue refers to, so each version's timing and outcome can be told apart.",
+      "example": "SIV-000412771",
+      "syn": "SI version id; shipping instruction version"
+    },
+    {
+      "name": "shipping_instruction_reference",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "The line's reference for the shipping instruction (DCSA shippingInstructionsReference), shared by all its versions",
+      "bd": "The number the shipper and the documentation desk quote; one booking can carry several instructions when the cargo is split over several bills.",
+      "example": "SI-26-04127710",
+      "syn": "SI reference; shipping instruction number"
+    },
+    {
+      "name": "version_number",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "none",
+      "range": ">= 1",
+      "range_msg": "version_number starts at 1",
+      "desc": "Sequence of this version within the shipping instruction, 1 for the first received and raised by one with each update or amendment",
+      "bd": "Version 1 decides whether the instruction was late; every higher version is rework, and after issue an amendment the customer may pay for.",
+      "example": "1",
+      "syn": "SI version; amendment number"
+    },
+    {
+      "name": "booking_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP091.booking_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^BKG-[0-9]{8}$",
+      "desc": "Booking Register (DP091) key of the line's booking the instruction is for",
+      "bd": "Ties the instruction to the cargo, customer contract and sailing booked, so late and amended instructions can be read by customer and trade.",
+      "example": "BKG-00412771",
+      "syn": "booking; carrier booking"
+    },
+    {
+      "name": "export_vessel_schedule_call_id",
+      "type": "STRING",
+      "fk": "DP098.vessel_schedule_call_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^VSC-[0-9]{4}-[0-9]{7}$",
+      "desc": "Liner Vessel Schedule (DP098) key of the planned loading call of the booking's first ocean leg when this version was received; null when the booking has none yet",
+      "bd": "The sailing whose cut-off the instruction is measured against; late instructions are worked per sailing before the vessel closes.",
+      "example": "VSC-2026-0004127",
+      "syn": "export call; loading call; sailing"
+    },
+    {
+      "name": "received_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Time (UTC) the line's documentation platform received this version from the shipper or its forwarder; the as-of time and the partition key",
+      "bd": "Compared with the cut-off it decides lateness, and it starts the desk's turnaround to the draft.",
+      "example": "2026-12-03T15:42:00Z",
+      "syn": "received time; SI received"
+    },
+    {
+      "name": "documentation_cut_off_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Shipping instruction (documentation) cut-off of the booking's export call, UTC: DP098 documentation_cut_off_at of export_vessel_schedule_call_id as it stood when this version arrived, else the cut-off the booking confirmation set; null when neither sets one",
+      "bd": "The deadline the line publishes for instructions; after it the cargo risks being rolled or loaded without a correct manifest.",
+      "example": "2026-12-04T12:00:00Z",
+      "syn": "documentation cut-off; SI cut-off"
+    },
+    {
+      "name": "after_documentation_cut_off_flag",
+      "type": "BOOLEAN",
+      "dim": true,
+      "sens": "internal",
+      "desc": "True when received_at is later than documentation_cut_off_at, computed at landing; null when no cut-off was set",
+      "bd": "On version 1 it marks a late instruction; on later versions an update after cut-off, which the desk chases first.",
+      "example": "false",
+      "syn": "late SI; after cut-off"
+    },
+    {
+      "name": "transport_document_type_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "none",
+      "enum": [
+        "BOL",
+        "SWB"
+      ],
+      "desc": "Document type the instruction asks for, as DCSA codes it: BOL (bill of lading) or SWB (sea waybill)",
+      "bd": "BOL is a document of title whose originals must be surrendered for release; SWB releases to the named consignee, so the choice decides the release path.",
+      "example": "BOL",
+      "syn": "document type; B/L or waybill"
+    },
+    {
+      "name": "electronic_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "desc": "True when the instruction asks for an electronic document (DCSA isElectronic); false for paper",
+      "bd": "Shows eBL demand at instruction stage, before issue, and which customers still ask for paper originals.",
+      "example": "false",
+      "syn": "eBL requested; electronic document"
+    },
+    {
+      "name": "si_version_status_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "RECEIVED",
+        "PENDING_UPDATE",
+        "SUPERSEDED",
+        "DRAFT_ISSUED",
+        "DRAFT_APPROVED",
+        "DOCUMENT_ISSUED",
+        "DECLINED",
+        "CANCELLED"
+      ],
+      "desc": "Current state of this version in the documentation platform, a list this product owns",
+      "bd": "RECEIVED in work; PENDING_UPDATE sent back to the shipper; SUPERSEDED replaced by a later version; DRAFT_ISSUED, DRAFT_APPROVED; DOCUMENT_ISSUED; DECLINED refused by the line; CANCELLED by the shipper.",
+      "example": "DRAFT_APPROVED",
+      "syn": "SI status; version status"
+    },
+    {
+      "name": "draft_issued_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Time (UTC) the draft document from this version was sent to the shipper for approval; null until a draft is sent",
+      "bd": "Measures the desk's turnaround from instruction to draft, which decides whether the shipper can check it before the vessel sails.",
+      "example": "2026-12-04T09:10:00Z",
+      "syn": "draft sent; draft B/L issued"
+    },
+    {
+      "name": "draft_approved_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Time (UTC) the shipper approved the draft from this version; null until approved",
+      "bd": "Approval lets the line issue the document; slow approvals delay issue and, for bills, the shipper's payment under a letter of credit.",
+      "example": "2026-12-04T16:25:00Z",
+      "syn": "draft approved; approval time"
+    },
+    {
+      "name": "post_issue_amendment_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "True when this version changes a document already issued, so the issued document must be surrendered for amendment or replaced",
+      "bd": "Post-issue amendments cost the desk most and often carry a fee; frequent changes to issued bills are also a fraud signal.",
+      "example": "false",
+      "syn": "amendment after issue; correction"
+    },
+    {
+      "name": "amendment_fee_eur",
+      "type": "DECIMAL(24,2)",
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "amendment_fee_eur cannot be negative",
+      "desc": "Amendment fee charged to the customer for this version under the line's tariff, converted to EUR at the invoice date; null when none is charged",
+      "bd": "Recovers the cost of rework after issue; waived fees by customer show where the tariff is not applied.",
+      "example": "75.00",
+      "syn": "amendment fee; correction fee"
+    },
+    {
+      "name": "transport_document_id",
+      "type": "STRING",
+      "fk": "DP190.transport_document_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^TD-[0-9]{10}$",
+      "desc": "Transport Document Register (DP190) key of the document issued or amended from this version; null until issued",
+      "bd": "Closes the loop from instruction to issued bill, so issue lead time and the bill's later surrender or fraud checks trace back to the instruction.",
+      "example": "TD-0000412771",
+      "syn": "transport document; issued bill"
+    }
+  ],
+  "partition_by": [
+    "received_at"
+  ],
+  "measures": [
+    {
+      "name": "si_version_count",
+      "agg": "count_distinct",
+      "expr": "shipping_instruction_version_id",
+      "desc": "Count of distinct shipping instruction versions in the selection."
+    },
+    {
+      "name": "amendment_fee_eur_total",
+      "agg": "sum",
+      "expr": "amendment_fee_eur",
+      "desc": "EUR of amendment fees charged on the selected versions."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "first_si_count",
+      "type": "simple",
+      "measure": "si_version_count",
+      "filter": "version_number = 1",
+      "desc": "Shipping instructions received (first versions only): the base of the late instruction share."
+    },
+    {
+      "name": "late_si_count",
+      "type": "simple",
+      "measure": "si_version_count",
+      "filter": "version_number = 1 AND after_documentation_cut_off_flag = true",
+      "desc": "Shipping instructions whose first version arrived after the documentation cut-off."
+    },
+    {
+      "name": "late_si_share",
+      "type": "ratio",
+      "numerator": "late_si_count",
+      "denominator": "first_si_count",
+      "desc": "Share of shipping instructions received after the documentation cut-off, by customer, call or month: the documentation desk's main lead indicator of rolled cargo."
+    },
+    {
+      "name": "post_issue_amendment_count",
+      "type": "simple",
+      "measure": "si_version_count",
+      "filter": "post_issue_amendment_flag = true",
+      "desc": "Versions that amended an already issued document: rework that costs the desk and may be billed."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "shipping_instruction_version_unique",
+      "type": "uniqueness",
+      "selector": "shipping_instruction_reference,version_number",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "Each (shipping_instruction_reference, version_number) pair appears once; a duplicate double counts late instructions and amendments."
+    },
+    {
+      "id": "shipping_instruction_issue_links",
+      "type": "accuracy",
+      "selector": "si_version_status_code,transport_document_id,post_issue_amendment_flag,version_number",
+      "threshold": 0.99,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "DOCUMENT_ISSUED versions carry transport_document_id, and post_issue_amendment_flag is true only on versions above 1."
+    }
+  ],
+  "ai_instructions": "One row per shipping instruction version. Count instructions and late instructions on version_number = 1 only: later versions are updates and amendments. The issued document is DP190 (join on transport_document_id); the booking is DP091. amendment_fee_eur and booking links are commercial: answer only within the asking customer's own bookings.",
+  "ai_questions": "What share of first shipping instructions received in November 2026 arrived after the documentation cut-off, by export call? | How many versions amended an already issued document last month, and what amendment fees were charged? | What is the status, version and draft approval time of shipping instruction SI-26-04127710?",
+  "ai_synonyms": "SI Register; Shipping Instructions Register; Draft Bill of Lading Register; Documentation Instructions",
+  "consumes": [
+    [
+      "DP098",
+      "Liner Vessel Schedule: the documentation cut-off the schedule publishes for the booking's export call (documentation_cut_off_at), read at landing as it stood when each version arrived; the booking confirmation's cut-off only where the schedule sets none."
+    ]
+  ]
+}

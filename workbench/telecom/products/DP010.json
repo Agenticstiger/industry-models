@@ -1,0 +1,266 @@
+{
+ "ref": "DP010",
+ "name": "Party Match and Merge Event Log",
+ "layer": "bronze",
+ "schema_name": "customer",
+ "table": "party_match_and_merge_event_log",
+ "domain": "Customer and Party",
+ "domain_code": "customer",
+ "subdomain": "Party and Identity Resolution",
+ "capability": "audit trail of every merge, unmerge and split of party, customer and account records",
+ "value_stream": "Customer",
+ "owner_team": "tc-customer",
+ "grain": "One row per merge, unmerge or split decision on party, customer or customer account records, as the party master data hub records it; append-only, so a reversal is a later UNMERGE row.",
+ "description": "The append-only audit trail of every decision that joins or separates party, customer or account records in the party master data hub: each merge, unmerge and split, the record that survives, the record retired or split from it, the rule or model that proposed the match and its confidence, whether an automatic rule or a data steward decided, and, on an unmerge, the merge it reverses. The hub writes a new row for each decision and never edits an old one.",
+ "business_value": "Without it a false merge shows one customer's bills and calls to another, a duplicate is billed and contacted twice, and nobody can show why two records became one or reverse the decision.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "customer-operations",
+  "data-protection-officers",
+  "fraud-analysts"
+ ],
+ "pii_readers": [
+  "customer-operations",
+  "data-protection-officers"
+ ],
+ "standards": [
+  "TM Forum SID Party",
+  "TM Forum TMF632 Party Management"
+ ],
+ "topic": "telco.mdm.party-merge-event.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Party master data hub: match, merge and split decisions by rules and data stewards (streaming over Redpanda)",
+ "taxonomy_lineage": "Party master data hub -> DP010 -> steward review, the data protection officers and DP025",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "partition_by": [
+  "decided_date"
+ ],
+ "columns": [
+  {
+   "name": "merge_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^MRG-[0-9]{4}-[0-9]{2}-[0-9]{6}$",
+   "desc": "Decision key minted by the hub for each merge, unmerge or split (format MRG-YYYY-MM-nnnnnn)",
+   "bd": "The reference a duplicate complaint, a data quality review or an audit cites; a reversal gets its own key, so the history of each decision stays intact.",
+   "example": "MRG-2026-11-004127",
+   "syn": "merge key; decision number"
+  },
+  {
+   "name": "master_record_type",
+   "type": "STRING",
+   "req": true,
+   "enum": [
+    "PARTY",
+    "CUSTOMER",
+    "CUSTOMER_ACCOUNT"
+   ],
+   "dim": true,
+   "sens": "internal",
+   "desc": "Kind of master record the decision changes: PARTY (DP003), CUSTOMER (DP002) or CUSTOMER_ACCOUNT (DP001); the same list as DP012",
+   "bd": "Tells which master the surviving and retired keys belong to; a party merge moves customers, a customer merge moves lines and accounts.",
+   "example": "CUSTOMER",
+   "syn": "record type; master type"
+  },
+  {
+   "name": "operation",
+   "type": "STRING",
+   "req": true,
+   "enum": [
+    "MERGE",
+    "UNMERGE",
+    "SPLIT"
+   ],
+   "dim": true,
+   "sens": "internal",
+   "desc": "Decision taken: MERGE joins two records, UNMERGE reverses an earlier merge, SPLIT separates records that were joined in error",
+   "bd": "Separates joins from reversals; a MERGE that an UNMERGE later undoes is a false merge, and the rate of them measures match quality.",
+   "example": "MERGE",
+   "syn": "decision type; action"
+  },
+  {
+   "name": "surviving_record_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Key of the record that survives: party_id, customer_id or customer_account_id, as named by master_record_type",
+   "bd": "The record that keeps the bills, lines and contact points after the decision; the one a support agent sees, so a wrong survivor exposes the other person's data.",
+   "example": "TEL-CUS-00012345",
+   "syn": "survivor key; kept record"
+  },
+  {
+   "name": "retired_record_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Key of the record merged away or split from the survivor, in the same master as master_record_type",
+   "bd": "The record whose bills and lines move to the survivor; an UNMERGE reads it back to restore them, so it must never be reused.",
+   "example": "TEL-CUS-00011873",
+   "syn": "merged-away key; duplicate key"
+  },
+  {
+   "name": "match_rule_code",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Code of the deterministic rule or the probabilistic model that proposed the match; null for a steward decision with no proposal",
+   "bd": "Shows which rule or model is wrong when merges are reversed, so the fix goes to the rule that caused the false merge.",
+   "example": "RULE-NAME-DOB-ADDR-02",
+   "syn": "match rule; match model"
+  },
+  {
+   "name": "match_score",
+   "type": "DECIMAL(5,4)",
+   "req": false,
+   "range": ">= 0 AND <= 1",
+   "range_msg": "match_score must be between 0 and 1",
+   "sens": "internal",
+   "desc": "Match confidence from 0 to 1 that the proposing rule or model reported for the pair",
+   "bd": "Shows how sure the match was when it was made; automatic merges below the hub's threshold are the first to audit, and no score is summed.",
+   "example": "0.9312",
+   "syn": "match confidence; similarity score"
+  },
+  {
+   "name": "decision_mode",
+   "type": "STRING",
+   "req": true,
+   "enum": [
+    "AUTO",
+    "STEWARD"
+   ],
+   "dim": true,
+   "sens": "internal",
+   "desc": "Who decided: AUTO when the rule or model merged the records, STEWARD when a data steward confirmed or made the decision",
+   "bd": "Separates automated decisions from human ones; quality reviews sample AUTO merges, while STEWARD decisions show where rules stop being enough.",
+   "example": "AUTO",
+   "syn": "decision source; decided by"
+  },
+  {
+   "name": "steward_ref",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Pseudonymous reference of the data steward who decided; null for AUTO decisions and never an HR worker identifier",
+   "bd": "Lets the data quality lead see who makes the judgement calls and spot a steward whose reversal rate is high, without naming staff in the data.",
+   "example": "STW-0412",
+   "syn": "steward reference; reviewer reference"
+  },
+  {
+   "name": "reverses_merge_event_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^MRG-[0-9]{4}-[0-9]{2}-[0-9]{6}$",
+   "desc": "On an UNMERGE row, the merge_event_id of the earlier MERGE it undoes; null on MERGE and SPLIT rows. Written with the UNMERGE, so no earlier row is ever edited",
+   "bd": "Ties each reversal to the false merge it corrects, so the reversal rate per match rule and per steward is counted from the log alone, without rewriting the history it audits.",
+   "example": "MRG-2026-10-003981",
+   "syn": "reversed merge; undone decision"
+  },
+  {
+   "name": "change_reason",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Free-text reason the decision was taken, as the steward or rule recorded it, with no personal detail beyond the record keys",
+   "bd": "Explains a merge or unmerge in the words of the person or rule that made it, for the complaint file and for the match rule review.",
+   "example": "Same mobile number and birth date; name change after marriage confirmed",
+   "syn": "decision reason; note"
+  },
+  {
+   "name": "decided_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC timestamp the decision took effect in the hub",
+   "bd": "Dates each decision to the minute, so a bill or contact made before a merge can be explained against the state of the record at the time.",
+   "example": "2026-11-21T16:40:09Z",
+   "syn": "decision time; effective time"
+  },
+  {
+   "name": "decided_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date (UTC) of decided_at; the business as-of date and the partition key",
+   "bd": "Counts decisions taken on a day for the duplicate rate and the steward workload, the two figures the data quality review tracks.",
+   "example": "2026-11-21",
+   "syn": "decision day; as of date"
+  }
+ ],
+ "measures": [
+  {
+   "name": "merge_decision_count",
+   "agg": "count_distinct",
+   "expr": "merge_event_id",
+   "desc": "Count of distinct merge, unmerge and split decisions; each decision is one row, so no current-version filter is needed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "merge_count",
+   "type": "simple",
+   "measure": "merge_decision_count",
+   "filter": "operation = 'MERGE'",
+   "desc": "Merge decisions taken: duplicates joined into a survivor; net of reversals, it is the dedup the hub delivered."
+  },
+  {
+   "name": "steward_decision_count",
+   "type": "simple",
+   "measure": "merge_decision_count",
+   "filter": "decision_mode = 'STEWARD'",
+   "desc": "Decisions taken by a data steward; the human review workload behind the match rules."
+  },
+  {
+   "name": "reversed_merge_count",
+   "type": "simple",
+   "measure": "merge_decision_count",
+   "filter": "operation = 'UNMERGE' AND reverses_merge_event_id IS NOT NULL",
+   "desc": "Merges later undone, counted by the UNMERGE that reverses each: false merges that showed one person's data to another."
+  },
+  {
+   "name": "reversed_merge_share",
+   "type": "ratio",
+   "numerator": "reversed_merge_count",
+   "denominator": "merge_count",
+   "desc": "Reversals as a share of merges in the period; a rising share means the match rules or thresholds need review."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "merge_event_not_self_merge",
+   "type": "accuracy",
+   "selector": "surviving_record_id,retired_record_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "surviving_record_id differs from retired_record_id on every decision, so a record is never merged into itself."
+  },
+  {
+   "id": "merge_event_unmerge_names_merge",
+   "type": "accuracy",
+   "selector": "operation,reverses_merge_event_id,decision_mode,match_score",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "reverses_merge_event_id is set on every UNMERGE and only there, and names an earlier MERGE row; every AUTO MERGE carries a match_score, so each automatic merge can be audited against its confidence."
+  }
+ ],
+ "ai_instructions": "Append-only: each row is one decision and no row is edited; a reversal is a later UNMERGE whose reverses_merge_event_id names the MERGE it undoes, so net merges = MERGE rows minus those reversals. Count decisions by decided_date and never sum match_score. surviving_record_id and retired_record_id are personal keys: give counts only, and never show one customer's data against another's key.",
+ "ai_questions": "How many merges were reversed by an unmerge in November 2026, by master record type? | How many merge decisions in the last 30 days were taken by a data steward rather than an automatic rule? | Which match rules proposed the most merges that were later reversed?",
+ "ai_synonyms": "Party Merge Log; Match and Merge Audit; MDM Merge History; Duplicate Resolution Log"
+}

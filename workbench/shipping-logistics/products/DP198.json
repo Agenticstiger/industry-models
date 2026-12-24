@@ -1,0 +1,340 @@
+{
+  "ref": "DP198",
+  "name": "Shipment Predicted Arrival",
+  "layer": "gold",
+  "schema_name": "shipments_visibility",
+  "table": "shipment_predicted_arrival",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Arrival Prediction and Performance",
+  "capability": "one predicted delivery per shipment, measured against the customer promise",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per shipment per prediction run that re-forecast any of its legs: the final leg's forecast as the shipment's, keyed on shipment_prediction_id with shipment_id and issued_at (the run time).",
+  "description": "One predicted delivery per shipment per prediction run: the final leg's forecast from DP196 and its stated window, set against the delivery promised to the customer (DP179), with the delay against that promise, the horizon, the leg driving any delay and the open exceptions at the time. Customer service and the control tower quote it, and once the shipment ends it holds the actual delivery, so ETA accuracy and on-time delivery against the promise are measured on one record.",
+  "business_value": "Without one forecast per shipment set against its promise, late deliveries surface when the consignee complains, account managers cannot show on-time performance to customers, and nobody sees which leg causes the delay while there is still time to re-route.",
+  "criticality": "high",
+  "classification": "internal",
+  "ai_tier": "controlled",
+  "retention": "P2Y",
+  "refresh": "hourly",
+  "consumers": [
+    "customer-service-agents",
+    "control-tower-analysts",
+    "forwarding-operators",
+    "key-account-managers",
+    "ai-agents"
+  ],
+  "standards": [
+    "DCSA Track and Trace 2.2.0",
+    "UN/ECE Recommendation 19"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived, hourly dbt) from the leg forecasts, the shipment master and the shipment exception register",
+  "taxonomy_lineage": "DP179, DP180, DP188, DP196 -> DP198 -> DP195; also read by DP197, DP439",
+  "sectors": [
+    "forwarding-customs",
+    "liner-shipping",
+    "cross-industry",
+    "air-cargo",
+    "road-freight",
+    "rail-intermodal",
+    "short-sea-roro"
+  ],
+  "derived": true,
+  "build_schedule": "40 * * * *",
+  "build_desc": "Hourly dbt model on Databricks, after the leg forecasts. For each shipment whose legs got a new DP196 forecast in the run, it takes the latest forecast of the final live leg (highest leg_sequence in DP180, not DELETE) as the shipment's, compares it with promised_delivery_at in DP179 as held at issue, names the leg with the largest predicted lateness against its plan, and counts DP188 exceptions OPEN or MITIGATED at issue. A merge copies the final leg's actual arrival and error when the shipment ends.",
+  "consumes": [
+    [
+      "DP196",
+      "Leg forecasts of the run: the final leg's predicted arrival, window, model version and, later, its actual arrival and error; every leg's forecast to find the one driving the delay."
+    ],
+    [
+      "DP180",
+      "Leg order and plan: leg_sequence to pick the final live leg, and planned_arrival_at to rank each leg's predicted lateness against its plan."
+    ],
+    [
+      "DP179",
+      "The delivery promised to the customer (promised_delivery_at), the main transport mode and the job status as held at issue; CANCELLED or deleted jobs are skipped."
+    ],
+    [
+      "DP188",
+      "Exceptions OPEN or MITIGATED on the shipment at issue, counted as a signal that the forecast is at risk."
+    ]
+  ],
+  "columns": [
+    {
+      "name": "shipment_prediction_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Group surrogate of one shipment forecast from one prediction run: SPA, the year issued and a nine-digit sequence (SPR- is DP181's); minted when the run writes the row, never reused",
+      "bd": "Reference customer service quotes when a delivery time given to a customer is questioned, so the forecast, the leg forecast beneath it and the promise it was set against can be traced.",
+      "example": "SPA-2026-000412771",
+      "syn": "shipment prediction id; shipment ETA key",
+      "pk": true,
+      "semanticType": "identifier",
+      "regex": "^SPA-[0-9]{4}-[0-9]{9}$"
+    },
+    {
+      "name": "shipment_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Shipment Master (DP179) key of the shipment forecast; its customer, lane, promise and status are read from there",
+      "bd": "The customer's job the delivery time is given for; staff and internal agents answer only within the asking customer's own shipments.",
+      "example": "SHP-00412771",
+      "syn": "house shipment id; job number",
+      "fk": "DP179.shipment_id",
+      "semanticType": "identifier",
+      "regex": "^SHP-[0-9]{8}$"
+    },
+    {
+      "name": "issued_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "internal",
+      "desc": "Time (UTC) the prediction run issued this shipment forecast; the leg forecasts, promise and exceptions are taken as held at this instant",
+      "bd": "The as-of time: agents quote the latest forecast per shipment, and accuracy and promise reviews group forecasts by how long before delivery they were made.",
+      "example": "2026-12-07T06:40:00Z",
+      "syn": "prediction run time; forecast time; as-of time",
+      "tdim": true,
+      "granularity": "hour"
+    },
+    {
+      "name": "model_version",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Version of the leg arrival model behind the final leg's forecast, copied from DP196; the roll-up to the shipment is a fixed rule, not a model",
+      "bd": "Ties each delivery forecast to the model release that made it, so on-time and accuracy figures are compared release by release.",
+      "example": "LETA-1.4",
+      "syn": "model release; model version"
+    },
+    {
+      "name": "final_leg_prediction_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Shipment Leg Predicted Arrival (DP196) row taken as the shipment's forecast: the latest forecast of the final live leg at or before issued_at",
+      "bd": "Shows which leg forecast, basis and window the delivery time rests on, so a surprising delivery date is explained from the leg up.",
+      "example": "LPR-2026-000412771",
+      "syn": "final leg forecast; leg prediction used",
+      "fk": "DP196.leg_prediction_id",
+      "semanticType": "identifier",
+      "regex": "^LPR-[0-9]{4}-[0-9]{9}$"
+    },
+    {
+      "name": "transport_mode_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "none",
+      "fk": "DP418.transport_mode_code",
+      "desc": "Main mode the shipment is sold and managed under as a UN/ECE Recommendation 19 one-digit code, copied from DP179 at issue",
+      "bd": "1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known. On-time and accuracy are compared within a mode, never across.",
+      "example": "1",
+      "syn": "main mode; mode of transport",
+      "dim": true,
+      "enum": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ]
+    },
+    {
+      "name": "predicted_delivery_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "internal",
+      "desc": "Predicted time (UTC) the shipment reaches its destination (DP179 destination_location_id): the final leg's predicted_arrival_at in DP196",
+      "bd": "The one delivery time customer service gives the customer and the consignee plans receiving around; set against the promise it shows whether the job is at risk.",
+      "example": "2026-12-18T11:00:00Z",
+      "syn": "predicted delivery; shipment ETA; forecast delivery"
+    },
+    {
+      "name": "confidence_band_hours",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Half-width in hours of the prediction interval around predicted_delivery_at: the final leg forecast's band, which already carries the chained legs' uncertainty",
+      "bd": "The stated plus-or-minus window given with the delivery time; a wide window close to delivery tells the consignee not to book labour yet.",
+      "example": "8.00",
+      "syn": "stated window; ETA tolerance; uncertainty band",
+      "range": ">= 0",
+      "range_msg": "A window width cannot be negative"
+    },
+    {
+      "name": "lead_time_hours",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Hours from issued_at to predicted_delivery_at, the prediction horizon; computed at issue and never updated",
+      "bd": "Groups forecasts by how far ahead of delivery they were made, so accuracy is judged per horizon and a late warning a week out is told apart from one the day before.",
+      "example": "100.33",
+      "syn": "prediction horizon; hours to delivery",
+      "range": ">= 0",
+      "range_msg": "A forecast is issued before the delivery it predicts"
+    },
+    {
+      "name": "promised_delivery_at",
+      "type": "TIMESTAMP",
+      "req": false,
+      "sens": "internal",
+      "desc": "Delivery date and time (UTC) promised to the customer, as held in DP179 at issue; null when no promise was given",
+      "bd": "The commitment the forecast and the outcome are judged against; kept per run, so a promise changed later does not rewrite what was known when the forecast was made.",
+      "example": "2026-12-18T16:00:00Z",
+      "syn": "promised delivery; committed delivery; customer promise"
+    },
+    {
+      "name": "delay_vs_promise_hours",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "internal",
+      "desc": "Signed hours from promised_delivery_at to predicted_delivery_at: positive when the forecast is later than the promise, negative when earlier; null with no promise",
+      "bd": "The predicted breach of the promise: shipments above zero are the at-risk list customer service warns before the consignee asks, and account managers explain to the customer.",
+      "example": "-5.00",
+      "syn": "predicted delay to promise; promise gap",
+      "range": ">= -9999 AND <= 9999",
+      "range_msg": "A gap of more than about 400 days is a keying error"
+    },
+    {
+      "name": "limiting_shipment_leg_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Shipment Leg Register (DP180) key of the leg with the largest predicted lateness against its planned arrival at issue; null when no leg is predicted late",
+      "bd": "The leg to act on: a rolled vessel, a late train or a missed truck slot, so the control tower re-routes or escalates with the right carrier while there is still time.",
+      "example": "LEG-00412771-01",
+      "syn": "driving leg; limiting leg; critical leg",
+      "fk": "DP180.shipment_leg_id",
+      "semanticType": "identifier",
+      "regex": "^LEG-[0-9]{8}-[0-9]{2}$"
+    },
+    {
+      "name": "open_exception_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Exceptions in DP188 on the shipment with status OPEN or MITIGATED at issue, any leg; a stock at that instant, zero when none",
+      "bd": "A forecast with open holds, excursions or document problems behind it is less certain than its window says; agents mention them before quoting a delivery time.",
+      "example": "1",
+      "syn": "open exceptions; live exception count",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    },
+    {
+      "name": "actual_delivery_at",
+      "type": "TIMESTAMP",
+      "req": false,
+      "sens": "internal",
+      "desc": "Actual time (UTC) the shipment reached its destination, merged in from the final leg's actual_arrival_at in DP196 when it ends; null until then",
+      "bd": "The observed outcome both accuracy and on-time delivery against the promise are measured on; null rows are shipments still under way.",
+      "example": "2026-12-18T09:45:00Z",
+      "syn": "actual delivery; ATA destination; delivered time"
+    },
+    {
+      "name": "absolute_error_hours",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "internal",
+      "desc": "Absolute difference in hours between predicted_delivery_at and actual_delivery_at, written with the outcome; with it, the only columns set after issue",
+      "bd": "How far the delivery time quoted to the customer was off; mean error per horizon and mode shows whether customers can plan on the group's forecasts.",
+      "example": "1.25",
+      "syn": "delivery ETA error; absolute forecast error",
+      "range": ">= 0",
+      "range_msg": "An absolute error cannot be negative"
+    }
+  ],
+  "partition_by": [
+    "issued_at"
+  ],
+  "unique": [
+    "shipment_prediction_id",
+    "shipment_id",
+    "issued_at"
+  ],
+  "measures": [
+    {
+      "name": "shipment_prediction_count",
+      "agg": "count_distinct",
+      "expr": "shipment_prediction_id",
+      "desc": "Distinct shipment forecasts in the selection; a shipment has many, one per run that re-forecast it."
+    },
+    {
+      "name": "predicted_shipment_count",
+      "agg": "count_distinct",
+      "expr": "shipment_id",
+      "desc": "Distinct shipments with at least one forecast in the selection; the count to use for on-time figures."
+    },
+    {
+      "name": "mean_absolute_error_hours",
+      "agg": "avg",
+      "expr": "absolute_error_hours",
+      "desc": "Mean absolute delivery forecast error in hours over shipments that have ended; never summed."
+    },
+    {
+      "name": "mean_delay_vs_promise_hours",
+      "agg": "avg",
+      "expr": "delay_vs_promise_hours",
+      "desc": "Mean signed gap in hours between forecast and promise; read within one run or day, never summed."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "day_ahead_delivery_mean_absolute_error_hours",
+      "desc": "Mean absolute error in hours of delivery forecasts made 20 to 28 hours before predicted delivery; the accuracy consignees plan receiving on.",
+      "type": "simple",
+      "measure": "mean_absolute_error_hours",
+      "filter": "lead_time_hours >= 20 AND lead_time_hours <= 28"
+    },
+    {
+      "name": "on_time_delivered_shipments",
+      "desc": "Ended shipments with a promise whose actual delivery was on or before the promised delivery time.",
+      "type": "simple",
+      "measure": "predicted_shipment_count",
+      "filter": "actual_delivery_at IS NOT NULL AND promised_delivery_at IS NOT NULL AND actual_delivery_at <= promised_delivery_at"
+    },
+    {
+      "name": "delivered_shipments_with_promise",
+      "desc": "Ended shipments that carried a delivery promise, the base of on-time delivery against the promise.",
+      "type": "simple",
+      "measure": "predicted_shipment_count",
+      "filter": "actual_delivery_at IS NOT NULL AND promised_delivery_at IS NOT NULL"
+    },
+    {
+      "name": "on_time_delivery_share",
+      "desc": "Share of ended shipments with a promise delivered on or before it, against the promise as DP179 held it at each run; on-time against the frozen booking promise (DP437 baseline) is DP197 on_time_in_full_share.",
+      "type": "ratio",
+      "numerator": "on_time_delivered_shipments",
+      "denominator": "delivered_shipments_with_promise"
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "shipment_eta_matches_final_leg",
+      "type": "accuracy",
+      "selector": "final_leg_prediction_id,predicted_delivery_at,confidence_band_hours,model_version",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "error",
+      "description": "predicted_delivery_at, confidence_band_hours and model_version equal predicted_arrival_at, confidence_band_hours and model_version of the DP196 row in final_leg_prediction_id."
+    },
+    {
+      "id": "shipment_eta_promise_gap_consistent",
+      "type": "accuracy",
+      "selector": "promised_delivery_at,predicted_delivery_at,delay_vs_promise_hours,issued_at,lead_time_hours",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "error",
+      "description": "delay_vs_promise_hours is null exactly when promised_delivery_at is, and else equals predicted_delivery_at minus promised_delivery_at in hours; lead_time_hours equals the hours from issued_at to predicted_delivery_at."
+    }
+  ],
+  "ai_instructions": "Many rows per shipment: quote the latest issued_at per shipment_id with its window; never average or sum one shipment's forecasts. Count shipments with predicted_shipment_count, never rows. Average error and gap hours, never sum them. Name the limiting leg and any open exceptions when a shipment is late. For staff and internal agents: answer within one customer's own shipments.",
+  "ai_questions": "Which of the customer's open shipments are now predicted to deliver after their promised time, and which leg drives each? | What delivery time and window can we give for shipment SHP-00412771? | What share of last month's sea shipments with a promise were delivered on time?",
+  "ai_synonyms": "Shipment ETA; Predicted Delivery; Delivery Forecast; Shipment Arrival Forecast"
+}

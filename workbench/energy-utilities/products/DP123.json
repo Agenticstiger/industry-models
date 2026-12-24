@@ -1,0 +1,287 @@
+{
+  "ref": "DP123",
+  "name": "Gas Turbine Operating Hours and Inspection Tracker",
+  "layer": "silver",
+  "schema_name": "assets",
+  "table": "gas_turbine_operating_hours_and_inspection_tracker",
+  "domain": "Asset Management",
+  "domain_code": "assets",
+  "subdomain": "Rotating plant",
+  "capability": "gas turbine operating hours, starts and inspection timing",
+  "value_stream": "Asset Lifecycle Management",
+  "owner_team": "eu-asset-management",
+  "grain": "One row per gas turbine per day: fired hours, starts and trips accumulated into equivalent operating hours, and the next inspection due.",
+  "description": "Daily counter for every gas turbine in the group's thermal fleet: fired hours, starts and trips in the day, the equivalent operating hours they accrue under the manufacturer's counting rule, cumulative equivalent hours and starts, and the next inspection with the hours at which it falls due and a forecast date. Built nightly from unit operating measurements and the turbines' maintenance plans. Inspection intervals and service fees follow these hours and starts, so dispatch choices move maintenance timing and cost.",
+  "business_value": "Gas turbine inspections and long-term service fees follow operating hours and starts; without a counter nobody sees when a turbine falls due, so outages land in peak-price weeks and service fees are paid on hours no one has checked.",
+  "criticality": "high",
+  "classification": "internal",
+  "ai_tier": "open",
+  "retention": "P5Y",
+  "refresh": "daily",
+  "consumers": [
+    "plant-engineers",
+    "outage-planners",
+    "asset-managers",
+    "ai-agents"
+  ],
+  "standards": [
+    "ISO 55000",
+    "ISO 14224:2016"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived from Unit Operating Measurements, the Generating Unit Register and maintenance plan intervals)",
+  "taxonomy_lineage": "DP142, DP130, DP116 -> DP123 -> DP155",
+  "derived": true,
+  "build_schedule": "0 3 * * *",
+  "build_desc": "Daily dbt model on Databricks that rolls the previous day's fired hours, starts and trips per turbine from the one-minute unit measurements, converts them to equivalent operating hours under the OEM counting rule, accumulates hours and starts, reads the next inspection threshold from the turbine's hours-based maintenance plan item, and projects its due date at the turbine's 365-day running rate.",
+  "consumes": [
+    [
+      "DP142",
+      "One-minute unit operating signals (load, start and trip records) that the daily counters are accumulated from."
+    ],
+    [
+      "DP130",
+      "Turbine-to-unit registration, which fixes the generating unit each counter is reported against."
+    ],
+    [
+      "DP116",
+      "Hours-based inspection intervals of each turbine's maintenance plan item, which set the next inspection and its threshold."
+    ]
+  ],
+  "columns": [
+    {
+      "name": "gt_counter_day_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "desc": "Surrogate key of one gas turbine's counter for one day, built from asset_id and counter_date",
+      "example": "GTC-EQ00184522-2026-10-31",
+      "syn": "counter record id; turbine day key",
+      "semanticType": "identifier",
+      "bd": "The reference an outage planner and a service provider cite for one turbine's counter on one day, so a disputed fee or inspection date traces to one line of hours."
+    },
+    {
+      "name": "asset_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP110.asset_id",
+      "sens": "internal",
+      "desc": "Enterprise Asset Register (DP110) key of the gas turbine the counter belongs to",
+      "example": "EQ-00184522",
+      "syn": "turbine id; asset number",
+      "bd": "Links the hours to the maintenance and inspection history of the same turbine, so each due date sits next to the work already done.",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "generating_unit_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP130.generating_unit_id",
+      "sens": "internal",
+      "desc": "Generating unit (DP130) the turbine drives, the unit whose output and availability it contributes to",
+      "example": "GU-0107-02",
+      "syn": "unit id; generator unit",
+      "bd": "Connects the turbine's running time to the unit the dispatch desk schedules, so forced-outage risk and dispatch choices use the same unit.",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "counter_date",
+      "type": "DATE",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Calendar day the counters cover, from 00:00 to 24:00 in the plant's local time",
+      "example": "2026-10-31",
+      "syn": "counter day; operating day",
+      "bd": "The day the firing hours and starts were run, so the turbine's position can be read at any date for outage and maintenance planning."
+    },
+    {
+      "name": "fired_hours",
+      "type": "DECIMAL(6,2)",
+      "req": true,
+      "range": ">= 0 AND <= 24",
+      "range_msg": "fired hours in a day must be between 0 and 24",
+      "sens": "internal",
+      "desc": "Hours the turbine was firing, with fuel burning, during the day, from the unit historian",
+      "example": "18.25",
+      "syn": "run hours; firing hours",
+      "bd": "The time the turbine delivered energy in the day; it drives fuel cost and is the basic input the operating counters are built from."
+    },
+    {
+      "name": "starts_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Number of starts of the turbine in the day, counted from the start signal",
+      "example": "1",
+      "syn": "starts; start count",
+      "bd": "Each start cycles the hot gas path, so starts weigh heavily in inspection timing and in the service fees that follow starts."
+    },
+    {
+      "name": "trips_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Number of trips from load in the day, where protection took the turbine off load",
+      "example": "0",
+      "syn": "trip count; load trips",
+      "bd": "Unplanned trips count against reliability and add stress, so the dispatch desk and the manufacturer track them apart from planned stops."
+    },
+    {
+      "name": "equivalent_operating_hours",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Equivalent operating hours accrued in the day under the manufacturer's counting rule: fired hours weighted for load and fuel, plus the hours each start and trip counts for",
+      "bd": "The daily wear the turbine accrues; variable O&M and service fees are charged per equivalent hour, so it prices one more day of running in the unit margin.",
+      "example": "21.75",
+      "syn": "daily EOH; EOH accrued",
+      "range": ">= 0",
+      "range_msg": "Equivalent hours accrued cannot be negative"
+    },
+    {
+      "name": "equivalent_operating_hours_cum",
+      "type": "DECIMAL(12,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Cumulative equivalent operating hours at the end of the day, under the manufacturer's counting rule",
+      "example": "41250.50",
+      "syn": "EOH; equivalent hours cum; cumulative EOH",
+      "bd": "The figure that inspection intervals and service-agreement fees are set against, so the outage plan reads it rather than the clock hours."
+    },
+    {
+      "name": "equivalent_starts_cum",
+      "type": "DECIMAL(12,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Cumulative equivalent starts at the end of the day under the manufacturer's counting rule",
+      "example": "1842.00",
+      "syn": "equivalent starts; ESC",
+      "bd": "The starts-based count that inspections and fees also follow, kept beside the hours so a turbine that starts often is not planned on hours alone."
+    },
+    {
+      "name": "next_inspection_type",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "enum": [
+        "COMBUSTION",
+        "HOT_GAS_PATH",
+        "MAJOR"
+      ],
+      "sens": "internal",
+      "desc": "Next inspection due under the turbine's hours-based maintenance plan item (DP116): COMBUSTION, HOT_GAS_PATH or MAJOR",
+      "example": "HOT_GAS_PATH",
+      "syn": "next inspection; inspection class",
+      "bd": "Sets the size and length of the next outage, so the planner books the right window and the right crew before the turbine falls due."
+    },
+    {
+      "name": "next_inspection_due_eoh",
+      "type": "DECIMAL(12,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Equivalent operating hours at which the next inspection falls due, from the interval of the turbine's maintenance plan item (DP116)",
+      "example": "48000.00",
+      "syn": "due EOH; inspection threshold",
+      "bd": "The threshold the outage must be booked ahead of; the gap to the cumulative figure is the running time left before the turbine must come off line."
+    },
+    {
+      "name": "forecast_due_date",
+      "type": "DATE",
+      "req": false,
+      "sens": "internal",
+      "desc": "Projected date the next inspection falls due if the turbine keeps its average daily equivalent operating hours of the last 365 days",
+      "example": "2029-03-15",
+      "syn": "due date; forecast inspection date",
+      "bd": "The date the outage planner books against; set beside the dispatch plan it shows whether running harder pulls the outage into a peak-price season."
+    },
+    {
+      "name": "service_agreement_id",
+      "type": "STRING",
+      "req": false,
+      "fk": "DP125.service_agreement_id",
+      "sens": "internal",
+      "desc": "Long-term service agreement (DP125) covering the turbine, whose fees follow equivalent hours or starts; empty without one",
+      "example": "SA-GT-0107-2024",
+      "syn": "service contract id; LTSA id",
+      "bd": "Ties running hours to the fee the group pays the manufacturer, so a dispatch change can be costed in service fees as well as fuel and power.",
+      "semanticType": "identifier"
+    }
+  ],
+  "measures": [
+    {
+      "name": "fired_hours",
+      "agg": "sum",
+      "expr": "fired_hours",
+      "desc": "Total turbine firing hours across the selected turbine-days."
+    },
+    {
+      "name": "starts_count",
+      "agg": "sum",
+      "expr": "starts_count",
+      "desc": "Total starts across the selected turbine-days."
+    },
+    {
+      "name": "trips_count",
+      "agg": "sum",
+      "expr": "trips_count",
+      "desc": "Total trips from load across the selected turbine-days."
+    },
+    {
+      "name": "equivalent_operating_hours",
+      "agg": "sum",
+      "expr": "equivalent_operating_hours",
+      "desc": "Equivalent operating hours accrued across the selected turbine-days."
+    },
+    {
+      "name": "equivalent_operating_hours_cum",
+      "agg": "sum",
+      "expr": "equivalent_operating_hours_cum",
+      "non_additive": true,
+      "desc": "Cumulative equivalent operating hours summed across turbines at one counter date; a stock, never summed across days."
+    },
+    {
+      "name": "turbine_count",
+      "agg": "count_distinct",
+      "expr": "asset_id",
+      "desc": "Count of distinct gas turbines in the selected records."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "fired_hours_total",
+      "type": "simple",
+      "measure": "fired_hours",
+      "desc": "Firing hours delivered by the selected turbines over the selected days."
+    },
+    {
+      "name": "starts_total",
+      "type": "simple",
+      "measure": "starts_count",
+      "desc": "Starts recorded across the selected turbines and days; each start is a thermal cycle."
+    },
+    {
+      "name": "hot_gas_path_turbine_count",
+      "type": "simple",
+      "measure": "turbine_count",
+      "filter": "next_inspection_type = 'HOT_GAS_PATH'",
+      "desc": "Turbines whose next inspection is a hot gas path overhaul; read at the latest counter_date for a current view."
+    },
+    {
+      "name": "eoh_accrued_total",
+      "type": "simple",
+      "measure": "equivalent_operating_hours",
+      "desc": "Equivalent operating hours the selected turbines accrued over the selected days: the wear that variable O&M and service fees are charged on."
+    }
+  ],
+  "partition_by": [
+    "counter_date"
+  ],
+  "ai_instructions": "One row per turbine per day: fired hours, starts, trips and equivalent_operating_hours are daily flows that sum over days. The _cum columns are cumulative stocks: read each turbine's latest counter_date rather than summing across days, and add them only across turbines at one date. Hours and starts drive service fees, so share fee-linked figures only with asset management and dispatch.",
+  "ai_questions": "Which gas turbines reach their next inspection threshold within twelve months at their current running rate? | How many starts and firing hours did each unit accumulate this quarter? | How many equivalent operating hours did each turbine accrue last month, and how many remain before its next inspection?",
+  "ai_synonyms": "Gas Turbine Counter; EOH Tracker; Turbine Hours Register; Inspection Due Tracker",
+  "sectors": [
+    "generation"
+  ]
+}

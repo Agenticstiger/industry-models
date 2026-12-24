@@ -1,0 +1,651 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP115 | Usage, Mediation and Charging
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.usage_charging.cell_usage_daily_aggregate (Delta)
+# Lineage   : Mediation (DP103) and rating (DP097) -> DP115 -> network planning and site economics readers; also read by DP344, DP348
+# Grain     : One row per radio cell per usage date, with counts below the anonymity threshold withheld.
+# Standards : 3GPP TS 32.298; Directive 2002/58/EC (ePrivacy) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_usage_charging.cell_usage_daily_aggregate_v1
+name: Cell Usage Daily Aggregate
+description: 'The daily usage of every radio cell in the operator''s network: distinct lines that used it, data
+  volume, voice seconds, SMS count, visiting roamers'' data, IoT connections'' data and the rated value attributed
+  to the cell, built each night from the mediated records and rated events. Counts below the minimum group size
+  are withheld and flagged. It is the cell-level view for site economics and capacity planning, with location only
+  as an aggregate and never per person. Built as a derived silver model on DP097 and DP103.'
+domain: Usage, Mediation and Charging
+tags:
+- telecom
+- silver
+- domain-aggregated
+- usage-charging
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp115
+  taxonomy-domain: usage_charging
+  industry: telecom
+  layer: silver
+  criticality: medium
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: tc-charging
+  business-value: Without a daily cell view the operator cannot see which sites carry the most chargeable value
+    or where roamers and IoT devices load the network, so capacity spend and site economics are set on guesses.
+  grain: One row per radio cell per usage date, with counts below the anonymity threshold withheld.
+  consumers: network-planners, billing-operations, ai-agents
+  generated-by: industry-models
+  standards: 3GPP TS 32.298; Directive 2002/58/EC (ePrivacy) Article 9
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-charging
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-charging'
+    oncall: tc-charging-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Usage, Mediation and Charging
+    subdomain: Usage Aggregates and Retail Roaming
+    businessCapability: the daily chargeable usage and rated value carried by each radio cell, anonymised, for site
+      economics and planning
+    valueStream: Revenue
+exposes:
+- exposeId: cell_usage_daily_aggregate
+  title: Cell Usage Daily Aggregate
+  description: 'Without a daily cell view the operator cannot see which sites carry the most chargeable value or
+    where roamers and IoT devices load the network, so capacity spend and site economics are set on guesses. Grain:
+    One row per radio cell per usage date, with counts below the anonymity threshold withheld.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - usage-charging
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: usage_charging
+      table: cell_usage_daily_aggregate
+      region: eu-central-1
+      partitionBy:
+      - usage_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: cell_usage_day_id
+      type: STRING
+      required: true
+      description: Key built as a hash of the cell and the usage date, prefixed CUD- and the date YYYYMMDD; stable
+        across rebuilds of the same day
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Cell Usage Day ID
+      businessDefinition: The one handle a planner uses to point at one cell on one day; it is a hash, so it never
+        reveals the cell or a person.
+      validationRules:
+      - type: regex
+        constraint: ^CUD-[0-9]{8}-[0-9A-F]{16}$
+        message: Value must match pattern ^CUD-[0-9]{8}-[0-9A-F]{16}$
+      tags:
+      - primary-key
+      labels:
+        example: CUD-20261201-9F3A1C7B2E4D5A60
+        synonyms: cell day id; cell usage key
+    - name: cell_id
+      type: STRING
+      required: true
+      description: Cell Register (DP230) key of the radio cell that served the usage, in the MCC-MNC-gNB/eNB-cell
+        format
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Cell ID
+      businessDefinition: Places the day's usage on a cell, so planners compare load and value across sites and
+        decide where capacity is needed.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{3}-[0-9]{2,3}-[0-9]{7,10}-[0-9]{1,5}$
+        message: Value must match pattern ^[0-9]{3}-[0-9]{2,3}-[0-9]{7,10}-[0-9]{1,5}$
+      tags:
+      - foreign-key
+      labels:
+        example: 001-01-0012345-21
+        synonyms: radio cell; serving cell; ECGI or NCGI
+        references: bronze.tc_network_resources.cell_register_v1.cell_id
+    - name: usage_date
+      type: DATE
+      required: true
+      description: Usage date in the home network's local time, the same basis as DP097 usage_date; the time dimension
+        and partition key of the aggregate
+      sensitivity: internal
+      businessName: Usage Date
+      businessDefinition: The day the cell's load and value count in for capacity and site economics; the daily
+        view is what planners compare across weeks.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-01'
+        synonyms: usage day; traffic date; cell day
+    - name: distinct_subscriptions
+      type: INTEGER
+      required: false
+      description: Count of distinct own-customer lines with usage on the cell that day; null where suppressed_flag
+        is true
+      sensitivity: internal
+      businessName: Distinct Subscriptions
+      businessDefinition: How many customers the cell served that day, the load figure planners need, withheld for
+        cells too small to report without identifying anyone.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count of lines is zero or more
+      labels:
+        example: '412'
+        synonyms: active lines; lines served; distinct lines
+    - name: data_volume_bytes
+      type: BIGINT
+      required: true
+      description: Sum of the day's measured data volume on the cell, uplink plus downlink, in bytes, from DP097
+        data events
+      sensitivity: internal
+      businessName: Data Volume Bytes
+      businessDefinition: The traffic the cell carried, the figure that decides when a cell needs a capacity upgrade
+        and what its data earns.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a data volume is zero or more bytes
+      labels:
+        example: '18253611008'
+        synonyms: data bytes; cell traffic; data volume
+    - name: voice_duration_sec
+      type: BIGINT
+      required: true
+      description: Sum of measured call seconds on the cell that day, from DP097 voice events, in seconds
+      sensitivity: internal
+      businessName: Voice Duration Sec
+      businessDefinition: Voice load on the cell, for the voice traffic that still runs on 2G and 3G and the capacity
+        behind it.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: voice duration is zero or more seconds
+      labels:
+        example: '86420'
+        synonyms: voice seconds; airtime seconds; call seconds
+    - name: sms_count
+      type: INTEGER
+      required: true
+      description: Count of SMS events on the cell that day, outgoing and incoming, from DP097
+      sensitivity: internal
+      businessName: Sms Count
+      businessDefinition: Messaging load, small per event but a clear signal of A2P traffic or a fault that floods
+        a cell.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count is zero or more
+      labels:
+        example: '5410'
+        synonyms: SMS events; text messages; messages
+    - name: inbound_roamer_data_bytes
+      type: BIGINT
+      required: true
+      description: Data volume in bytes carried on the cell that day for inbound visitors, from DP097 events with
+        traffic_party_class_code INBOUND_VISITOR; zero when none
+      sensitivity: internal
+      businessName: Inbound Roamer Data Bytes
+      businessDefinition: The data visitors bring to the cell, which the operator settles with their home networks
+        rather than earns as retail value.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a data volume is zero or more bytes
+      labels:
+        example: '1073741824'
+        synonyms: visitor data; roamer data; inbound data
+    - name: iot_data_bytes
+      type: BIGINT
+      required: true
+      description: 'Data volume in bytes on the cell that day from IoT connections: DP097 data events of lines whose
+        DP066 subscription_type_code is IOT_CONNECTION; zero when none'
+      sensitivity: internal
+      businessName: Iot Data Bytes
+      businessDefinition: The load IoT devices put on a cell, which separates machine traffic from people's traffic
+        in capacity plans.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a data volume is zero or more bytes
+      labels:
+        example: '2147483648'
+        synonyms: IoT data; machine data; M2M volume
+    - name: rated_value_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Sum of rated amounts in EUR ex VAT for own-customer events on the cell that day, from DP097 rated_amount_eur,
+        rounded to cents for the aggregate
+      sensitivity: confidential
+      businessName: Rated Value Eur
+      businessDefinition: The retail value the cell earns, the input to site economics; visitor and hosted-partner
+        charges are excluded.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a rated value is zero or positive
+      labels:
+        example: '1842.67'
+        synonyms: cell revenue; rated value; cell value
+    - name: suppressed_flag
+      type: BOOLEAN
+      required: true
+      description: True when the distinct line count fell below the minimum group size, so distinct_subscriptions
+        is withheld; the other totals stay
+      sensitivity: internal
+      businessName: Suppressed Flag
+      businessDefinition: Flags the cells whose counts are withheld so no reader takes a line count for a cell that
+        serves very few customers.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: suppression flag; withheld flag; small cell flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: cell_usage_daily_aggregate_key_unique
+        type: uniqueness
+        selector: cell_usage_day_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (cell_usage_day_id) must be unique per record.
+      - id: cell_usage_daily_aggregate_required_complete
+        type: completeness
+        selector: cell_id,usage_date,data_volume_bytes,voice_duration_sec,sms_count,inbound_roamer_data_bytes,iot_data_bytes,rated_value_eur,suppressed_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: cell_usage_daily_aggregate_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: cell_usage_daily_aggregate_cell_usage_day_id_valid
+        type: valid_values
+        selector: cell_usage_day_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CUD-[0-9]{8}-[0-9A-F]{16}$.
+      - id: cell_usage_daily_aggregate_cell_id_valid
+        type: valid_values
+        selector: cell_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{3}-[0-9]{2,3}-[0-9]{7,10}-[0-9]{1,5}$.
+      - id: cell_usage_daily_aggregate_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: cell_usage_daily_aggregate_cell_id_ref
+        type: valid_values
+        selector: cell_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null cell_id must exist in Cell Register (DP230).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-charging
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-network-planners
+      - group:tc-billing-operations
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-usage_charging-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: The daily chargeable usage and rated value carried by each radio cell, anonymised, for
+        site economics and planning within the Usage, Mediation and Charging domain only; outputs must respect the
+        product's classification and sovereignty policy, and no customer-facing generation, model training or fine-tuning
+        is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: cell_usage_daily_aggregate_semantic_model
+    description: 'Business semantics of Cell Usage Daily Aggregate (DP115) for analysts, BI tools and AI agents.
+      Grain: One row per radio cell per usage date, with counts below the anonymity threshold withheld. Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: usage_date
+    entities:
+    - name: cell_usage_day_id
+      type: primary
+      expr: cell_usage_day_id
+      description: Primary key. One row per radio cell per usage date, with counts below the anonymity threshold
+        withheld.
+    - name: cell_id
+      type: foreign
+      expr: cell_id
+      description: References Cell Register (DP230); joins to its primary entity of the same name. Cell Register
+        (DP230) key of the radio cell that served the usage, in the MCC-MNC-gNB/eNB-cell format
+    dimensions:
+    - name: usage_date
+      type: time
+      expr: usage_date
+      description: Usage date in the home network's local time, the same basis as DP097 usage_date; the time dimension
+        and partition key of the aggregate
+      typeParams:
+        timeGranularity: day
+    - name: suppressed_flag
+      type: categorical
+      expr: suppressed_flag
+      description: True when the distinct line count fell below the minimum group size, so distinct_subscriptions
+        is withheld; the other totals stay
+    measures:
+    - name: cell_day_count
+      description: Count of distinct cell and day rows selected; read one usage date at a time for a point in time.
+      agg: count_distinct
+      expr: cell_usage_day_id
+      createMetric: false
+      aggTimeDimension: usage_date
+    - name: data_volume_bytes_sum
+      description: Total data bytes carried across the cells and days selected; sum over cells for one day, never
+        add a cell's total twice.
+      agg: sum
+      expr: data_volume_bytes
+      createMetric: false
+      aggTimeDimension: usage_date
+    - name: rated_value_eur_sum
+      description: Total rated value in EUR ex VAT across the cells and days selected; the retail value of the cells,
+        excluding visitor and partner charges.
+      agg: sum
+      expr: rated_value_eur
+      createMetric: false
+      aggTimeDimension: usage_date
+    metrics:
+    - name: reported_cell_day_count
+      description: Cell-days whose line counts are reported (not withheld) on the usage dates selected.
+      type: simple
+      measure: cell_day_count
+      filter: suppressed_flag = false
+      owner: tc-charging
+    - name: suppressed_cell_day_count
+      description: Cell-days whose distinct line count is withheld for the anonymity threshold; read as the share
+        of small cells.
+      type: simple
+      measure: cell_day_count
+      filter: suppressed_flag = true
+      owner: tc-charging
+    - name: cell_rated_value_eur
+      description: Rated value in EUR ex VAT the cells earned on the dates selected; the site economics total, with
+        no line identity.
+      type: simple
+      measure: rated_value_eur_sum
+      owner: tc-charging
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per radio cell per usage date, with counts below the anonymity threshold withheld.
+      ai-instructions: 'One row per cell per day: read one usage_date at a time and never add a cell''s totals across
+        days as if they were distinct lines. distinct_subscriptions is withheld where suppressed_flag is true, so
+        never infer a line count from a suppressed row. The row holds no person and no per-line data, so it can
+        answer network and site questions for any reader. Do not reconstruct a single customer''s use of a cell
+        from it.'
+      ai-example-questions: Which ten radio cells carried the most data bytes on 30 November 2026? | How much rated
+        value in EUR ex VAT did own customers' usage earn across all cells on 30 November 2026? | How many cells
+        had their line count withheld as small on 30 November 2026?
+      ai-synonyms: Cell Usage Daily; Site Usage Daily; Cell Traffic Aggregate
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp115_cell_usage_daily_aggregate.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: bronze.tc_usage_charging.rated_usage_event_stream_v1
+  exposeId: rated_usage_event_stream
+  versionConstraint: ^1.0.0
+  purpose: Rated usage events giving the day's chargeable volume, voice seconds, SMS count, rated value and traffic
+    party class (own customer or inbound visitor).
+  tags:
+  - derivation-input
+- productId: bronze.tc_usage_charging.mediated_usage_record_stream_v1
+  exposeId: mediated_usage_record_stream
+  versionConstraint: ^1.0.0
+  purpose: Mediated records giving the serving cell (cell_id) of each rated event, joined through DP097 mediated_record_id.
+  tags:
+  - derivation-input
+- productId: bronze.tc_subscriptions.subscription_register_v1
+  exposeId: subscription_register
+  versionConstraint: ^1.0.0
+  purpose: Subscription type of each line on the usage date, so IoT connection data is counted apart in iot_data_bytes.
+  tags:
+  - derivation-input
+- productId: bronze.tc_network_resources.cell_register_v1
+  exposeId: cell_register
+  versionConstraint: ^1.0.0
+  purpose: Column cell_id is a foreign key into DP230, so this product reads that port to resolve and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_network_planning.spectrum_utilisation_by_band_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_network_planning.capital_project_benefits_realisation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_usage_charging.rated_usage_event_stream_v1
+    exposeId: rated_usage_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_usage_charging.mediated_usage_record_stream_v1
+    exposeId: mediated_usage_record_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_subscriptions.subscription_register_v1
+    exposeId: subscription_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_network_resources.cell_register_v1
+    exposeId: cell_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Rated usage events (DP097) and mediated records (DP103) from the charging and mediation platforms,
+      built in Databricks (derived)
+    taxonomy-lineage: Mediation (DP103) and rating (DP097) -> DP115 -> network planning and site economics readers;
+      also read by DP344, DP348
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-charging
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp115_cell_usage_daily_aggregate.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp115_cell_usage_daily_aggregate.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-network-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-usage_charging-pipeline
+    permissions:
+    - write
+    - insert
+    - update

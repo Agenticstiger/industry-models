@@ -1,0 +1,919 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP437 | Shipments, Documents and Visibility
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.shipments_visibility.shipment_plan_baseline (Delta)
+# Lineage   : TMS re-plan events, DP179, DP180, DP098, DP311 -> DP437 -> DP197, DP246 (on-time against the baseline, rolls by carrier), ETA-accuracy and delay-model labels
+# Grain     : One row per shipment leg per plan version (version 1 as booked, then each re-plan), with planned departure, planned arrival, promised delivery and the reason for the re-plan; versions are never overwritten
+# Standards : DCSA Track and Trace 2.2.0; UN/ECE Recommendation 19
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_shipments_visibility.shipment_plan_baseline_v1
+name: Shipment Plan Baseline
+description: 'Frozen plan versions of every shipment leg: one row per leg per version, from the plan as booked through
+  each re-plan, with the carrier, planned departure and arrival, the delivery promise in force, what triggered the
+  re-plan and its cause from the group''s exception catalogue, the shift of planned arrival against the baseline,
+  and flags for the baseline promise and the latest plan. On-time, ETA-accuracy measures and delay models read the
+  frozen promise here (DCSA Track and Trace 2.2.0).'
+domain: Shipments, Documents and Visibility
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- shipments-visibility
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp437
+  taxonomy-domain: shipments_visibility
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-shipments
+  business-value: Measured against the latest plan, every re-plan hides a delay. Without a frozen baseline the group
+    cannot tell customers or carriers how late a leg really was, and delay models learn from labels that moved with
+    the plan.
+  grain: One row per shipment leg per plan version (version 1 as booked, then each re-plan), with planned departure,
+    planned arrival, promised delivery and the reason for the re-plan; versions are never overwritten
+  consumers: control-tower-analysts, customer-service-agents, forwarding-operators, data-scientists, ai-agents
+  generated-by: industry-models
+  standards: DCSA Track and Trace 2.2.0; UN/ECE Recommendation 19
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-shipments
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-shipments'
+    oncall: sl-shipments-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Shipments, Documents and Visibility
+    subdomain: Arrival Prediction and Performance
+    businessCapability: the frozen plan and every re-plan of each shipment leg
+    valueStream: Customer
+exposes:
+- exposeId: shipment_plan_baseline
+  title: Shipment Plan Baseline
+  description: 'Measured against the latest plan, every re-plan hides a delay. Without a frozen baseline the group
+    cannot tell customers or carriers how late a leg really was, and delay models learn from labels that moved with
+    the plan. Grain: One row per shipment leg per plan version (version 1 as booked, then each re-plan), with planned
+    departure, planned arrival, promised delivery and the reason for the re-plan; versions are never overwritten'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - shipments-visibility
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: shipments_visibility
+      table: shipment_plan_baseline
+      region: eu-central-1
+      partitionBy:
+      - version_created_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: shipment_plan_version_id
+      type: STRING
+      required: true
+      description: Group surrogate of one plan version of one shipment leg (SPB- plus 10 digits), minted by the
+        build when the version is written; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shipment Plan Version ID
+      businessDefinition: The key a delay label or an on-time result cites, so a measure can always show which promise
+        it was judged against.
+      validationRules:
+      - type: regex
+        constraint: ^SPB-[0-9]{10}$
+        message: Value must match pattern ^SPB-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: SPB-0004127710
+        synonyms: plan version id; baseline id
+    - name: shipment_leg_id
+      type: STRING
+      required: true
+      description: Shipment Leg Register (DP180) key of the leg this plan version is for
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shipment Leg ID
+      businessDefinition: 'The unit on-time performance is measured on: each leg has its own carrier, mode and plan
+        history.'
+      validationRules:
+      - type: regex
+        constraint: ^LEG-[0-9]{8}-[0-9]{2}$
+        message: Value must match pattern ^LEG-[0-9]{8}-[0-9]{2}$
+      tags:
+      - foreign-key
+      labels:
+        example: LEG-00412771-02
+        synonyms: leg; transport leg
+        references: bronze.sl_shipments_visibility.shipment_leg_register_v1.shipment_leg_id
+    - name: version_number
+      type: INTEGER
+      required: true
+      description: Sequence of this plan version within the leg, 1 for the plan as booked and raised by one with
+        each re-plan
+      sensitivity: none
+      businessName: Version Number
+      businessDefinition: How often a leg was re-planned; many versions on one lane or carrier point at unreliable
+        schedules or weak planning.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: version_number starts at 1
+      labels:
+        example: '3'
+        synonyms: plan version; re-plan number
+    - name: transport_mode_code
+      type: STRING
+      required: true
+      description: Mode of transport of the leg as a UN/ECE Recommendation 19 one-digit code, copied from DP180
+        at the version time
+      sensitivity: none
+      businessName: Transport Mode Code
+      businessDefinition: 1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway,
+        9 not known. On-time and re-plan rates are compared within a mode.
+      validationRules:
+      - type: enum
+        constraint: 1,2,3,4,5,6,7,8,9
+        message: 'Value must be one of: 1, 2, 3, 4, 5, 6, 7, 8, 9'
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: '1'
+        synonyms: mode; leg mode
+        references: bronze.sl_reference.transport_mode_code_list_v1.transport_mode_code
+    - name: carrier_party_id
+      type: STRING
+      required: false
+      description: Party Register (DP398) key of the carrier planned to perform the leg in this version, copied
+        from DP180 at the version time; null until a carrier is assigned
+      sensitivity: confidential
+      semanticType: identifier
+      businessName: Carrier Party ID
+      businessDefinition: 'Who held the leg when it was re-planned: a CARRIER_CHANGE caused by a roll or a no-show
+        counts against this carrier, not the one the cargo was moved to, so carrier scorecards (DP246) stay fair.'
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{9}$
+        message: Value must match pattern ^PTY-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000418830
+        synonyms: planned carrier; leg carrier
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: replan_trigger_code
+      type: STRING
+      required: true
+      description: What created this version, as the planner records it in the transport management platform (a
+        list this product owns)
+      sensitivity: internal
+      businessName: Replan Trigger Code
+      businessDefinition: AS_BOOKED first plan; CUSTOMER_REQUEST new dates agreed with the customer (moves the baseline);
+        CARRIER_CHANGE schedule change, roll or cancellation; DISRUPTION_RECOVERY after a delay; GROUP_OPTIMISATION
+        cost or load.
+      validationRules:
+      - type: enum
+        constraint: AS_BOOKED,CUSTOMER_REQUEST,CARRIER_CHANGE,DISRUPTION_RECOVERY,GROUP_OPTIMISATION
+        message: 'Value must be one of: AS_BOOKED, CUSTOMER_REQUEST, CARRIER_CHANGE, DISRUPTION_RECOVERY, GROUP_OPTIMISATION'
+      tags:
+      - dimension
+      labels:
+        example: CARRIER_CHANGE
+        synonyms: re-plan trigger; re-plan type
+    - name: exception_cause_code
+      type: STRING
+      required: false
+      description: Root cause of a CARRIER_CHANGE or DISRUPTION_RECOVERY re-plan from the group's governed exception
+        cause catalogue (owned by DP188); null on other triggers
+      sensitivity: none
+      businessName: Exception Cause Code
+      businessDefinition: Ranks what drives re-plans with the same causes the exception register uses, so delay
+        and re-plan analyses add up; UNDETERMINED until a planner sets it.
+      validationRules:
+      - type: enum
+        constraint: CUSTOMS_OR_BORDER_CONTROL,DOCUMENT_MISSING_OR_WRONG,TEMPERATURE_OUT_OF_RANGE,EQUIPMENT_FAULT,CARGO_DAMAGE_OR_LOSS,PORT_CONGESTION,TERMINAL_OPERATIONS,WEATHER,VESSEL_SCHEDULE_CHANGE,CARGO_ROLLED,MISSED_CONNECTION,CARRIER_CAPACITY_OR_NO_SHOW,CUSTOMER_NOT_READY,UNDETERMINED
+        message: 'Value must be one of: CUSTOMS_OR_BORDER_CONTROL, DOCUMENT_MISSING_OR_WRONG, TEMPERATURE_OUT_OF_RANGE,
+          EQUIPMENT_FAULT, CARGO_DAMAGE_OR_LOSS, PORT_CONGESTION, TERMINAL_OPERATIONS, WEATHER, VESSEL_SCHEDULE_CHANGE,
+          CARGO_ROLLED, MISSED_CONNECTION, CARRIER_CAPACITY_OR_NO_SHOW, CUSTOMER_NOT_READY, UNDETERMINED'
+      tags:
+      - dimension
+      labels:
+        example: CARGO_ROLLED
+        synonyms: re-plan cause; root cause
+    - name: planned_departure_at
+      type: TIMESTAMP
+      required: false
+      description: Planned departure (UTC) of the leg in this version, from the carrier's schedule or booking confirmation;
+        null when not yet planned
+      sensitivity: internal
+      businessName: Planned Departure At
+      businessDefinition: The departure the customer and the next leg were told; on-time departure is judged against
+        the baseline version's value.
+      labels:
+        example: '2026-12-09T22:00:00Z'
+        synonyms: planned departure; ETD as planned
+    - name: planned_arrival_at
+      type: TIMESTAMP
+      required: false
+      description: Planned arrival (UTC) of the leg at its destination in this version, from the carrier's schedule
+        or booking confirmation; null when not yet planned
+      sensitivity: internal
+      businessName: Planned Arrival At
+      businessDefinition: The arrival the plan promised; on-time arrival and the error of predicted arrivals are
+        measured against the baseline version's value.
+      labels:
+        example: '2026-12-16T06:00:00Z'
+        synonyms: planned arrival; ETA as planned
+    - name: promised_delivery_at
+      type: TIMESTAMP
+      required: false
+      description: Delivery date and time (UTC) promised to the customer for the shipment when this version was
+        made, as DP179 held it; null when no promise was given
+      sensitivity: internal
+      businessName: Promised Delivery At
+      businessDefinition: The customer promise frozen with the plan; on the final leg, delivery on time is judged
+        against the baseline version's promise.
+      labels:
+        example: '2026-12-18T16:00:00Z'
+        synonyms: promised delivery; committed delivery time
+    - name: arrival_shift_from_baseline_hours
+      type: DECIMAL(10,2)
+      required: false
+      description: Hours between this version's planned_arrival_at and the planned arrival of the baseline in force
+        when it was made; positive is later, zero on a baseline version; null without both times
+      sensitivity: internal
+      businessName: Arrival Shift From Baseline Hours
+      businessDefinition: How far re-plans have moved the leg from what was promised; the size of the slip a customer
+        sees, before any actual delay.
+      labels:
+        example: '26.00'
+        synonyms: arrival slip; re-plan shift; baseline variance
+    - name: vessel_schedule_call_id
+      type: STRING
+      required: false
+      description: Liner Vessel Schedule (DP098) key of the line's call the sea leg departs from in this version;
+        null for other carriers' sailings and other modes
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel Schedule Call ID
+      businessDefinition: Shows when a re-plan follows a change to the line's own schedule, so self-inflicted delays
+        are told apart from other carriers'.
+      validationRules:
+      - type: regex
+        constraint: ^VSC-[0-9]{4}-[0-9]{7}$
+        message: Value must match pattern ^VSC-[0-9]{4}-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: VSC-2026-0004127
+        synonyms: sailing; export call
+        references: silver.sl_liner_network.liner_vessel_schedule_v1.vessel_schedule_call_id
+    - name: dated_flight_leg_id
+      type: STRING
+      required: false
+      description: Air Flight Leg Register (DP311) key of the dated flight the air leg is planned on in this version;
+        null for other modes
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Dated Flight Leg ID
+      businessDefinition: Ties air re-plans to the flight that was missed or changed, for airline performance and
+        offload analysis.
+      validationRules:
+      - type: regex
+        constraint: ^DFL-[0-9]{8}-[0-9]{6}$
+        message: Value must match pattern ^DFL-[0-9]{8}-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: DFL-20261207-000412
+        synonyms: flight; dated flight
+        references: silver.sl_air_cargo.air_flight_leg_register_v1.dated_flight_leg_id
+    - name: baseline_flag
+      type: BOOLEAN
+      required: true
+      description: 'True on the version on-time performance is measured against: the latest AS_BOOKED or CUSTOMER_REQUEST
+        version of the leg; one per leg'
+      sensitivity: internal
+      businessName: Baseline Flag
+      businessDefinition: 'The frozen promise: carrier and disruption re-plans never move it, so a late leg stays
+        late however often it is re-planned.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: baseline; frozen plan
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each leg's plan; set false when a newer version is written
+      sensitivity: internal
+      businessName: Current Version Flag
+      businessDefinition: The plan operations work to now; comparing it with the baseline shows the slip still open
+        on live legs.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: latest plan; current plan
+    - name: version_created_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the plan change behind this version was committed in the transport management platform;
+        the as-of time and the partition key
+      sensitivity: internal
+      businessName: Version Created At
+      businessDefinition: Shows when a re-plan happened, so a delay model only uses plan versions known before the
+        time it predicts from.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-06T13:05:00Z'
+        synonyms: re-plan time; version time
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: shipment_plan_baseline_key_unique
+        type: uniqueness
+        selector: shipment_plan_version_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (shipment_plan_version_id) must be unique per record.
+      - id: shipment_plan_baseline_required_complete
+        type: completeness
+        selector: shipment_leg_id,version_number,transport_mode_code,replan_trigger_code,baseline_flag,current_version_flag,version_created_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: shipment_plan_baseline_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: shipment_plan_baseline_shipment_plan_version_id_valid
+        type: valid_values
+        selector: shipment_plan_version_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPB-[0-9]{10}$.
+      - id: shipment_plan_baseline_shipment_leg_id_valid
+        type: valid_values
+        selector: shipment_leg_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LEG-[0-9]{8}-[0-9]{2}$.
+      - id: shipment_plan_baseline_transport_mode_code_valid
+        type: valid_values
+        selector: transport_mode_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: 1, 2, 3, 4, 5, 6, 7, 8, 9.'
+      - id: shipment_plan_baseline_carrier_party_id_valid
+        type: valid_values
+        selector: carrier_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{9}$.
+      - id: shipment_plan_baseline_replan_trigger_code_valid
+        type: valid_values
+        selector: replan_trigger_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AS_BOOKED, CUSTOMER_REQUEST, CARRIER_CHANGE, DISRUPTION_RECOVERY, GROUP_OPTIMISATION.'
+      - id: shipment_plan_baseline_exception_cause_code_valid
+        type: valid_values
+        selector: exception_cause_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CUSTOMS_OR_BORDER_CONTROL, DOCUMENT_MISSING_OR_WRONG, TEMPERATURE_OUT_OF_RANGE,
+          EQUIPMENT_FAULT, CARGO_DAMAGE_OR_LOSS, PORT_CONGESTION, TERMINAL_OPERATIONS, WEATHER, VESSEL_SCHEDULE_CHANGE,
+          CARGO_ROLLED, MISSED_CONNECTION, CARRIER_CAPACITY_OR_NO_SHOW, CUSTOMER_NOT_READY, UNDETERMINED.'
+      - id: shipment_plan_baseline_vessel_schedule_call_id_valid
+        type: valid_values
+        selector: vessel_schedule_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VSC-[0-9]{4}-[0-9]{7}$.
+      - id: shipment_plan_baseline_dated_flight_leg_id_valid
+        type: valid_values
+        selector: dated_flight_leg_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^DFL-[0-9]{8}-[0-9]{6}$.
+      - id: shipment_plan_baseline_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: shipment_plan_baseline_shipment_leg_id_ref
+        type: valid_values
+        selector: shipment_leg_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null shipment_leg_id must exist in Shipment Leg Register (DP180).
+      - id: shipment_plan_baseline_transport_mode_code_ref
+        type: valid_values
+        selector: transport_mode_code
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null transport_mode_code must exist in Transport Mode Code List (DP418).
+      - id: shipment_plan_baseline_carrier_party_id_ref
+        type: valid_values
+        selector: carrier_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null carrier_party_id must exist in Party Register (DP398).
+      - id: shipment_plan_baseline_vessel_schedule_call_id_ref
+        type: valid_values
+        selector: vessel_schedule_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_schedule_call_id must exist in Liner Vessel Schedule (DP098).
+      - id: shipment_plan_baseline_dated_flight_leg_id_ref
+        type: valid_values
+        selector: dated_flight_leg_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null dated_flight_leg_id must exist in Air Flight Leg Register (DP311).
+      - id: shipment_plan_leg_version_unique
+        type: uniqueness
+        selector: shipment_leg_id,version_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Each (shipment_leg_id, version_number) pair appears once; a duplicate version breaks the baseline
+          and slip calculations.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-shipments
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-control-tower-analysts
+      - group:sl-customer-service-agents
+      - group:sl-forwarding-operators
+      - group:sl-data-scientists
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-shipments_visibility-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: The frozen plan and every re-plan of each shipment leg within the Shipments, Documents
+        and Visibility domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: shipment_plan_baseline_semantic_model
+    description: 'Business semantics of Shipment Plan Baseline (DP437) for analysts, BI tools and AI agents. Grain:
+      One row per shipment leg per plan version (version 1 as booked, then each re-plan), with planned departure,
+      planned arrival, promised delivery and the reason for the re-plan; versions are never overwritten Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: version_created_at
+    entities:
+    - name: shipment_plan_version_id
+      type: primary
+      expr: shipment_plan_version_id
+      description: Primary key. One row per shipment leg per plan version (version 1 as booked, then each re-plan),
+        with planned departure, planned arrival, promised delivery and the reason for the re-plan; versions are
+        never overwritten
+    - name: shipment_leg_id
+      type: foreign
+      expr: shipment_leg_id
+      description: References Shipment Leg Register (DP180); joins to its primary entity of the same name. Shipment
+        Leg Register (DP180) key of the leg this plan version is for
+    - name: transport_mode_code
+      type: foreign
+      expr: transport_mode_code
+      description: References Transport Mode Code List (DP418); joins to its primary entity of the same name. Mode
+        of transport of the leg as a UN/ECE Recommendation 19 one-digit code, copied from DP180 at the version time
+    - name: carrier_party_id
+      type: foreign
+      expr: carrier_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the carrier planned to perform the leg in this version, copied from DP180 at the version
+        time; null until a carrier is assigned
+    - name: vessel_schedule_call_id
+      type: foreign
+      expr: vessel_schedule_call_id
+      description: References Liner Vessel Schedule (DP098); joins to its primary entity of the same name. Liner
+        Vessel Schedule (DP098) key of the line's call the sea leg departs from in this version; null for other
+        carriers' sailings and other modes
+    - name: dated_flight_leg_id
+      type: foreign
+      expr: dated_flight_leg_id
+      description: References Air Flight Leg Register (DP311); joins to its primary entity of the same name. Air
+        Flight Leg Register (DP311) key of the dated flight the air leg is planned on in this version; null for
+        other modes
+    dimensions:
+    - name: replan_trigger_code
+      type: categorical
+      expr: replan_trigger_code
+      description: What created this version, as the planner records it in the transport management platform (a
+        list this product owns)
+    - name: exception_cause_code
+      type: categorical
+      expr: exception_cause_code
+      description: Root cause of a CARRIER_CHANGE or DISRUPTION_RECOVERY re-plan from the group's governed exception
+        cause catalogue (owned by DP188); null on other triggers
+    - name: baseline_flag
+      type: categorical
+      expr: baseline_flag
+      description: 'True on the version on-time performance is measured against: the latest AS_BOOKED or CUSTOMER_REQUEST
+        version of the leg; one per leg'
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each leg's plan; set false when a newer version is written
+    - name: version_created_at
+      type: time
+      expr: version_created_at
+      description: Time (UTC) the plan change behind this version was committed in the transport management platform;
+        the as-of time and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: plan_version_count
+      description: Count of distinct plan versions in the selection.
+      agg: count_distinct
+      expr: shipment_plan_version_id
+      createMetric: false
+      aggTimeDimension: version_created_at
+    - name: leg_count
+      description: Count of distinct shipment legs in the selection; count legs, not versions.
+      agg: count_distinct
+      expr: shipment_leg_id
+      createMetric: false
+      aggTimeDimension: version_created_at
+    - name: arrival_shift_hours_avg
+      description: Average hours planned arrival has moved from the baseline on the selected versions; never summed.
+      agg: avg
+      expr: arrival_shift_from_baseline_hours
+      createMetric: false
+      aggTimeDimension: version_created_at
+    metrics:
+    - name: booked_leg_count
+      description: 'Legs with a plan as booked: the base of the re-plan share.'
+      type: simple
+      measure: leg_count
+      filter: replan_trigger_code = 'AS_BOOKED'
+      owner: sl-shipments
+    - name: replanned_leg_count
+      description: Legs re-planned at least once after booking, by any trigger.
+      type: simple
+      measure: leg_count
+      filter: replan_trigger_code <> 'AS_BOOKED'
+      owner: sl-shipments
+    - name: replanned_leg_share
+      description: 'Share of booked legs re-planned at least once, by mode, carrier or lane: how stable the plans
+        the customer was given are.'
+      type: ratio
+      numerator: replanned_leg_count
+      denominator: booked_leg_count
+      owner: sl-shipments
+    - name: average_arrival_slip_hours
+      description: 'Average hours the latest plan''s arrival sits after the baseline, on the selected legs: the
+        delay re-plans have already built in.'
+      type: simple
+      measure: arrival_shift_hours_avg
+      filter: current_version_flag = true
+      owner: sl-shipments
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per shipment leg per plan version (version 1 as booked, then each re-plan), with planned departure,
+        planned arrival, promised delivery and the reason for the re-plan; versions are never overwritten
+      ai-instructions: One row per leg per plan version; versions are never overwritten. Judge on-time and ETA accuracy
+        against the row with baseline_flag = true, never the latest plan (current_version_flag = true). Count legs
+        with leg_count, not versions. Only a CUSTOMER_REQUEST version moves the baseline. Never sum arrival shifts.
+        Reach the shipment and customer through DP180; answer only within the asking customer's own shipments.
+      ai-example-questions: What share of sea legs booked in November 2026 were re-planned at least once, by re-plan
+        trigger? | What are the baseline and latest planned arrival of leg LEG-00412771-02, and how many hours has
+        it slipped? | Which carriers held the legs re-planned for rolled cargo or a no-show last month, and how
+        often?
+      ai-synonyms: Plan Baseline; Shipment Plan History; Re-plan Register; Frozen Promise; Leg Plan Versions
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp437_shipment_plan_baseline.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: bronze.sl_shipments_visibility.shipment_leg_register_v1
+  exposeId: shipment_leg_register
+  versionConstraint: ^1.0.0
+  purpose: 'Change feed of each leg''s planned departure and arrival, its mode and carrier: every committed re-plan
+    becomes a new version, and the leg''s shipment links it to the customer'
+  tags:
+  - derivation-input
+- productId: bronze.sl_shipments_visibility.shipment_master_v1
+  exposeId: shipment_master
+  versionConstraint: ^1.0.0
+  purpose: Shipment's promised delivery time as at each version, the customer promise the baseline freezes
+  tags:
+  - derivation-input
+- productId: bronze.sl_reference.transport_mode_code_list_v1
+  exposeId: transport_mode_code_list
+  versionConstraint: ^1.0.0
+  purpose: Column transport_mode_code is a foreign key into DP418, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column carrier_party_id is a foreign key into DP398, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_liner_network.liner_vessel_schedule_v1
+  exposeId: liner_vessel_schedule
+  versionConstraint: ^1.0.0
+  purpose: Column vessel_schedule_call_id is a foreign key into DP098, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: silver.sl_air_cargo.air_flight_leg_register_v1
+  exposeId: air_flight_leg_register
+  versionConstraint: ^1.0.0
+  purpose: Column dated_flight_leg_id is a foreign key into DP311, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_shipments_visibility.shipment_on_time_performance_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.carrier_performance_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_shipments_visibility.shipment_leg_register_v1
+    exposeId: shipment_leg_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_shipments_visibility.shipment_master_v1
+    exposeId: shipment_master
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_reference.transport_mode_code_list_v1
+    exposeId: transport_mode_code_list
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_liner_network.liner_vessel_schedule_v1
+    exposeId: liner_vessel_schedule
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_air_cargo.air_flight_leg_register_v1
+    exposeId: air_flight_leg_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Transport management platform re-plan events (landing zone) with the Shipment Leg Register
+      change feed, the Shipment Master promise, the line's vessel schedule and the flight leg register, joined in
+      dbt hourly
+    taxonomy-lineage: TMS re-plan events, DP179, DP180, DP098, DP311 -> DP437 -> DP197, DP246 (on-time against the
+      baseline, rolls by carrier), ETA-accuracy and delay-model labels
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-shipments
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp437_shipment_plan_baseline.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp437_shipment_plan_baseline.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-control-tower-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customer-service-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-forwarding-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-scientists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-shipments_visibility-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: shipment_plan_baseline
+    rules:
+    - id: shipment_plan_one_baseline_per_leg
+      type: accuracy
+      selector: shipment_leg_id,baseline_flag,current_version_flag,version_number,replan_trigger_code
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each leg has exactly one row with baseline_flag and one with current_version_flag true, and its
+        version 1 is AS_BOOKED.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: shipment_leg_id (STRING), baseline_flag
+        (BOOLEAN), current_version_flag (BOOLEAN), replan_trigger_code (STRING)'

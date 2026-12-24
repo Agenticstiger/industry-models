@@ -1,0 +1,725 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP226 | Forwarding, Pricing and Commercial
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.forwarding_commercial.carrier_accrual_ledger (Delta)
+# Lineage   : Forwarding TMS, DP179, DP232, DP231, DP407 -> DP226 -> DP235
+# Grain     : One row per buy job charge line per month-end period, holding carrier cost that is unbilled at that period end
+# Standards : ISO 4217 (currency codes); EN 16931 (UBL and CII syntaxes)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_forwarding_commercial.carrier_accrual_ledger_v1
+name: Carrier Accrual Ledger
+description: 'One row per buy charge line of a forwarding job that is still unbilled at a month-end: the expected
+  carrier cost held in the Job Charge Register, accrued into the period in which the work was done, with its EUR
+  value and its basis (contract, tariff or spot). When the carrier''s invoice line matches the job, the accrual
+  is reversed and the settling line recorded. The month-end close and the margin ledger both read it, so carrier
+  cost lands in the right month even when the bill arrives late.'
+domain: Forwarding, Pricing and Commercial
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- forwarding-commercial
+- class-confidential
+- monthly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp226
+  taxonomy-domain: forwarding_commercial
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-commercial
+  business-value: Without accruals, a month-end close omits carrier cost for jobs whose invoices have not arrived,
+    so margin is overstated in the period and the late bills distort the next one.
+  grain: One row per buy job charge line per month-end period, holding carrier cost that is unbilled at that period
+    end
+  consumers: finance-controllers, freight-auditors, forwarding-operators, ai-agents
+  generated-by: industry-models
+  standards: ISO 4217 (currency codes); EN 16931 (UBL and CII syntaxes)
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-commercial
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-commercial'
+    oncall: sl-commercial-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Forwarding, Pricing and Commercial
+    subdomain: Freight Audit and Payables
+    businessCapability: month-end accrual of carrier cost not yet invoiced, reversed on invoice match
+    valueStream: Commercial
+exposes:
+- exposeId: carrier_accrual_ledger
+  title: Carrier Accrual Ledger
+  description: 'Without accruals, a month-end close omits carrier cost for jobs whose invoices have not arrived,
+    so margin is overstated in the period and the late bills distort the next one. Grain: One row per buy job charge
+    line per month-end period, holding carrier cost that is unbilled at that period end'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - forwarding-commercial
+  - class-confidential
+  - monthly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: monthly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: forwarding_commercial
+      table: carrier_accrual_ledger
+      region: eu-central-1
+      partitionBy:
+      - accrual_period_end_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: accrual_id
+      type: STRING
+      required: true
+      description: Group surrogate of one carrier cost accrual (ACR-, year of the period, 8-digit sequence), assigned
+        when the accrual is first booked
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Accrual ID
+      businessDefinition: Keeps each accrual on its own record, so a reversal can be traced to the accrual it cancels
+        and to the invoice line that settled it.
+      validationRules:
+      - type: regex
+        constraint: ^ACR-[0-9]{4}-[0-9]{8}$
+        message: Value must match pattern ^ACR-[0-9]{4}-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: ACR-2026-00412771
+        synonyms: accrual id; accrual reference; accrual key
+    - name: job_charge_id
+      type: STRING
+      required: true
+      description: Buy job charge line of the Job Charge Register that this accrual estimates, one per forwarding
+        job charge
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Job Charge ID
+      businessDefinition: Ties the accrued cost to the buy price the job was quoted on, so the close and the margin
+        use the same expected figure.
+      tags:
+      - foreign-key
+      labels:
+        example: JCH-0004127710
+        synonyms: job charge id; expected buy line
+        references: silver.sl_forwarding_commercial.job_charge_register_v1.job_charge_id
+    - name: carrier_party_id
+      type: STRING
+      required: true
+      description: Party Register (DP398) key of the carrier or agent expected to invoice the cost for the job charge
+        line
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Carrier Party ID
+      businessDefinition: Names who the group expects to be billed by, so each accrual can be matched to that carrier's
+        invoices and to its open balance at close.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000418830
+        synonyms: carrier; accrual counterparty; supplier
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: accrued_cost_amount
+      type: DECIMAL(24,2)
+      required: true
+      description: Expected carrier cost not yet invoiced, in currency_code, taken from the expected buy amount
+        of the job charge line at the period end
+      sensitivity: confidential
+      businessName: Accrued Cost Amount
+      businessDefinition: The cost the group books in this period for work done but not yet billed; it is the figure
+        that makes month-end margin complete.
+      labels:
+        example: '1850.00'
+        synonyms: accrued amount; estimated carrier cost
+    - name: currency_code
+      type: STRING
+      required: true
+      description: ISO 4217 currency of accrued_cost_amount, as the buy price of the job charge line was set
+      sensitivity: none
+      semanticType: currency_code
+      businessName: Currency Code
+      businessDefinition: Accruals stay in the currency of the buy price, so the carrier's bill can be checked like
+        for like before the EUR conversion.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{3}$
+        message: Value must match pattern ^[A-Z]{3}$
+      labels:
+        example: USD
+        synonyms: accrual currency; currency
+    - name: fx_rate_id
+      type: STRING
+      required: true
+      description: Exchange rate row of the Currency and Exchange Rate Reference used to convert the accrual to
+        EUR at the period end
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Fx Rate ID
+      businessDefinition: Shows which rate turned the foreign-currency accrual into EUR, so the close can be re-performed
+        and the rate challenged.
+      tags:
+      - foreign-key
+      labels:
+        example: FXR-2026-00041277
+        synonyms: rate id; conversion rate
+        references: bronze.sl_reference.currency_and_exchange_rate_reference_v1.fx_rate_id
+    - name: accrued_cost_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: accrued_cost_amount converted to EUR at the rate on fx_rate_id; negative for a credit accrual
+      sensitivity: confidential
+      businessName: Accrued Cost Eur
+      businessDefinition: The EUR cost the group's accounts carry for the period; EUR is the reporting currency,
+        so this is the figure summed across jobs and carriers.
+      labels:
+        example: '1712.04'
+        synonyms: accrued cost EUR; EUR accrual; accrual amount EUR
+    - name: accrual_basis_code
+      type: STRING
+      required: true
+      description: 'Source of the expected cost: the carrier contract rate, a published tariff or a spot quote'
+      sensitivity: internal
+      businessName: Accrual Basis Code
+      businessDefinition: A contract or tariff accrual is the most reliable estimate; a spot accrual is the least
+        certain, so it is reviewed first at close.
+      validationRules:
+      - type: enum
+        constraint: CONTRACT,TARIFF,SPOT
+        message: 'Value must be one of: CONTRACT, TARIFF, SPOT'
+      tags:
+      - dimension
+      labels:
+        example: CONTRACT
+        synonyms: accrual basis; price basis
+    - name: reversed_flag
+      type: BOOLEAN
+      required: true
+      description: True when a matched carrier invoice line has reversed this accrual, so it no longer counts as
+        cost awaiting an invoice
+      sensitivity: internal
+      businessName: Reversed Flag
+      businessDefinition: Separates open accruals from settled ones, so the close carries only cost that is still
+        waiting for a bill.
+      labels:
+        example: 'false'
+        synonyms: reversal flag; settled flag
+    - name: settling_invoice_line_id
+      type: STRING
+      required: false
+      description: Carrier invoice line of the Freight Invoice Register that reversed the accrual; null while the
+        accrual is open
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Settling Invoice Line ID
+      businessDefinition: Shows which carrier bill cleared the accrual, so every reversal traces to the invoice
+        that caused it.
+      tags:
+      - foreign-key
+      labels:
+        example: CIL-2026-00412771
+        synonyms: settling invoice line; matching invoice line
+        references: silver.sl_forwarding_commercial.freight_invoice_register_v1.carrier_invoice_line_id
+    - name: accrual_period_end_date
+      type: DATE
+      required: true
+      description: Last calendar day of the month the cost is accrued into; the as-of date and the partition key
+      sensitivity: internal
+      businessName: Accrual Period End Date
+      businessDefinition: Places the cost in the accounting period in which the work was done, which is the period
+        the month-end close reports against.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30'
+        synonyms: period end; accrual date; month end
+    - name: estimated_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the accrual amount was estimated at the period end
+      sensitivity: internal
+      businessName: Estimated At
+      businessDefinition: Dates the estimate, so a later re-estimate of the same job cost shows as a new accrual
+        rather than silently overwriting the old one.
+      labels:
+        example: '2026-11-30T23:00:00Z'
+        synonyms: estimate time; estimated timestamp
+    - name: approved_by_role
+      type: STRING
+      required: false
+      description: Role of the person who approved the accrual at close; a role name, never a personal name
+      sensitivity: internal
+      businessName: Approved By Role
+      businessDefinition: Shows who signed off the cost in the close, which internal audit samples when it tests
+        accrual controls.
+      labels:
+        example: Finance controller
+        synonyms: approver role; accrual approver
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: carrier_accrual_ledger_key_unique
+        type: uniqueness
+        selector: accrual_id,job_charge_id,accrual_period_end_date
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (accrual_id, job_charge_id, accrual_period_end_date) must be unique per record.
+      - id: carrier_accrual_ledger_required_complete
+        type: completeness
+        selector: job_charge_id,carrier_party_id,accrued_cost_amount,currency_code,fx_rate_id,accrued_cost_eur,accrual_basis_code,reversed_flag,accrual_period_end_date,estimated_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: carrier_accrual_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: P35D
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than P35D (monthly refresh class).
+      - id: carrier_accrual_ledger_accrual_id_valid
+        type: valid_values
+        selector: accrual_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ACR-[0-9]{4}-[0-9]{8}$.
+      - id: carrier_accrual_ledger_currency_code_valid
+        type: valid_values
+        selector: currency_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{3}$.
+      - id: carrier_accrual_ledger_accrual_basis_code_valid
+        type: valid_values
+        selector: accrual_basis_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CONTRACT, TARIFF, SPOT.'
+      - id: carrier_accrual_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: carrier_accrual_ledger_job_charge_id_ref
+        type: valid_values
+        selector: job_charge_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null job_charge_id must exist in Job Charge Register (DP232).
+      - id: carrier_accrual_ledger_carrier_party_id_ref
+        type: valid_values
+        selector: carrier_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null carrier_party_id must exist in Party Register (DP398).
+      - id: carrier_accrual_ledger_fx_rate_id_ref
+        type: valid_values
+        selector: fx_rate_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null fx_rate_id must exist in Currency and Exchange Rate Reference (DP407).
+      - id: carrier_accrual_ledger_settling_invoice_line_id_ref
+        type: valid_values
+        selector: settling_invoice_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null settling_invoice_line_id must exist in Freight Invoice Register (DP231).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-commercial
+  qos:
+    availability: 99.0%
+    freshnessSLO: P35D
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT30S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-finance-controllers
+      - group:sl-freight-auditors
+      - group:sl-forwarding-operators
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-forwarding_commercial-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Month-end accrual of carrier cost not yet invoiced, reversed on invoice match within the
+        Forwarding, Pricing and Commercial domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: carrier_accrual_ledger_semantic_model
+    description: 'Business semantics of Carrier Accrual Ledger (DP226) for analysts, BI tools and AI agents. Grain:
+      One row per buy job charge line per month-end period, holding carrier cost that is unbilled at that period
+      end Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: accrual_period_end_date
+    entities:
+    - name: accrual_id
+      type: primary
+      expr: accrual_id
+      description: Primary key. One row per buy job charge line per month-end period, holding carrier cost that
+        is unbilled at that period end
+    - name: job_charge_id
+      type: foreign
+      expr: job_charge_id
+      description: References Job Charge Register (DP232); joins to its primary entity of the same name. Buy job
+        charge line of the Job Charge Register that this accrual estimates, one per forwarding job charge
+    - name: carrier_party_id
+      type: foreign
+      expr: carrier_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the carrier or agent expected to invoice the cost for the job charge line
+    - name: fx_rate_id
+      type: foreign
+      expr: fx_rate_id
+      description: References Currency and Exchange Rate Reference (DP407); joins to its primary entity of the same
+        name. Exchange rate row of the Currency and Exchange Rate Reference used to convert the accrual to EUR at
+        the period end
+    - name: settling_invoice_line_id
+      type: foreign
+      expr: settling_invoice_line_id
+      description: References Freight Invoice Register (DP231); joins to its primary entity of the same name. Carrier
+        invoice line of the Freight Invoice Register that reversed the accrual; null while the accrual is open
+    dimensions:
+    - name: accrual_basis_code
+      type: categorical
+      expr: accrual_basis_code
+      description: 'Source of the expected cost: the carrier contract rate, a published tariff or a spot quote'
+    - name: accrual_period_end_date
+      type: time
+      expr: accrual_period_end_date
+      description: Last calendar day of the month the cost is accrued into; the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: accrual_count
+      description: Count of distinct carrier cost accruals booked in the selected periods, open and reversed alike.
+      agg: count_distinct
+      expr: accrual_id
+      createMetric: false
+      aggTimeDimension: accrual_period_end_date
+    - name: accrued_cost_eur_total
+      description: EUR carrier cost accrued at one period end across the selected accruals; a balance at the period
+        end, so never add it across period ends (an unbilled line is accrued again each month).
+      agg: sum
+      expr: accrued_cost_eur
+      createMetric: false
+      aggTimeDimension: accrual_period_end_date
+      nonAdditiveDimension:
+        name: accrual_period_end_date
+        windowChoice: max
+    metrics:
+    - name: open_accrual_count
+      description: Accruals still waiting for a carrier invoice, the open workload of the freight audit team at
+        close.
+      type: simple
+      measure: accrual_count
+      filter: reversed_flag = false
+      owner: sl-commercial
+    - name: open_accrued_cost_eur
+      description: EUR carrier cost still accrued and awaiting an invoice at a period end, the figure the month-end
+        close books.
+      type: simple
+      measure: accrued_cost_eur_total
+      filter: reversed_flag = false
+      owner: sl-commercial
+    - name: reversed_accrual_count
+      description: Accruals reversed by a matched carrier invoice line, the accruals the bills have confirmed.
+      type: simple
+      measure: accrual_count
+      filter: reversed_flag = true
+      owner: sl-commercial
+    - name: accrual_reversal_ratio
+      description: Share of accruals settled by a matched invoice; a low share means bills are not arriving or are
+        not being matched.
+      type: ratio
+      numerator: reversed_accrual_count
+      denominator: accrual_count
+      owner: sl-commercial
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per buy job charge line per month-end period, holding carrier cost that is unbilled at that
+        period end
+      ai-instructions: 'One row per buy charge line per period end; an unbilled line reappears at each month end
+        until invoiced. Read amounts at one accrual_period_end_date, never summed across period ends. reversed_flag
+        false is cost still awaiting an invoice. Sum accrued_cost_eur, never accrued_cost_amount across currencies.
+        Accruals are estimates, not billed cost: invoices are in DP231.'
+      ai-example-questions: How much carrier cost is still accrued and unreversed at 30 November 2026? | Which carriers
+        hold the largest open accruals from periods before the last two month-ends? | How many accruals were settled
+        by a matched invoice line in the third quarter of 2026?
+      ai-synonyms: Carrier Accruals; Unbilled Carrier Cost; Freight Accrual Ledger; Month-End Carrier Accrual
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: P35D
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT30S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp226_carrier_accrual_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: silver.sl_forwarding_commercial.job_charge_register_v1
+  exposeId: job_charge_register
+  versionConstraint: ^1.0.0
+  purpose: Buy job charge lines still unbilled at each period end; the expected amount accrued.
+  tags:
+  - derivation-input
+- productId: silver.sl_forwarding_commercial.freight_invoice_register_v1
+  exposeId: freight_invoice_register
+  versionConstraint: ^1.0.0
+  purpose: Matched carrier invoice lines that reverse an accrual and record the settling line.
+  tags:
+  - derivation-input
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column carrier_party_id is a foreign key into DP398, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.currency_and_exchange_rate_reference_v1
+  exposeId: currency_and_exchange_rate_reference
+  versionConstraint: ^1.0.0
+  purpose: Column fx_rate_id is a foreign key into DP407, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_forwarding_commercial.shipment_margin_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.sl_forwarding_commercial.job_charge_register_v1
+    exposeId: job_charge_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_forwarding_commercial.freight_invoice_register_v1
+    exposeId: freight_invoice_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.currency_and_exchange_rate_reference_v1
+    exposeId: currency_and_exchange_rate_reference
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived monthly in dbt from the Job Charge Register (DP232) and the Freight Invoice Register
+      (DP231)
+    taxonomy-lineage: Forwarding TMS, DP179, DP232, DP231, DP407 -> DP226 -> DP235
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-commercial
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp226_carrier_accrual_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp226_carrier_accrual_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-freight-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-forwarding-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-forwarding_commercial-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: carrier_accrual_ledger
+    rules:
+    - id: carrier_accrual_reversal_consistent
+      type: accuracy
+      selector: reversed_flag,settling_invoice_line_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: An accrual is reversed (reversed_flag true) only when settling_invoice_line_id is set, and open
+        accruals carry no settling line; otherwise open cost is hidden from the close.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: reversed_flag (BOOLEAN), settling_invoice_line_id
+        (STRING)'

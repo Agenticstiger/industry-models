@@ -1,0 +1,325 @@
+{
+ "ref": "DP452",
+ "name": "Inland Terminal Unit Visit Register",
+ "layer": "silver",
+ "schema_name": "rail_intermodal",
+ "table": "inland_terminal_unit_visit_register",
+ "domain": "Rail, Intermodal and Inland Waterways",
+ "domain_code": "rail_intermodal",
+ "subdomain": "Intermodal Services",
+ "capability": "unit stays at inland terminals: dwell, lifts and chargeable storage per unit",
+ "value_stream": "Operations",
+ "owner_team": "sl-intermodal",
+ "grain": "One row per loading unit stay at one inland terminal, from in-gate or unloading to out-gate or loading, current state",
+ "description": "Register of the stays of intermodal loading units at the inland rail and barge terminals the group runs or uses: one row per unit per stay, with the terminal, the unit, the modes it arrived and left by, the slots used, arrival and departure times, dwell hours, lifts made, chargeable storage days and the customer billed. Built from the terminal lift stream and slot bookings, it is the inland counterpart of the sea terminals' visit register and records the terminal leg of combined transport.",
+ "business_value": "Without unit visits, inland dwell and storage days are neither billed nor benchmarked, units forgotten in the stack are found when the customer calls, and a combined-transport chain has no record of its handover at the terminal.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "terminal-planners",
+  "rail-and-intermodal-planners",
+  "inland-waterway-operators",
+  "finance-controllers",
+  "ai-agents"
+ ],
+ "standards": [
+  "Combined Transport Directive 92/106/EEC",
+  "UN/ECE Recommendation 19"
+ ],
+ "derived": true,
+ "build_schedule": "20 * * * *",
+ "build_desc": "dbt model: opens a stay at a unit's GATE_IN, or LIFT off a wagon or barge, in DP279 and closes it at the next GATE_OUT, or LIFT onto a wagon or barge, at the same terminal; takes the slots from the events' terminal_slot_booking_id (DP293), the customer from the unit booking behind them (DP288), counts LIFT and YARD_SHIFT events in between, and sets storage days from the terminals' free-time tariffs (landing-zone input from the inland terminal billing tables).",
+ "consumes": [
+  [
+   "DP279",
+   "Gate and lift events per unit and terminal, which open and close each stay and give the crane moves made during it."
+  ],
+  [
+   "DP293",
+   "Slot bookings used at arrival and departure, which tie the stay to its train path, unit booking or barge voyage."
+  ],
+  [
+   "DP288",
+   "Intermodal unit bookings reached through the slots, which name the customer billed for the stay."
+  ]
+ ],
+ "upstream_systems": "Built in the lakehouse from the inland terminal lift stream and slot bookings; free-time tariffs from the inland terminal operating systems' billing tables (landing-zone input with no bronze product)",
+ "taxonomy_lineage": "DP279, DP281, DP288, DP293, DP398, DP399 -> DP452 -> inland dwell and storage billing, combined-transport terminal evidence",
+ "sectors": [
+  "rail-intermodal"
+ ],
+ "columns": [
+  {
+   "name": "inland_unit_visit_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IUV-[0-9]{4}-[0-9]{8}$",
+   "desc": "Group surrogate of one unit's stay at one inland terminal (IUV-, year of arrival, eight digits), minted by the build when the stay opens",
+   "bd": "The handle storage invoices and dwell queries cite; a unit that leaves and returns later starts a new stay, so dwell never spans two visits.",
+   "example": "IUV-2026-00412771",
+   "syn": "unit visit id; inland visit; stay id"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP399.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{6}$",
+   "desc": "Location Register (DP399) key of the inland terminal (RAIL_TERMINAL, or TERMINAL for a trimodal barge terminal) where the unit stays",
+   "bd": "Compares dwell, storage and re-handling terminal by terminal, so stack space and free-time terms are set where units pile up.",
+   "example": "LOC-000518",
+   "syn": "inland terminal; terminal location"
+  },
+  {
+   "name": "intermodal_unit_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP281.intermodal_unit_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IMU-[0-9]{8}$",
+   "desc": "Intermodal Unit Register (DP281) key of the container, swap body or semi-trailer staying at the terminal",
+   "bd": "Says which unit is where: a customer asking for a swap body is answered from its open stay, not by a yard walk.",
+   "example": "IMU-00412771",
+   "syn": "unit; loading unit; ILU"
+  },
+  {
+   "name": "arrival_transport_mode_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "2",
+    "3",
+    "8"
+   ],
+   "desc": "UN/ECE Recommendation 19 mode the unit arrived by (2 rail, 3 road, 8 inland waterway), from the event that opened the stay",
+   "bd": "With the departure mode it names the transfer, rail to road or barge to rail, the flows the terminal's capacity and prices are set for.",
+   "example": "2",
+   "syn": "arrival mode; inbound mode",
+   "fk": "DP418.transport_mode_code"
+  },
+  {
+   "name": "departure_transport_mode_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "2",
+    "3",
+    "8"
+   ],
+   "desc": "UN/ECE Recommendation 19 mode the unit left by (2 rail, 3 road, 8 inland waterway), from the event that closed the stay; null while the unit is on the terminal",
+   "bd": "Shows where inland units go next; road departures after rail arrivals are the last mile of combined transport the terminal hands over.",
+   "example": "3",
+   "syn": "departure mode; outbound mode",
+   "fk": "DP418.transport_mode_code"
+  },
+  {
+   "name": "arrival_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the unit arrived on the terminal, in the terminal's local time; the as-of date and the partition key",
+   "bd": "Counts arrivals per operating day and dates the start of free time, so dwell and storage are read by day of arrival.",
+   "example": "2026-12-07",
+   "syn": "arrival date; in date"
+  },
+  {
+   "name": "arrived_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the stay opened: the truck's gate-in, or the lift off a wagon or barge, from DP279",
+   "bd": "Starts the dwell and storage clock for the unit, the time a storage invoice or a free-time dispute is counted from.",
+   "example": "2026-12-07T06:40:12Z",
+   "syn": "arrival time; in-gate time"
+  },
+  {
+   "name": "departed_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the stay closed: the truck's gate-out, or the lift onto a wagon or barge, from DP279; null while the unit is on the terminal",
+   "bd": "Ends the stay; an open stay older than the terminal's normal dwell is a unit to chase with the customer before it blocks the stack.",
+   "example": "2026-12-09T15:10:48Z",
+   "syn": "departure time; out-gate time"
+  },
+  {
+   "name": "dwell_hours",
+   "type": "DECIMAL(10,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "dwell cannot be negative",
+   "desc": "Hours from arrived_at to departed_at; null while the unit is on the terminal",
+   "bd": "The time a unit holds stack space; long rail-to-road dwell shows trucks booked too late after the train, which costs space and customers.",
+   "example": "56.51",
+   "syn": "dwell; dwell time"
+  },
+  {
+   "name": "empty_indicator_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "EMPTY",
+    "LADEN"
+   ],
+   "desc": "Whether the unit was EMPTY or LADEN when it arrived, from the event that opened the stay (DCSA code values)",
+   "bd": "Empty units wait for repositioning and laden ones for their train or truck, so dwell targets and storage terms differ between them.",
+   "example": "LADEN",
+   "syn": "empty or laden; load state"
+  },
+  {
+   "name": "arrival_terminal_slot_booking_id",
+   "type": "STRING",
+   "fk": "DP293.terminal_slot_booking_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^TSB-[0-9]{9}$",
+   "desc": "Inland Terminal Slot Booking Register (DP293) key of the slot the unit arrived under (truck delivery, or train or barge handling); null when no slot was used",
+   "bd": "Links the stay to the train, barge or truck that brought the unit, so dwell is read per inbound train and per haulier slot.",
+   "example": "TSB-000412771",
+   "syn": "arrival slot; inbound slot"
+  },
+  {
+   "name": "departure_terminal_slot_booking_id",
+   "type": "STRING",
+   "fk": "DP293.terminal_slot_booking_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^TSB-[0-9]{9}$",
+   "desc": "Inland Terminal Slot Booking Register (DP293) key of the slot the unit left under (truck pickup, or train or barge handling); null while on the terminal or with no slot",
+   "bd": "Links the stay to the train or truck that took the unit, so a unit that sat while its train left is tied to the slot it missed.",
+   "example": "TSB-000412788",
+   "syn": "departure slot; outbound slot"
+  },
+  {
+   "name": "lift_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "lift count cannot be negative",
+   "desc": "LIFT and YARD_SHIFT events of the unit at the terminal during the stay, counted from DP279",
+   "bd": "Each lift costs crane time; a rail-to-road stay needs one or two, so three or more means re-handling the terminal pays for and no customer does.",
+   "example": "2",
+   "syn": "lifts; crane moves"
+  },
+  {
+   "name": "chargeable_storage_days",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "storage days cannot be negative",
+   "desc": "Days of the stay beyond the free time in the terminal's tariff for the customer, counted by the build to departure or, while the unit is still there, to the build date",
+   "bd": "The storage the terminal can bill; units running up days unbilled are lost revenue and blocked stack space.",
+   "example": "1",
+   "syn": "storage days; chargeable days"
+  },
+  {
+   "name": "customer_party_id",
+   "type": "STRING",
+   "fk": "DP398.party_id",
+   "sens": "confidential",
+   "semanticType": "identifier",
+   "regex": "^PTY-[0-9]{9}$",
+   "desc": "Party Register (DP398) key of the customer billed for the stay, the forwarder or haulier of the unit booking (DP288) behind the slots; null when no booking matches",
+   "bd": "Who pays storage and whose units dwell longest; read per key only, since some hauliers are sole traders.",
+   "example": "PTY-000412771",
+   "syn": "customer; billed party"
+  }
+ ],
+ "partition_by": [
+  "arrival_date"
+ ],
+ "measures": [
+  {
+   "name": "unit_visit_count",
+   "agg": "count_distinct",
+   "expr": "inland_unit_visit_id",
+   "desc": "Count of distinct unit stays in the selection; filter departed_at IS NULL for units still on the terminal."
+  },
+  {
+   "name": "average_dwell_hours",
+   "agg": "avg",
+   "expr": "dwell_hours",
+   "desc": "Average dwell in hours over the selected closed stays; open stays have no dwell yet."
+  },
+  {
+   "name": "lift_total",
+   "agg": "sum",
+   "expr": "lift_count",
+   "desc": "Crane moves made over the selected stays; lifts add across stays."
+  },
+  {
+   "name": "chargeable_storage_days_total",
+   "agg": "sum",
+   "expr": "chargeable_storage_days",
+   "desc": "Chargeable storage days over the selected stays; days add across stays."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "units_on_terminal_count",
+   "type": "simple",
+   "measure": "unit_visit_count",
+   "filter": "departed_at IS NULL",
+   "desc": "Loading units on the inland terminal now: open stays, the stack the terminal must hold."
+  },
+  {
+   "name": "rail_to_road_average_dwell_hours",
+   "type": "simple",
+   "measure": "average_dwell_hours",
+   "filter": "arrival_transport_mode_code = '2' AND departure_transport_mode_code = '3'",
+   "desc": "Average hours a unit waits between arriving by train and leaving by truck, the dwell that decides stack space at a rail terminal."
+  },
+  {
+   "name": "lifts_per_visit",
+   "type": "ratio",
+   "numerator": "lift_total",
+   "denominator": "unit_visit_count",
+   "desc": "Crane moves per unit stay; above two shows re-handling in the stack that drives the terminal's handling cost."
+  },
+  {
+   "name": "closed_stay_storage_days",
+   "type": "simple",
+   "measure": "chargeable_storage_days_total",
+   "filter": "departed_at IS NOT NULL",
+   "desc": "Chargeable storage days on stays that have ended, the storage the terminal should have invoiced for the period."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "inland_visit_dwell_matches_times",
+   "type": "accuracy",
+   "selector": "arrived_at,departed_at,dwell_hours",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "dwell_hours equals departed_at minus arrived_at in hours, and is null exactly when departed_at is null; otherwise the stay was closed on the wrong event."
+  },
+  {
+   "id": "inland_visit_no_overlap",
+   "type": "accuracy",
+   "selector": "intermodal_unit_id,arrived_at,departed_at",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "Stays of one unit never overlap in time, across all inland terminals; an overlap is a missed gate-out or a unit code read onto the wrong unit."
+  }
+ ],
+ "ai_instructions": "One row per unit stay, current state; count with count_distinct inland_unit_visit_id. Average dwell only over closed stays (departed_at set); open stays have no dwell yet. Lifts and storage days add across stays. Give customers as keys, never names from DP398. Match units on intermodal_unit_id only, never on a booking's unit code text.",
+ "ai_questions": "How many units are on inland terminal LOC-000518 now, and how many arrived more than five days ago? | What was the average rail-to-road dwell at each inland terminal in November 2026? | How many crane moves per stay did each inland terminal need last month?",
+ "ai_synonyms": "Inland Unit Visit Register; Inland Terminal Dwell Register; Rail Terminal Unit Stays; Inland Storage Register"
+}

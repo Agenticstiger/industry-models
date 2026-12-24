@@ -1,0 +1,764 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP345 | Coverage, Claims and Reimbursement
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_silver.payer.member_cost_sharing_accumulator (Delta)
+# Lineage   : DP324, DP326, DP329, DP339, DP341 -> DP345 -> DP352
+# Grain     : One row per member, benefit year and cost-sharing limit (deductible, co-payment cap, exemption), with the running total and the date the cap was reached; updated in place as decided claim lines arrive.
+# Standards : HL7 FHIR R5 Coverage; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_payer.member_cost_sharing_accumulator_v1
+name: Member Cost-Sharing Accumulator
+description: 'The fund''s running total of each insured member''s cost share against each cost-sharing limit (a
+  deductible, a co-payment cap or an exemption threshold) for one benefit year: the member''s share to date from
+  decided claim lines, the limit amount, whether and when it was reached, and any excess the fund must refund. The
+  fund stops charging a member once a limit is reached, so it needs this book to apply the cap and refund what was
+  overcharged. Claims operations and member services rely on it.'
+domain: Coverage, Claims and Reimbursement
+tags:
+- health-care
+- silver
+- domain-aggregated
+- payer
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp345
+  taxonomy-domain: payer
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-payer-operations
+  business-value: Without per-member running totals the fund cannot stop charging at the cap or refund the excess,
+    so members overpay, the fund breaks its own benefit rules and refunds are missed as findings in payment integrity
+    review.
+  grain: One row per member, benefit year and cost-sharing limit (deductible, co-payment cap, exemption), with the
+    running total and the date the cap was reached; updated in place as decided claim lines arrive.
+  consumers: claims-operations, member-services, payment-integrity-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Coverage; Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-payer-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-payer-operations'
+    oncall: hc-payer-operations-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Coverage, Claims and Reimbursement
+    subdomain: Members, Entitlements and Prior Authorisation
+    businessCapability: per-member cost-sharing limits applied at the cap, with excess refunded
+    valueStream: Fund Care Fairly
+exposes:
+- exposeId: member_cost_sharing_accumulator
+  title: Member Cost-Sharing Accumulator
+  description: 'Without per-member running totals the fund cannot stop charging at the cap or refund the excess,
+    so members overpay, the fund breaks its own benefit rules and refunds are missed as findings in payment integrity
+    review. Grain: One row per member, benefit year and cost-sharing limit (deductible, co-payment cap, exemption),
+    with the running total and the date the cap was reached; updated in place as decided claim lines arrive.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - payer
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: payer
+      table: member_cost_sharing_accumulator
+      region: eu-central-1
+      partitionBy:
+      - benefit_year_start_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: cost_sharing_accumulator_id
+      type: STRING
+      required: true
+      description: Key of one member's running total against one cost-sharing limit in one benefit year, minted
+        by the claims engine when the first decided line draws on the limit; owned by this product
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Cost Sharing Accumulator ID
+      businessDefinition: The record a refund, a cap decision or a member query cites, so one limit's total is never
+        confused with another's.
+      validationRules:
+      - type: regex
+        constraint: ^CSA-[0-9]{10}$
+        message: Value must match pattern ^CSA-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: CSA-0004187723
+        synonyms: accumulator id; cost-sharing key; limit accumulator
+    - name: member_id
+      type: STRING
+      required: true
+      description: Insured Member Register (DP326) key of the member whose cost share the limit counts
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Member ID
+      businessDefinition: Keeps each running total with its own member, so an excess is refunded to the right person
+        and a cap reached by one member never applies to another.
+      validationRules:
+      - type: regex
+        constraint: ^MB-[0-9]{10}$
+        message: Value must match pattern ^MB-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: MB-7700124598
+        synonyms: member; insured person; member number
+        references: bronze.hc_payer.insured_member_register_v1.member_id
+    - name: benefit_year_start_date
+      type: DATE
+      required: true
+      description: First day of the fund's benefit year the limit applies to (usually 1 January); the time dimension
+        and part of the natural key with member_id and cost_sharing_limit_code
+      sensitivity: internal
+      businessName: Benefit Year Start Date
+      businessDefinition: Resets each limit at the start of a benefit year, so a cap reached in one year does not
+        carry into the next and refunds are worked out per year.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-01-01'
+        synonyms: benefit year; benefit year start; limit year
+    - name: cost_sharing_limit_code
+      type: STRING
+      required: true
+      description: 'Code of the cost-sharing limit from the benefit system''s limit definitions for the member''s
+        plan: a deductible, a co-payment cap or an exemption threshold, as the fund names it'
+      sensitivity: internal
+      businessName: Cost Sharing Limit Code
+      businessDefinition: Separates a deductible from a cap on the same member, because each limit stops charging
+        at its own amount; the wrong code means a member pays too much or too little.
+      tags:
+      - dimension
+      labels:
+        example: ANNUAL_CO_PAYMENT_CAP
+        synonyms: cost-sharing limit; limit type; cap code
+    - name: limit_amount_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Amount in euro at which the cost-sharing limit is reached in the benefit year, as the claims
+        engine's limit definition for the member's plan states it; null where the engine supplies none (a payer
+        limit reference is Backlog, no R2 product)
+      sensitivity: internal
+      businessName: Limit Amount Eur
+      businessDefinition: The point at which the fund stops charging the member on this limit and starts refunding
+        any excess; every cap and deductible test reads it.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A limit amount cannot be negative
+      labels:
+        example: '1200.00'
+        synonyms: limit amount; cap amount; deductible amount
+    - name: member_cost_share_to_date_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Running total in euro of the member's cost share counted against this limit for the benefit year
+        to the record date, from allowed less paid on each decided claim line of DP339
+      sensitivity: confidential
+      businessName: Member Cost Share To Date Eur
+      businessDefinition: What the member has already paid toward this limit, the figure that decides whether the
+        fund may charge the next line.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A running total cannot be negative
+      labels:
+        example: '1043.80'
+        synonyms: running total; cost share to date; member share
+    - name: excess_over_limit_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Member cost share in euro above the limit amount for the benefit year, the part the fund must
+        refund to the member; zero until the limit is reached
+      sensitivity: confidential
+      businessName: Excess Over Limit Eur
+      businessDefinition: The refund owed for charges past the cap, which the fund owes whether or not the member
+        asks; an unrefunded excess is a finding for payment integrity.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: An excess cannot be negative
+      labels:
+        example: '0.00'
+        synonyms: excess; refund due; overcharge
+    - name: limit_reached_flag
+      type: BOOLEAN
+      required: true
+      description: True once member_cost_share_to_date_eur has reached limit_amount_eur for the benefit year; from
+        then on the fund pays further lines on this limit in full; false while limit_amount_eur is null
+      sensitivity: internal
+      businessName: Limit Reached Flag
+      businessDefinition: Tells claims that the cap applies to the next line, so the fund stops charging the member
+        at the point the cap is reached.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: limit reached; cap reached; capped
+    - name: limit_reached_date
+      type: DATE
+      required: false
+      description: Service date of the claim line on which the running total first reached the limit amount; null
+        while limit_reached_flag is false
+      sensitivity: internal
+      businessName: Limit Reached Date
+      businessDefinition: Dates the cap for the member and sets the start of any refund period, and shows appeals
+        staff which line tipped the member over the limit.
+      labels:
+        example: '2026-08-14'
+        synonyms: cap reached date; limit date
+    - name: restricted_category
+      type: STRING
+      required: false
+      description: The fund's own restricted category on the claim lines that drew on this limit (from DP341), null
+        when none; a restricted category can reveal a condition, so it stays with claims staff
+      sensitivity: phi
+      businessName: Restricted Category
+      businessDefinition: Lets claims staff apply a chronic-illness or similar exemption without the fund reading
+        the health system's record, and keeps the exemption out of member-facing and agent views.
+      validationRules:
+      - type: enum
+        constraint: MENTAL_HEALTH,MENTAL_HEALTH_LAW,SEXUAL_REPRODUCTIVE_HEALTH,HIV_STI,GENETIC,SUBSTANCE_USE,SAFEGUARDING
+        message: 'Value must be one of: MENTAL_HEALTH, MENTAL_HEALTH_LAW, SEXUAL_REPRODUCTIVE_HEALTH, HIV_STI, GENETIC,
+          SUBSTANCE_USE, SAFEGUARDING'
+      tags:
+      - dimension
+      labels:
+        example: SUBSTANCE_USE
+        synonyms: exemption category; restricted category
+    - name: accrued_line_count
+      type: INTEGER
+      required: true
+      description: Number of decided claim lines (APPROVED, REDUCED or DENIED) that drew on this limit in the benefit
+        year, counted at each line's current outcome
+      sensitivity: internal
+      businessName: Accrued Line Count
+      businessDefinition: Shows how often a limit is used, which sizes the claims work that applies the cap, the
+        refund and the exemption.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A line count cannot be negative
+      labels:
+        example: '37'
+        synonyms: line count; claim lines
+    - name: last_line_service_date
+      type: DATE
+      required: false
+      description: Service date of the most recent decided claim line that drew on this limit; null before the first
+        line
+      sensitivity: internal
+      businessName: Last Line Service Date
+      businessDefinition: Shows whether the running total is current against the claim lines, so a cap or refund
+        is never decided on a stale total.
+      labels:
+        example: '2026-11-27'
+        synonyms: last service date; latest line date
+    - name: accumulated_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the running total and limit flags were last recomputed by the build from the decided
+        claim lines
+      sensitivity: internal
+      businessName: Accumulated At
+      businessDefinition: Tells the claims system whether its view of a member's cap is current before it applies
+        a cost share to a new line.
+      labels:
+        example: '2026-12-14T06:15:00Z'
+        synonyms: recomputed at; total updated at
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: member_cost_sharing_accumulator_key_unique
+        type: uniqueness
+        selector: cost_sharing_accumulator_id,member_id,benefit_year_start_date,cost_sharing_limit_code
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (cost_sharing_accumulator_id, member_id, benefit_year_start_date, cost_sharing_limit_code)
+          must be unique per record.
+      - id: member_cost_sharing_accumulator_required_complete
+        type: completeness
+        selector: member_id,benefit_year_start_date,cost_sharing_limit_code,member_cost_share_to_date_eur,excess_over_limit_eur,limit_reached_flag,accrued_line_count,accumulated_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: member_cost_sharing_accumulator_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: member_cost_sharing_accumulator_cost_sharing_accumulator_id_valid
+        type: valid_values
+        selector: cost_sharing_accumulator_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CSA-[0-9]{10}$.
+      - id: member_cost_sharing_accumulator_member_id_valid
+        type: valid_values
+        selector: member_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MB-[0-9]{10}$.
+      - id: member_cost_sharing_accumulator_restricted_category_valid
+        type: valid_values
+        selector: restricted_category
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MENTAL_HEALTH, MENTAL_HEALTH_LAW, SEXUAL_REPRODUCTIVE_HEALTH, HIV_STI,
+          GENETIC, SUBSTANCE_USE, SAFEGUARDING.'
+      - id: member_cost_sharing_accumulator_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: member_cost_sharing_accumulator_member_id_ref
+        type: valid_values
+        selector: member_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null member_id must exist in Insured Member Register (DP326).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-payer-operations
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-claims-operations
+      - group:hc-member-services
+      - group:hc-payment-integrity-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-payer-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - member_id
+        - restricted_category
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-payment-integrity-teams
+        columns:
+        - member_id
+        - restricted_category
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - member_id
+        - restricted_category
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Per-member cost-sharing limits applied at the cap, with excess refunded within the Coverage,
+        Claims and Reimbursement domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: member_cost_sharing_accumulator_semantic_model
+    description: 'Business semantics of Member Cost-Sharing Accumulator (DP345) for analysts, BI tools and AI agents.
+      Grain: One row per member, benefit year and cost-sharing limit (deductible, co-payment cap, exemption), with
+      the running total and the date the cap was reached; updated in place as decided claim lines arrive. Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: benefit_year_start_date
+    entities:
+    - name: cost_sharing_accumulator_id
+      type: primary
+      expr: cost_sharing_accumulator_id
+      description: Primary key. One row per member, benefit year and cost-sharing limit (deductible, co-payment
+        cap, exemption), with the running total and the date the cap was reached; updated in place as decided claim
+        lines arrive.
+    - name: member_id
+      type: foreign
+      expr: member_id
+      description: References Insured Member Register (DP326); joins to its primary entity of the same name. Insured
+        Member Register (DP326) key of the member whose cost share the limit counts
+    dimensions:
+    - name: benefit_year_start_date
+      type: time
+      expr: benefit_year_start_date
+      description: First day of the fund's benefit year the limit applies to (usually 1 January); the time dimension
+        and part of the natural key with member_id and cost_sharing_limit_code
+      typeParams:
+        timeGranularity: day
+    - name: cost_sharing_limit_code
+      type: categorical
+      expr: cost_sharing_limit_code
+      description: 'Code of the cost-sharing limit from the benefit system''s limit definitions for the member''s
+        plan: a deductible, a co-payment cap or an exemption threshold, as the fund names it'
+    - name: limit_reached_flag
+      type: categorical
+      expr: limit_reached_flag
+      description: True once member_cost_share_to_date_eur has reached limit_amount_eur for the benefit year; from
+        then on the fund pays further lines on this limit in full; false while limit_amount_eur is null
+    - name: restricted_category
+      type: categorical
+      expr: restricted_category
+      description: The fund's own restricted category on the claim lines that drew on this limit (from DP341), null
+        when none; a restricted category can reveal a condition, so it stays with claims staff
+    measures:
+    - name: accumulator_count
+      description: Count of distinct member, year and limit accumulators.
+      agg: count_distinct
+      expr: cost_sharing_accumulator_id
+      createMetric: false
+      aggTimeDimension: benefit_year_start_date
+    - name: member_cost_share_total_eur
+      description: Running cost share in euro across the selected accumulators; a stock per limit, so add it across
+        members, never across limits of one member.
+      agg: sum
+      expr: member_cost_share_to_date_eur
+      createMetric: false
+      aggTimeDimension: benefit_year_start_date
+      nonAdditiveDimension:
+        name: benefit_year_start_date
+        windowChoice: max
+    - name: excess_over_limit_total_eur
+      description: Excess in euro the fund owes back on the selected accumulators; the refund base.
+      agg: sum
+      expr: excess_over_limit_eur
+      createMetric: false
+      aggTimeDimension: benefit_year_start_date
+    - name: accrued_line_total
+      description: Decided claim lines that drew on the selected limits; a flow that adds across accumulators.
+      agg: sum
+      expr: accrued_line_count
+      createMetric: false
+      aggTimeDimension: benefit_year_start_date
+    metrics:
+    - name: limit_reached_accumulator_count
+      description: Accumulators whose limit has been reached in the benefit year; the cap workload.
+      type: simple
+      measure: accumulator_count
+      filter: limit_reached_flag = true
+      owner: hc-payer-operations
+    - name: limit_reached_share
+      description: Share of member limits reached in the benefit year; read within one benefit year and limit code,
+        never averaged across years.
+      type: ratio
+      numerator: limit_reached_accumulator_count
+      denominator: accumulator_count
+      owner: hc-payer-operations
+    - name: excess_refund_due_eur
+      description: Refund in euro owed on limits already reached; the amount payment integrity must see refunded.
+      type: simple
+      measure: excess_over_limit_total_eur
+      filter: limit_reached_flag = true
+      owner: hc-payer-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per member, benefit year and cost-sharing limit (deductible, co-payment cap, exemption), with
+        the running total and the date the cap was reached; updated in place as decided claim lines arrive.
+      ai-instructions: 'One row per member, benefit year and cost-sharing limit: read limit_reached_flag and member_cost_share_to_date_eur
+        for where a limit stands, and never add running totals across limits for the same member. Amounts are euro.
+        Member rows and restricted_category are personal health data: answer in counts and totals, never for a named
+        or identifiable member.'
+      ai-example-questions: What share of member cost-sharing limits were reached in the 2026 benefit year, by limit
+        code? | How much excess over limit did the fund owe back on limits reached in 2026? | How many decided claim
+        lines drew on cost-sharing limits in the first half of 2026?
+      ai-synonyms: Cost-Sharing Accumulator; Deductible and Cap Tracker; Member Limit Accumulator; Out-of-Pocket
+        Accumulator
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp345_member_cost_sharing_accumulator.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+consumes:
+- productId: silver.hc_payer.claim_line_adjudication_v1
+  exposeId: claim_line_adjudication
+  versionConstraint: ^1.0.0
+  purpose: Decided claim lines per member with service date, allowed and paid amounts and benefit rule, summed into
+    the running total per limit.
+  tags:
+  - derivation-input
+- productId: bronze.hc_payer.benefit_plan_and_coverage_rule_catalogue_v1
+  exposeId: benefit_plan_and_coverage_rule_catalogue
+  versionConstraint: ^1.0.0
+  purpose: Benefit rules for cost_sharing_type and the plan version in force on each line's service date.
+  tags:
+  - derivation-input
+- productId: bronze.hc_payer.coverage_and_entitlement_register_v1
+  exposeId: coverage_and_entitlement_register
+  versionConstraint: ^1.0.0
+  purpose: Coverage with benefit_plan_code, to select the cost-sharing limits that apply to the member's plan.
+  tags:
+  - derivation-input
+- productId: silver.hc_payer.health_insurance_claims_register_v1
+  exposeId: health_insurance_claims_register
+  versionConstraint: ^1.0.0
+  purpose: Claims register, read through claim_id of each line for member_id and the fund's own restricted_category
+    of the claim.
+  tags:
+  - derivation-input
+- productId: bronze.hc_payer.insured_member_register_v1
+  exposeId: insured_member_register
+  versionConstraint: ^1.0.0
+  purpose: Column member_id is a foreign key into DP326, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_payer.member_360_service_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.hc_payer.claim_line_adjudication_v1
+    exposeId: claim_line_adjudication
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_payer.benefit_plan_and_coverage_rule_catalogue_v1
+    exposeId: benefit_plan_and_coverage_rule_catalogue
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_payer.coverage_and_entitlement_register_v1
+    exposeId: coverage_and_entitlement_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_payer.health_insurance_claims_register_v1
+    exposeId: health_insurance_claims_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_payer.insured_member_register_v1
+    exposeId: insured_member_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived inside the payer claims book from decided claim lines (DP339) and the benefit system's
+      cost-sharing limit definitions, which are not yet a feed (see the R1 change in the batch notes)
+    taxonomy-lineage: DP324, DP326, DP329, DP339, DP341 -> DP345 -> DP352
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-payer-operations
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp345_member_cost_sharing_accumulator.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp345_member_cost_sharing_accumulator.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-claims-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-member-services
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-payment-integrity-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-payer-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: member_cost_sharing_accumulator
+    rules:
+    - id: limit_reached_consistent
+      type: accuracy
+      selector: limit_reached_flag,limit_reached_date,excess_over_limit_eur
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: limit_reached_date is set exactly where limit_reached_flag is true, and excess_over_limit_eur
+        is zero wherever the flag is false, so no refund is owed before the cap is reached.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: limit_reached_flag (BOOLEAN), limit_reached_date
+        (DATE)'

@@ -1,0 +1,331 @@
+{
+ "ref": "DP101",
+ "name": "EHR Problem and Diagnosis Entries",
+ "layer": "bronze",
+ "schema_name": "clinical",
+ "table": "ehr_problem_and_diagnosis_entries",
+ "domain": "Clinical Records and Care",
+ "domain_code": "clinical",
+ "subdomain": "Problems, Procedures and Alerts",
+ "capability": "raw problem-list and diagnosis entries from each EHR, with provenance",
+ "value_stream": "Deliver Safe Care",
+ "owner_team": "hc-clinical-records",
+ "grain": "One row per problem-list or encounter-diagnosis entry version as recorded in a hospital, primary care or mental health EHR, as committed by CDC; current_version_flag marks each entry's current values.",
+ "description": "Every problem-list item and encounter diagnosis as each EHR records it, before mastering: the code and code system as entered (SNOMED CT, ICD-10, ICD-11, ICPC-2, a local code or free text), its resolution to the terminology register, FHIR clinical and verification status, onset date, who recorded it and in which encounter and source system. The Condition and Problem List (DP118) masters it; coding-quality work traces every summary problem back to who recorded what and when (FHIR Condition, EHDS Article 13).",
+ "business_value": "Without the raw entries a wrong or stale problem on the patient summary cannot be traced to the EHR and clinician that recorded it, and free-text and local-code entries that block EHDS coded problem lists stay invisible.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "clinicians",
+  "clinical-coders",
+  "clinical-informaticians",
+  "quality-and-safety-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinicians",
+  "clinical-coders"
+ ],
+ "standards": [
+  "HL7 FHIR R4 (4.0.1) Condition",
+  "SNOMED CT",
+  "ICD-10 and ICD-11 (WHO)",
+  "Regulation (EU) 2025/327 (EHDS) Article 13"
+ ],
+ "topic": "health.ehr.problem-entry.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "Hospital, primary care and mental health EHR problem lists and encounter diagnosis capture (CDC over Redpanda, one feed per EHR)",
+ "taxonomy_lineage": "Hospital, primary care and mental health EHRs -> DP101 -> DP118, DP130, DP131, DP275",
+ "sectors": [
+  "hospitals",
+  "emergency",
+  "outpatient",
+  "primary-care",
+  "mental-health",
+  "long-term-care"
+ ],
+ "unique": [
+  "problem_entry_id",
+  "changed_at"
+ ],
+ "columns": [
+  {
+   "name": "problem_entry_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PE-[0-9]{11}$",
+   "desc": "Enterprise key minted at landing for one entry in one source EHR (its source system plus the EHR's own entry id); kept through every update of that entry",
+   "bd": "The raw entry the mastered condition, coding audits and segment labels point back to; the same condition recorded in two EHRs is two entries here and one condition in DP118.",
+   "example": "PE-20261030418",
+   "syn": "problem entry id; diagnosis entry id; source entry key"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient the entry is about (FHIR Condition.subject), resolved from the source EHR's patient identifier at landing",
+   "bd": "Brings each EHR's entries for one person together so DP118 can merge them into one problem list; personal data, so analysts and agents see counts, never the patient.",
+   "example": "PT-0004823117",
+   "syn": "patient number; subject; enterprise patient id"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Encounter Register (DP028) key of the encounter the diagnosis was recorded in (FHIR Condition.encounter); null for problem-list items kept outside an encounter",
+   "bd": "Places an encounter diagnosis in the stay or visit it was made in, so coders can check it against the coded episode and the discharge summary can list the stay's diagnoses.",
+   "example": "EN-20261030417",
+   "syn": "encounter; stay; visit"
+  },
+  {
+   "name": "information_system_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP386.information_system_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IS-[0-9]{4}$",
+   "desc": "Information System Register (DP386) key of the EHR the entry was recorded in, set by the feed it arrived on",
+   "bd": "Says which EHR to fix when an entry is wrong and lets coding quality be compared across the hospital, primary care and mental health systems; entries from sensitive services are labelled in DP022.",
+   "example": "IS-0021",
+   "syn": "source EHR; source system; recording system"
+  },
+  {
+   "name": "condition_category",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PROBLEM_LIST_ITEM",
+    "ENCOUNTER_DIAGNOSIS"
+   ],
+   "desc": "Kind of entry (FHIR Condition.category, condition-category code system): an item on the patient's problem list or a diagnosis made in one encounter",
+   "bd": "PROBLEM_LIST_ITEM is kept and reviewed over time and feeds the patient summary; ENCOUNTER_DIAGNOSIS belongs to one stay or visit and feeds coding and the discharge summary.",
+   "example": "ENCOUNTER_DIAGNOSIS",
+   "syn": "entry category; problem or diagnosis"
+  },
+  {
+   "name": "source_code_system",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SNOMED_CT",
+    "ICD_10",
+    "ICD_11",
+    "ICPC_2",
+    "LOCAL",
+    "FREE_TEXT"
+   ],
+   "desc": "Product-owned class of the code system the entry was recorded in, derived at landing from the system the EHR sent (national ICD-10 modifications count as ICD_10)",
+   "bd": "SNOMED_CT, ICD_10, ICD_11 and ICPC_2 are international; LOCAL is a code list of one EHR; FREE_TEXT has no code. Shrinking LOCAL and FREE_TEXT is the coding-quality target behind EHDS coded problems.",
+   "example": "ICD_10",
+   "syn": "code system; coding scheme"
+  },
+  {
+   "name": "source_code",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Code exactly as the EHR recorded it (FHIR Condition.code.coding.code) in source_code_system; null for FREE_TEXT entries",
+   "bd": "Keeps what the clinician actually chose, so a wrong mapping can be told apart from a wrong entry; health information about the patient, so agents see counts only.",
+   "example": "U95",
+   "syn": "recorded code; original code"
+  },
+  {
+   "name": "condition_terminology_code_id",
+   "type": "STRING",
+   "fk": "DP002.terminology_code_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^TRM-[0-9]{10}$",
+   "desc": "Clinical Terminology and Code Map Register (DP002) key of the recorded code in its code-system version, found at landing; null when the code is not in DP002 or the entry is free text",
+   "bd": "Turns each entry into a governed code with its SNOMED CT and ICD maps in DP002; a null marks an entry DP118 cannot place until a coder resolves it.",
+   "example": "TRM-0001204417",
+   "syn": "resolved code; terminology code; condition code"
+  },
+  {
+   "name": "clinical_status",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACTIVE",
+    "RECURRENCE",
+    "RELAPSE",
+    "INACTIVE",
+    "REMISSION",
+    "RESOLVED"
+   ],
+   "desc": "Clinical status in this version (FHIR R4 4.0.1 Condition.clinicalStatus, condition-clinical code system); null when the EHR records none, as for many encounter diagnoses",
+   "bd": "ACTIVE, RECURRENCE and RELAPSE are current problems; INACTIVE, REMISSION and RESOLVED are past ones. Splits current problems from history on the patient summary and finds lists never reviewed.",
+   "example": "ACTIVE",
+   "syn": "problem status; condition status"
+  },
+  {
+   "name": "verification_status",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "UNCONFIRMED",
+    "PROVISIONAL",
+    "DIFFERENTIAL",
+    "CONFIRMED",
+    "REFUTED",
+    "ENTERED_IN_ERROR"
+   ],
+   "desc": "Verification status in this version (FHIR R4 4.0.1 Condition.verificationStatus, condition-ver-status code system); null when the EHR records none",
+   "bd": "CONFIRMED is established; UNCONFIRMED, PROVISIONAL and DIFFERENTIAL are working diagnoses; REFUTED was ruled out and ENTERED_IN_ERROR was recorded wrongly: both stay off the summary and out of counts.",
+   "example": "CONFIRMED",
+   "syn": "diagnostic certainty; verification"
+  },
+  {
+   "name": "onset_date",
+   "type": "DATE",
+   "sens": "phi",
+   "desc": "Date the condition began as the clinician recorded it (date part of FHIR Condition.onset[x]); first day of the month or year when only a partial date was given; null when unknown",
+   "bd": "Dates a condition for registers, cohorts and the patient summary, such as diabetes since 2019; health information, so analysts receive it as a year or in counts.",
+   "example": "2019-03-01",
+   "syn": "onset; date of onset; diagnosed since"
+  },
+  {
+   "name": "recorded_by_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the professional who entered or last updated the entry in this version (FHIR Condition.recorder); null when entered by an interface",
+   "bd": "Answers who recorded what and when, as EHDS Article 13 asks, and targets coding feedback to the teams that leave free text; a staff identifier, shown to clinicians and coders, never to agents.",
+   "example": "PR-00031477",
+   "syn": "recorder; entered by; author"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation the source EHR emitted for this version of the entry",
+   "bd": "Rebuilds the entries on any date; EHRs that delete instead of marking ENTERED_IN_ERROR send a DELETE, which removes the entry from current counts but keeps its history.",
+   "example": "UPDATE",
+   "syn": "cdc op; change operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the change was committed in the source EHR",
+   "bd": "Orders same-day versions so the last committed change wins, and dates every status or code change, the provenance a disputed summary problem is checked against.",
+   "example": "2026-10-30T16:22:41Z",
+   "syn": "source commit time; change time; recorded at"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the source change; the as-of date of the entry version and the partition key",
+   "bd": "Answers what each EHR said on a given day: take each entry's latest version on or before it. Entries are never counted across dates.",
+   "example": "2026-10-30",
+   "syn": "as of date; change date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest version of each entry that is not a DELETE; the landing job sets it false on every earlier version",
+   "bd": "Filter for today's entries: without it a diagnosis first recorded as provisional and later confirmed is counted twice.",
+   "example": "true",
+   "syn": "current version; latest record"
+  }
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "measures": [
+  {
+   "name": "entry_count",
+   "agg": "count_distinct",
+   "expr": "problem_entry_id",
+   "desc": "Count of distinct problem and diagnosis entries; filter current_version_flag = true and exclude refuted and erroneous entries."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "valid_entry_count",
+   "type": "simple",
+   "measure": "entry_count",
+   "filter": "current_version_flag = true AND (verification_status IS NULL OR verification_status NOT IN ('REFUTED', 'ENTERED_IN_ERROR'))",
+   "desc": "Entries in force today, each counted once, without refuted or erroneous ones; the denominator of coding-quality rates per EHR."
+  },
+  {
+   "name": "internationally_coded_entry_count",
+   "type": "simple",
+   "measure": "entry_count",
+   "filter": "current_version_flag = true AND (verification_status IS NULL OR verification_status NOT IN ('REFUTED', 'ENTERED_IN_ERROR')) AND source_code_system IN ('SNOMED_CT', 'ICD_10', 'ICD_11', 'ICPC_2')",
+   "desc": "Valid entries recorded in an international terminology or classification (SNOMED CT, ICD-10, ICD-11 or ICPC-2)."
+  },
+  {
+   "name": "internationally_coded_entry_share",
+   "type": "ratio",
+   "numerator": "internationally_coded_entry_count",
+   "denominator": "valid_entry_count",
+   "desc": "Share of valid entries coded in an international system, by EHR and category; the headline of the coded problem list quality work."
+  },
+  {
+   "name": "free_text_entry_count",
+   "type": "simple",
+   "measure": "entry_count",
+   "filter": "current_version_flag = true AND (verification_status IS NULL OR verification_status NOT IN ('REFUTED', 'ENTERED_IN_ERROR')) AND source_code_system = 'FREE_TEXT'",
+   "desc": "Valid entries recorded as free text only; each one is missing from coded lists, indicators and cohorts until a clinician or coder codes it."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "ehr_problem_entries_single_current_version",
+   "type": "accuracy",
+   "selector": "problem_entry_id,changed_at,change_type,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each problem_entry_id has at most one version with current_version_flag = true, it is the latest by changed_at and it is not a DELETE; otherwise entries are counted twice or vanish from DP118."
+  },
+  {
+   "id": "ehr_problem_entries_coding_consistent",
+   "type": "accuracy",
+   "selector": "source_code_system,source_code,condition_terminology_code_id,condition_category,encounter_id",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "On current versions FREE_TEXT entries have no source_code and no condition_terminology_code_id, coded entries have a source_code, and ENCOUNTER_DIAGNOSIS entries name an encounter_id; a breach points at a feed mapping error."
+  }
+ ],
+ "ai_instructions": "CDC versions: filter current_version_flag = true; for a past date take each entry's latest version on or before it and drop DELETE rows. Exclude REFUTED and ENTERED_IN_ERROR. These are raw entries, one per EHR: never count conditions or patients with a condition here (use DP118). Patient, codes, onset and recorder are restricted: give counts by EHR, category and status and suppress small cells.",
+ "ai_questions": "What share of valid problem-list entries is coded in SNOMED CT, ICD-10, ICD-11 or ICPC-2, by source EHR? | How many encounter diagnoses were recorded as free text in October 2026, by source EHR? | How many problem and diagnosis entries were marked entered in error in the last 30 days, by source EHR?",
+ "ai_synonyms": "Raw Problem List Entries; EHR Diagnosis Entries; Source Problem Entries; Diagnosis Capture Log"
+}

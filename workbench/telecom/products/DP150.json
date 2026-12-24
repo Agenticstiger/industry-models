@@ -1,0 +1,284 @@
+{
+ "ref": "DP150",
+ "name": "Accounts Receivable Open Item Ledger",
+ "layer": "silver",
+ "schema_name": "billing_revenue",
+ "table": "accounts_receivable_open_item_ledger",
+ "domain": "Billing, Revenue and Collections",
+ "domain_code": "billing_revenue",
+ "subdomain": "Payments and Receivables",
+ "capability": "one open-item view of what each customer account owes, across bills, instalments and deposits",
+ "value_stream": "Revenue",
+ "owner_team": "tc-billing",
+ "grain": "One row per receivable item on a customer account (bill, credit note, instalment due, deposit held, unapplied payment, adjustment, write-off, recovery), with original and open amount as at the daily load, conformed across billing, payments and device credit.",
+ "description": "Every receivable item the operator holds against a customer account, in one ledger: bills and credit notes from billing, instalments from device credit, deposits, unapplied cash and refunds from payments, adjustments and write-offs, and recoveries. Each item carries its original and open amount, due date, days past due at the daily load, its dispute hold and the receivable control account it posts to. Ageing, days sales outstanding, dunning eligibility and the expected credit loss all start here.",
+ "business_value": "Without one open-item view across bills, instalments and deposits the operator cannot age what customers owe, decide who may be dunned, or provision the expected credit loss, so cash is chased from the wrong accounts and bad debt is found late.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "billing-operations",
+  "collections-operations",
+  "revenue-assurance-analysts",
+  "finance-controllers"
+ ],
+ "pii_readers": [
+  "billing-operations",
+  "collections-operations"
+ ],
+ "standards": [
+  "TM Forum TMF678 Customer Bill Management",
+  "IFRS 9 Financial Instruments"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "Billing, payments, device credit and dispute bronze records -> DP150 -> DP153, DP154, DP164, DP418; also read by DP163, DP165, DP514",
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that rebuilds the open-item ledger from the current versions of the invoice (DP130), payment (DP148), instalment (DP511), adjustment (DP134) and dispute (DP132) records: it signs each item, nets credit notes against bills, applies payments and credits to open items as the cash application module allocated them (DP145, reversals netted), keeps the unallocated rest of each payment as unapplied cash, sets the dispute hold and ages open items from their due dates.",
+ "consumes": [
+  [
+   "DP145",
+   "Allocations and reversals of payments and credits to bills and instalments, which set each item's open amount and the unapplied cash left on each payment"
+  ],
+  [
+   "DP132",
+   "Open bill disputes (OPEN or UNDER_REVIEW) that hold an item from dunning (in_dispute_flag)"
+  ],
+  [
+   "DP134",
+   "Credit notes, adjustments and write-offs posted against a bill or account (APPROVED or POSTED only)"
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "partition_by": [
+  "document_date"
+ ],
+ "columns": [
+  {
+   "name": "ar_item_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ARI-[0-9]{12}$",
+   "desc": "Key of one receivable item, derived by the ledger build from the item's source record and never reused; ARI and twelve digits",
+   "bd": "The reference collections, dunning and the provision cite for one receivable, whether it is a bill, an instalment or unapplied cash.",
+   "example": "ARI-000481234401",
+   "syn": "receivable item id; open item id; AR item key"
+  },
+  {
+   "name": "customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.customer_account_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Account Register (DP001) key of the account that owes or is owed the item",
+   "bd": "The debtor against which the item is worked; a consumer account identifies a person, so every view is restricted.",
+   "example": "TEL-ACC-00081234",
+   "syn": "billing account; debtor account"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP008.legal_entity_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Legal Entity Register (DP008) key of the entity the item is owed to",
+   "bd": "Ageing and the provision are reported per legal entity, so each entity's receivables reconcile to its own ledger.",
+   "example": "LE-ES-01",
+   "syn": "entity owed; creditor entity"
+  },
+  {
+   "name": "item_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INVOICE",
+    "CREDIT_NOTE",
+    "INSTALMENT",
+    "DEPOSIT",
+    "UNAPPLIED_CASH",
+    "ADJUSTMENT",
+    "WRITE_OFF",
+    "RECOVERY"
+   ],
+   "desc": "Kind of receivable: INVOICE, CREDIT_NOTE, INSTALMENT, DEPOSIT, UNAPPLIED_CASH, ADJUSTMENT, WRITE_OFF or RECOVERY",
+   "bd": "Only INVOICE and INSTALMENT items age towards dunning and DSO; the others adjust, hold or recover money and are reported apart.",
+   "example": "INVOICE",
+   "syn": "item class; receivable type"
+  },
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "fk": "DP130.invoice_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Invoice Register (DP130) key of the bill or credit note this item is; null for items that are not bills",
+   "bd": "Links the receivable to the bill the customer received, so a dispute or a credit note is matched to the right amount.",
+   "example": "INV-2026-11-004482117",
+   "syn": "bill id; credit note id"
+  },
+  {
+   "name": "device_instalment_id",
+   "type": "STRING",
+   "fk": "DP511.device_instalment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Device Credit Instalment Schedule (DP511) key of the instalment this item is; null for items that are not instalments",
+   "bd": "Puts a device instalment in the same ageing and dunning queue as a bill, so device credit arrears are not chased separately.",
+   "example": "DFA-0000418823-07",
+   "syn": "instalment id"
+  },
+  {
+   "name": "payment_id",
+   "type": "STRING",
+   "fk": "DP148.payment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Payment Register (DP148) key of the payment or refund this item is, where the item is unapplied cash or a refund",
+   "bd": "Traces cash that has arrived but is not yet matched to a bill, which is the first thing to clear before dunning a customer.",
+   "example": "PAY-2026-11-00048821",
+   "syn": "payment reference; cash id"
+  },
+  {
+   "name": "document_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the receivable item was raised: the bill, instalment, deposit, adjustment or payment date",
+   "bd": "Dates the item for ageing and DSO, and is the date the open-item ledger is partitioned by.",
+   "example": "2026-11-05",
+   "syn": "item date; raised date"
+  },
+  {
+   "name": "due_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the item falls due for payment; null for items with no payment due, such as unapplied cash",
+   "bd": "Starts the ageing clock: an item is overdue only after this date, which is what dunning eligibility depends on.",
+   "example": "2026-11-25",
+   "syn": "payment due date"
+  },
+  {
+   "name": "original_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Amount of the item in euro when it was raised, signed: credit notes, refunds and write-offs carry a negative amount",
+   "bd": "The value the customer was charged or credited, which is the figure reconciled to the bill and the ledger.",
+   "example": "49.99",
+   "syn": "original amount; raised amount"
+  },
+  {
+   "name": "open_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Amount of the item still open in euro at the daily load, signed in the same way as the original amount; 0.00 once settled",
+   "bd": "What is still owed or still to be applied to this account, which sets the dunning amount and the provision.",
+   "example": "49.99",
+   "syn": "open balance; outstanding amount"
+  },
+  {
+   "name": "days_past_due",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "days past due are never negative",
+   "desc": "Calendar days between the due date and the daily load date for an open item that is past due; 0 when not overdue",
+   "bd": "Sets the ageing band that decides the dunning step and the provision rate for the item.",
+   "example": "12",
+   "syn": "days overdue; ageing days"
+  },
+  {
+   "name": "in_dispute_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True where the open amount is held by an open bill dispute: DP132 OPEN or UNDER_REVIEW on the bill, or DP130 disputed_amount_eur above zero on its current version",
+   "bd": "A disputed amount is held from dunning; counting it as overdue would send a customer a reminder for a bill they are contesting.",
+   "example": "false",
+   "syn": "disputed flag; held flag"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP143.gl_account_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "General Ledger Account Register (DP143) key of the receivable control account the item posts to",
+   "bd": "Lets the ledger's open items reconcile to the receivable control account at each close.",
+   "example": "GL-120100",
+   "syn": "control account; receivable account"
+  }
+ ],
+ "measures": [
+  {
+   "name": "item_count",
+   "agg": "count_distinct",
+   "expr": "ar_item_id",
+   "desc": "Count of distinct receivable items in the ledger on one load date."
+  },
+  {
+   "name": "original_amount_total",
+   "agg": "sum",
+   "expr": "original_amount_eur",
+   "desc": "Euro raised on the items in the ledger, signed; a flow across items, summed for one document date range."
+  },
+  {
+   "name": "open_amount_total",
+   "agg": "sum",
+   "expr": "open_amount_eur",
+   "desc": "Euro still open across items at the last daily load; the ledger holds one row per item, so it sums across items and document dates (the history of balances is DP153)."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_receivable_eur",
+   "type": "simple",
+   "measure": "open_amount_total",
+   "filter": "item_type IN ('INVOICE', 'INSTALMENT')",
+   "desc": "Open bills and instalments at the daily load: the receivable that ageing, DSO and dunning work from."
+  },
+  {
+   "name": "overdue_receivable_eur",
+   "type": "simple",
+   "measure": "open_amount_total",
+   "filter": "item_type IN ('INVOICE', 'INSTALMENT') AND days_past_due > 0",
+   "desc": "Open bills and instalments past their due date at the daily load, before any dispute hold is removed."
+  },
+  {
+   "name": "disputed_item_count",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "in_dispute_flag = true",
+   "desc": "Items held by a bill dispute or compensation case, which dunning must not chase."
+  },
+  {
+   "name": "overdue_receivable_ratio",
+   "type": "ratio",
+   "numerator": "overdue_receivable_eur",
+   "denominator": "open_receivable_eur",
+   "desc": "Share of open bills and instalments that are past due at the daily load, a rate and never summed."
+  }
+ ],
+ "ai_instructions": "One row per receivable item as at the last daily load (the table is rebuilt each day): sum open amounts across items and document dates, and read balance history from DP153. Net credit notes against bills. Items belong to personal accounts: report totals by item type, legal entity and ageing band, not one account.",
+ "ai_questions": "What is the open receivable on bills and instalments at the latest load, by legal entity? | How many items are held by a bill dispute and so excluded from dunning? | What share of open bills and instalments is past its due date today?",
+ "ai_synonyms": "Open Item Ledger; Receivables Ledger; AR Sub-ledger; Open Receivables Register"
+}

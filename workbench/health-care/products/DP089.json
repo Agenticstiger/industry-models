@@ -1,0 +1,326 @@
+{
+ "ref": "DP089",
+ "name": "ED Patient Flow Agent View",
+ "layer": "gold",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Emergency Department Operations",
+ "schema_name": "emergency",
+ "table": "ed_patient_flow_agent_view",
+ "capability": "one live row per emergency patient showing what each is waiting for",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per patient currently in an emergency department, refreshed every few minutes (as_of_ts), role-masked for the viewing team or agent",
+ "description": "Live view of every patient now in an emergency department: one row per attendance with its arrival, minutes since arrival, minutes to the next time-standard threshold, acuity, the stage it waits at, pending orders, boarding minutes and latest early warning score. Built continuously from attendance, tracking, boarding, order and result data. Patients with a DP022 segment label in force are left out without notice, so no flag shows a restriction. Flow staff and agents read it; the patient identifier is role-masked.",
+ "business_value": "Flow coordinators learn which patient waits for a bed, a clinician or a result only by walking the floor, so a four-hour breach is seen late. One row per patient, refreshed every few minutes, lets them act before the threshold passes.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "emergency-department-teams",
+  "bed-managers",
+  "ambulance-control",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "emergency-department-teams",
+  "bed-managers"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Encounter",
+  "Regulation (EU) 2016/679 (GDPR) Article 9",
+  "Regulation (EU) 2024/1689 (AI Act) Article 26(2)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, continuous Spark Structured Streaming over the attendance, tracking, boarding, order and result products)",
+ "taxonomy_lineage": "DP085, DP076, DP083, DP170, DP185, DP114, DP022 -> DP089 -> emergency flow coordinators and AI agents (ed-crowding-early-warning use case)",
+ "sectors": [
+  "hospitals",
+  "emergency"
+ ],
+ "derived": true,
+ "build_sql": "APPLY CHANGES INTO hc_gold.emergency.ed_patient_flow_agent_view\nFROM (\n  SELECT v.* FROM (\n    SELECT emergency_attendance_id, changed_at AS trigger_at FROM STREAM(hc_silver.emergency.emergency_care_attendance_record)\n    UNION ALL SELECT concat('EA-', substr(encounter_id, 4)), event_ts FROM STREAM(hc_bronze.emergency.emergency_department_tracking_events)\n    UNION ALL SELECT emergency_attendance_id, _ingested_at FROM STREAM(hc_silver.emergency.ed_boarding_and_corridor_care_episodes)\n    UNION ALL SELECT concat('EA-', substr(encounter_id, 4)), changed_at FROM STREAM(hc_bronze.diagnostics.clinical_order_register)\n    UNION ALL SELECT concat('EA-', substr(encounter_id, 4)), _ingested_at FROM STREAM(hc_silver.diagnostics.diagnostic_report_register)\n    UNION ALL SELECT concat('EA-', substr(encounter_id, 4)), _ingested_at FROM STREAM(hc_bronze.clinical.vital_signs_early_warning_score_record)\n    UNION ALL SELECT a.emergency_attendance_id, s._ingested_at\n      FROM STREAM(hc_silver.patient.sensitive_record_segment_register) s\n      JOIN hc_silver.emergency.emergency_care_attendance_record a\n        ON a.patient_id = s.patient_id AND a.departure_ts IS NULL\n  ) AS trg,\n  LATERAL build_ed_flow_row(trg.emergency_attendance_id, trg.trigger_at, 'EDFLOW-2026.4') AS v\n  WHERE trg.emergency_attendance_id IS NOT NULL\n)\nKEYS (emergency_attendance_id)\nAPPLY AS DELETE WHEN row_operation = 'DELETE'\nSEQUENCE BY as_of_ts\nCOLUMNS * EXCEPT (row_operation)\nSTORED AS SCD TYPE 1",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks (APPLY CHANGES, SCD type 1): any change to an attendance, a tracking event, a boarding episode, an order, a diagnostic report, an observation set or a DP022 segment label of a patient now in the department re-derives that attendance's row. Tracking events, orders, reports and observations carry the encounter_id, mapped to the attendance key (EA- plus the encounter's 11 digits, as DP085 mints it); labels are matched by patient_id. An attendance with a DP022 label in force is left out of this view, whatever the label; no row or flag records it. A departed attendance deletes its row. Minutes are counted from arrival_ts to as_of_ts.",
+ "consumes": [
+  [
+   "DP085",
+   "Attendance rows: arrival, acuity, department type and time in department, the row's key."
+  ],
+  [
+   "DP076",
+   "Tracking events: current location and corridor status of the patient."
+  ],
+  [
+   "DP083",
+   "Boarding episodes: boarding minutes and the stage of the admission decision."
+  ],
+  [
+   "DP170",
+   "Clinical orders: pending orders without results for each attendance."
+  ],
+  [
+   "DP185",
+   "Diagnostic reports: whether a result is still awaited."
+  ],
+  [
+   "DP022",
+   "Sensitive record segment labels: attendances with a label in force are left out."
+  ],
+  [
+   "DP114",
+   "Vital signs and early warning scores: the latest score recorded on the attendance's encounter."
+  ]
+ ],
+ "unique": [
+  "emergency_attendance_id"
+ ],
+ "columns": [
+  {
+   "name": "emergency_attendance_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Emergency attendance key (DP085) of the patient the row describes; one row per attendance now in an emergency department",
+   "bd": "The key a flow coordinator or agent counts by; one attendance is one patient in the department, so it is never counted twice.",
+   "example": "EA-20261118204",
+   "syn": "attendance id; ED attendance key",
+   "pk": true,
+   "fk": "DP085.emergency_attendance_id",
+   "regex": "^EA-[0-9]{11}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "as_of_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the streaming build last rewrote the row, on the latest change to any input",
+   "bd": "Shows how current the flow picture is; a bed or result read from an older refresh is confirmed in the source before a decision.",
+   "example": "2026-11-18T09:14:00Z",
+   "syn": "refresh time; as-of time",
+   "tdim": true,
+   "granularity": "hour"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Master Patient Index (DP010) key of the patient on the attendance, role-masked for the viewing team",
+   "bd": "Lets the team act on the named patient; AI agents never receive it and answer with counts only.",
+   "example": "PT-0004823117",
+   "syn": "patient; EMPI id",
+   "fk": "DP010.patient_id",
+   "regex": "^PT-[0-9]{10}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Organisation Register (DP006) key of the emergency department the patient is in",
+   "bd": "Each department reports its own flow; the hospital roll-up comes from the organisation hierarchy.",
+   "example": "ORG-000147",
+   "syn": "department; ED organisation",
+   "fk": "DP006.organisation_id",
+   "regex": "^ORG-[0-9]{6}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Care Location Register (DP001) key of the zone or space the patient is in now, from the latest tracking event",
+   "bd": "Shows where the patient is waiting, such as the majors or minors zone or a corridor space; a place is not personal data.",
+   "example": "LOC-0021450",
+   "syn": "current location; current zone; space",
+   "fk": "DP001.location_id",
+   "regex": "^LOC-[0-9]{7}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "department_type",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Designation of the department: full ED, single-specialty ED, urgent treatment centre or minor injury unit (DP085 code list)",
+   "bd": "Departments are compared only with their own kind, since a treatment centre meets a four-hour standard more easily than a full ED.",
+   "example": "FULL_ED",
+   "syn": "ED type; department designation",
+   "dim": true,
+   "enum": [
+    "FULL_ED",
+    "SINGLE_SPECIALTY_ED",
+    "URGENT_TREATMENT_CENTRE",
+    "MINOR_INJURY_UNIT"
+   ]
+  },
+  {
+   "name": "arrival_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the patient arrived at the emergency department (DP085 arrival_ts)",
+   "bd": "The clock every time standard runs from, counted from arrival and not from the decision to admit.",
+   "example": "2026-11-18T03:47:00Z",
+   "syn": "arrival time; arrival clock"
+  },
+  {
+   "name": "minutes_since_arrival",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Whole minutes from arrival_ts to as_of_ts for an attendance still in the department",
+   "bd": "The time the patient has already waited; a count above 240 has passed the four-hour standard.",
+   "example": "87",
+   "syn": "minutes in department; current stay",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative"
+  },
+  {
+   "name": "minutes_to_next_breach",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Whole minutes from as_of_ts to the next of the 4, 12 and 24-hour thresholds used by DP091; null once the patient has passed 24 hours",
+   "bd": "Shows how long a flow coordinator has before the next time standard is breached for this patient.",
+   "example": "153",
+   "syn": "minutes to breach; minutes to next threshold",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative"
+  },
+  {
+   "name": "acuity_level",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Latest acuity level from triage, 1 (most urgent) to 5 (least urgent), as DP085 holds it",
+   "bd": "The most urgent patients are seen first; a patient's acuity moves with each reassessment, so the latest value is shown.",
+   "example": "2",
+   "syn": "acuity; triage category",
+   "range": ">= 1 AND <= 5",
+   "range_msg": "Acuity runs from 1 to 5"
+  },
+  {
+   "name": "awaiting_stage",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Stage the attendance waits at: TRIAGE, CLINICIAN, RESULTS, SPECIALTY_REVIEW, BED or TRANSPORT",
+   "bd": "Tells the coordinator which team must act next: a clinician, a result, a specialty or a bed.",
+   "example": "BED",
+   "syn": "waiting stage; awaiting; wait reason",
+   "dim": true,
+   "enum": [
+    "TRIAGE",
+    "CLINICIAN",
+    "RESULTS",
+    "SPECIALTY_REVIEW",
+    "BED",
+    "TRANSPORT"
+   ]
+  },
+  {
+   "name": "pending_orders_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Count of clinical orders placed on the attendance's encounter that have no result yet (DP170 current status ACTIVE or ON_HOLD)",
+   "bd": "Each open order is a result the patient still waits for, so a high count explains a long stay.",
+   "example": "2",
+   "syn": "open orders; orders without results",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "boarding_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Whole minutes since the decision to admit, while the patient waits for an inpatient bed (DP083)",
+   "bd": "Boarding minutes show the hospital's bed shortage at the door: they are the time the department holds the admitted patient.",
+   "example": "593",
+   "syn": "boarding time; minutes since admit decision",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative"
+  },
+  {
+   "name": "latest_early_warning_score",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "phi",
+   "desc": "Latest aggregate early warning score recorded on this attendance's encounter, from the vital signs record (DP114); null when no full set of observations was taken",
+   "bd": "A rising score is the first sign of deterioration; the team reviews the patient before the next obs round.",
+   "example": "5",
+   "syn": "EWS; early warning score; NEWS",
+   "range": ">= 0",
+   "range_msg": "A score cannot be negative"
+  }
+ ],
+ "measures": [
+  {
+   "name": "attendances_in_department",
+   "agg": "count_distinct",
+   "expr": "emergency_attendance_id",
+   "desc": "Distinct attendances in the department at as_of_ts; a stock, so it is never added across refreshes."
+  },
+  {
+   "name": "pending_orders_total",
+   "agg": "sum",
+   "expr": "pending_orders_count",
+   "non_additive": true,
+   "desc": "Open orders without results across the attendances in the selection at as_of_ts."
+  },
+  {
+   "name": "boarding_minutes_total",
+   "agg": "sum",
+   "expr": "boarding_minutes",
+   "non_additive": true,
+   "desc": "Boarding minutes summed over the boarders in the selection at as_of_ts."
+  },
+  {
+   "name": "mean_minutes_since_arrival",
+   "agg": "avg",
+   "expr": "minutes_since_arrival",
+   "desc": "Average minutes in the department for the attendances in the selection at as_of_ts."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "patients_in_department",
+   "type": "simple",
+   "measure": "attendances_in_department",
+   "desc": "Patients in an emergency department now, across the selected departments."
+  },
+  {
+   "name": "patients_awaiting_bed",
+   "type": "simple",
+   "measure": "attendances_in_department",
+   "filter": "awaiting_stage = 'BED'",
+   "desc": "Patients now waiting for an inpatient bed after the admission decision; the boarding queue."
+  },
+  {
+   "name": "patients_over_4_hours",
+   "type": "simple",
+   "measure": "attendances_in_department",
+   "filter": "minutes_since_arrival > 240",
+   "desc": "Patients who have been in the department for more than 240 minutes from arrival, now."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "ed_patient_flow_minutes_match_clock",
+   "type": "accuracy",
+   "selector": "as_of_ts,arrival_ts,minutes_since_arrival",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "minutes_since_arrival equals the whole minutes from arrival_ts to as_of_ts; a gap means the flow clock and the attendance record disagree."
+  }
+ ],
+ "ai_instructions": "One row per attendance now in an emergency department at as_of_ts; read the latest as_of_ts only. Count attendances with count_distinct. Never sum a stock across refreshes or average shares. No patient_id or health column is shown to agents; count by department type and stage, and suppress counts below 10.",
+ "ai_questions": "How many patients are in an emergency department right now, by department type? | How many patients are waiting for an inpatient bed at each emergency department right now? | How many patients have been in an emergency department for more than four hours, by department type?",
+ "ai_synonyms": "ED Flow View; Emergency Patient Flow Agent View; ED Live Flow; Emergency Department Patient Flow"
+}

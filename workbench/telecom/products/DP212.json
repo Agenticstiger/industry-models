@@ -1,0 +1,304 @@
+{
+ "ref": "DP212",
+ "name": "Service Order Register",
+ "layer": "bronze",
+ "schema_name": "service",
+ "table": "service_order_register",
+ "domain": "Service Fulfilment, Inventory and Field Work",
+ "domain_code": "service",
+ "subdomain": "Service Qualification, Ordering and Activation",
+ "capability": "book of record of service orders from decomposition to completion",
+ "value_stream": "Service",
+ "owner_team": "tc-service",
+ "grain": "One row per service order version (TMF641 ServiceOrder) as committed by CDC in service order management; current_version_flag marks each order's latest state.",
+ "description": "Every service order that service order management receives or raises: orders decomposed from a customer's product order, inbound wholesale access orders, technology migrations and network changes, with origin, TMF641 state, order date, the start and completion dates agreed, the current forecast, completion, cancellation reason and any partner order reference. Order items, milestones, work orders, appointments, fallout cases and supply-time KPIs join on service_order_id.",
+ "business_value": "Without it late business circuits surface only when the customer escalates, fallout is found by hand, and the operator cannot evidence agreed and actual delivery dates when a regulator or customer disputes a delay or a late-start compensation claim.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P7Y",
+ "refresh": "streaming",
+ "consumers": [
+  "service-operations",
+  "service-delivery-managers",
+  "wholesale-managers",
+  "regulatory-affairs",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum TMF641 Service Ordering",
+  "Directive (EU) 2018/1972 (EECC) Article 104 and Annex X",
+  "Directive (EU) 2018/1972 (EECC) Article 106"
+ ],
+ "topic": "telco.som.service-order.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "Service order management and orchestration (CDC over Redpanda)",
+ "taxonomy_lineage": "Service order management -> DP212 -> DP198, DP202, DP210, DP211, DP219, DP220, DP409, DP481, DP519 and DP197 (last changing order); also read by DP060, DP218, DP229, DP533",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business",
+  "wholesale",
+  "iot"
+ ],
+ "unique": [
+  "service_order_id",
+  "changed_at"
+ ],
+ "columns": [
+  {
+   "name": "service_order_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SORD-[0-9]{8}-[0-9]{7}$",
+   "desc": "Service order key minted by service order management when the order is accepted (TMF641 ServiceOrder.id): SORD-, creation date YYYYMMDD and a seven-digit daily sequence; never reused",
+   "bd": "The key every order item, activation task, milestone, work order and fallout case carries; a resubmission after a rejection is a new id, so rejected attempts stay countable.",
+   "example": "SORD-20261201-0004412",
+   "syn": "service order number; SOM order id; TMF641 order id"
+  },
+  {
+   "name": "product_order_id",
+   "type": "STRING",
+   "fk": "DP048.product_order_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Product Order Register (DP048) key of the customer order this service order was decomposed from; null for migration, network-change and most inbound wholesale orders",
+   "bd": "Ties delivery back to the sale so order-to-activate time and fallout read per customer order; one product order often yields several service orders, one per platform.",
+   "example": "PORD-20261201-0004821",
+   "syn": "customer order; product order id"
+  },
+  {
+   "name": "order_origin_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CUSTOMER_ORDER",
+    "WHOLESALE_INBOUND",
+    "MIGRATION",
+    "NETWORK_CHANGE"
+   ],
+   "desc": "Why the order exists: CUSTOMER_ORDER (decomposed from a retail or business product order), WHOLESALE_INBOUND (an access seeker's order), MIGRATION (technology move) or NETWORK_CHANGE",
+   "bd": "On-time and supply-time KPIs count CUSTOMER_ORDER and WHOLESALE_INBOUND orders only; migrations and network changes run to programme dates and would distort them.",
+   "example": "CUSTOMER_ORDER",
+   "syn": "order origin; order source"
+  },
+  {
+   "name": "service_order_state",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACKNOWLEDGED",
+    "REJECTED",
+    "PENDING",
+    "HELD",
+    "IN_PROGRESS",
+    "CANCELLED",
+    "COMPLETED",
+    "FAILED",
+    "PARTIAL"
+   ],
+   "desc": "TMF641 ServiceOrder state in this version: ACKNOWLEDGED, REJECTED, PENDING, HELD, IN_PROGRESS, CANCELLED, COMPLETED, FAILED or PARTIAL",
+   "bd": "ACKNOWLEDGED to IN_PROGRESS are open; COMPLETED is delivered; PARTIAL, FAILED and REJECTED (failed validation, resubmitted under a new id) are fallout to fix; CANCELLED was withdrawn before delivery.",
+   "example": "IN_PROGRESS",
+   "syn": "order status; SOM state"
+  },
+  {
+   "name": "order_date",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the service order was received and accepted by service order management (TMF641 orderDate)",
+   "bd": "Start of service delivery after the sale; set against the product order's order_date it shows the days lost in decomposition before any network work starts.",
+   "example": "2026-12-01T10:44:03Z",
+   "syn": "order received time; SOM order date"
+  },
+  {
+   "name": "requested_start_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Earliest date the service may be started (TMF641 requestedStartDate), such as an agreed port or move date; null when as soon as possible",
+   "bd": "Separates future-dated orders from late ones: an order waiting for its requested start is not in jeopardy and stays out of open-order ageing.",
+   "example": "2026-12-09",
+   "syn": "requested start; earliest start date"
+  },
+  {
+   "name": "requested_completion_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Completion date agreed with the customer or access seeker (TMF641 requestedCompletionDate) as last agreed; earlier agreed dates stay in prior versions",
+   "bd": "The promise every on-time measure tests against, and the date that evidences installation and switching commitments when a customer or regulator disputes a delay.",
+   "example": "2026-12-12",
+   "syn": "agreed date; customer required by date; committed date"
+  },
+  {
+   "name": "expected_completion_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Current forecast completion date from service order management (TMF641 expectedCompletionDate), moved as milestones slip",
+   "bd": "Raises jeopardy before the agreed date is missed: an expected date beyond the requested one marks a late order the delivery team can still rescue.",
+   "example": "2026-12-15",
+   "syn": "forecast completion; expected date"
+  },
+  {
+   "name": "completion_date",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the order was delivered (TMF641 completionDate), set only on COMPLETED and PARTIAL versions",
+   "bd": "End of service delivery for on-time and supply-time measures; against the agreed date it decides whether a late-start compensation clock ran and for how many days.",
+   "example": "2026-12-11T15:20:47Z",
+   "syn": "completed at; delivery time"
+  },
+  {
+   "name": "cancellation_reason_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "Reason code recorded when the order was cancelled or rejected (TMF641 cancellationReason), from the operator's fulfilment reason catalogue; null otherwise",
+   "bd": "Shows which orders were lost to the customer withdrawing, to no network capacity or to a failed qualification: the levers on orders abandoned before activation.",
+   "example": "NO_NETWORK_CAPACITY",
+   "syn": "cancellation reason; rejection reason"
+  },
+  {
+   "name": "external_order_ref",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Order reference at a wholesale access provider for off-net access, or the access seeker's own reference on WHOLESALE_INBOUND orders; null otherwise",
+   "bd": "Lets delivery teams chase a supplier's order and match its milestone messages, the step where many late business circuits stall.",
+   "example": "WAO-2026-0081734",
+   "syn": "partner order reference; external order id"
+  },
+  {
+   "name": "member_state_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "country_code",
+   "regex": "^[A-Z]{2}$",
+   "desc": "ISO 3166-1 alpha-2 code of the EU member state in which the ordered service is provided",
+   "bd": "Supply-time returns, switching rules and compensation amounts are national, so on-time and fallout figures are reported per member state.",
+   "example": "ES",
+   "syn": "country of provision; market"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation service order management emitted for this version of the service order",
+   "bd": "Rebuilds the order book on any date; orders end as COMPLETED, PARTIAL, FAILED, REJECTED or CANCELLED, so a DELETE only retracts an order loaded in error.",
+   "example": "UPDATE",
+   "syn": "cdc op; change operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the change was committed in service order management",
+   "bd": "Orders same-day versions so the last committed change wins, and dates each hold, re-agreed date and state change that a delivery or compensation dispute turns on.",
+   "example": "2026-12-11T15:20:48Z",
+   "syn": "source commit time; change time"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the source change; the as-of date of the service order version and the partition key",
+   "bd": "Answers what the order book held on a given day: take each order's latest version on or before it. Orders are never counted across dates.",
+   "example": "2026-12-11",
+   "syn": "as of date; change date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest version of each service order that is not a DELETE; the landing job sets it false on every earlier version",
+   "bd": "Filter for today's order book: without it an order that went from ACKNOWLEDGED to IN_PROGRESS to COMPLETED is counted three times.",
+   "example": "true",
+   "syn": "current version; latest record"
+  }
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "measures": [
+  {
+   "name": "service_order_count",
+   "agg": "count_distinct",
+   "expr": "service_order_id",
+   "desc": "Count of distinct service orders; filter current_version_flag = true for each order's latest state."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "completed_with_agreed_date_order_count",
+   "type": "simple",
+   "measure": "service_order_count",
+   "filter": "current_version_flag = true AND service_order_state = 'COMPLETED' AND order_origin_code IN ('CUSTOMER_ORDER', 'WHOLESALE_INBOUND') AND requested_completion_date IS NOT NULL",
+   "desc": "Customer and wholesale service orders completed against an agreed date; the base of the on-time rate, filtered on completion_date for a period."
+  },
+  {
+   "name": "completed_on_time_order_count",
+   "type": "simple",
+   "measure": "service_order_count",
+   "filter": "current_version_flag = true AND service_order_state = 'COMPLETED' AND order_origin_code IN ('CUSTOMER_ORDER', 'WHOLESALE_INBOUND') AND requested_completion_date IS NOT NULL AND completion_date < DATEADD(day, 1, requested_completion_date)",
+   "desc": "Customer and wholesale service orders completed on or before the date last agreed with the customer or access seeker."
+  },
+  {
+   "name": "on_time_service_order_share",
+   "type": "ratio",
+   "numerator": "completed_on_time_order_count",
+   "denominator": "completed_with_agreed_date_order_count",
+   "desc": "Share of completed customer and wholesale service orders delivered by the agreed date, by origin and member state; the headline of business circuit on-time delivery."
+  },
+  {
+   "name": "fallout_service_order_count",
+   "type": "simple",
+   "measure": "service_order_count",
+   "filter": "current_version_flag = true AND service_order_state IN ('REJECTED', 'FAILED', 'PARTIAL')",
+   "desc": "Service orders that ended REJECTED, FAILED or PARTIAL and need manual repair or resubmission; the volume the order fallout desk works, by origin and member state."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "service_order_register_single_current_version",
+   "type": "accuracy",
+   "selector": "service_order_id,changed_at,change_type,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each service_order_id has at most one version with current_version_flag = true, it is the latest by changed_at and it is not a DELETE; otherwise orders are double counted or vanish from today's order book."
+  },
+  {
+   "id": "service_order_register_completion_time",
+   "type": "accuracy",
+   "selector": "service_order_state,completion_date,order_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On current versions COMPLETED and PARTIAL orders carry completion_date on or after order_date and every other state carries none, so on-time and supply-time figures read real delivery times."
+  }
+ ],
+ "ai_instructions": "CDC versions: filter current_version_flag = true for each order's latest state; for a past date take each order's latest version on or before it and drop DELETE rows. Judge on-time delivery on CUSTOMER_ORDER and WHOLESALE_INBOUND orders against requested_completion_date (earlier agreed dates are in prior versions). Count customer orders by product_order_id: one may have several service orders.",
+ "ai_questions": "What share of customer service orders completed in November 2026 were delivered by the agreed date? | How many service orders ended FAILED or PARTIAL last week, by member state? | Which open service orders have an expected completion date later than their requested completion date?",
+ "ai_synonyms": "Service Orders; SOM Orders; TMF641 Service Order Register; Fulfilment Orders"
+}

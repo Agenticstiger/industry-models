@@ -1,0 +1,737 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP447 | Devices, Supply Chain and Customer Equipment
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.devices_logistics.stock_on_hand_daily (Delta)
+# Lineage   : DP436, DP434, DP431, DP422, DP435 -> DP447 -> DP446, DP450, DP453; also read by DP451
+# Grain     : One row per stock location, device model, stock status and condition grade per snapshot_date
+# Standards : TM Forum SID Physical Resource; TM Forum TMF639 Resource Inventory Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_devices_logistics.stock_on_hand_daily_v1
+name: Stock on Hand Daily
+description: 'One row per stock location, device model, stock status and condition grade per snapshot date: how
+  many units are held, how many are on order, what they are worth at moving average cost, how old they are, how
+  many days of cover they give, and whether the model has passed its end of sale. It is built each morning by rolling
+  the stock movement ledger forward from the serialised unit records, so the position on any past day can be rebuilt
+  and a shortfall traced to its location.'
+domain: Devices, Supply Chain and Customer Equipment
+tags:
+- telecom
+- silver
+- domain-aggregated
+- devices-logistics
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp447
+  taxonomy-domain: devices_logistics
+  industry: telecom
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: tc-devices
+  business-value: Without a governed daily stock position, shops and planners order from different counts, a stock-out
+    is found at the till, and obsolete handsets are found only at year end, when their write-off is larger.
+  grain: One row per stock location, device model, stock status and condition grade per snapshot_date
+  consumers: supply-chain-managers, finance-analysts, ai-agents
+  generated-by: industry-models
+  standards: TM Forum SID Physical Resource; TM Forum TMF639 Resource Inventory Management
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-devices
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-devices'
+    oncall: tc-devices-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Devices, Supply Chain and Customer Equipment
+    subdomain: Stock and Serialised Equipment
+    businessCapability: hold one governed daily stock position per location, model and condition
+    valueStream: Resource
+exposes:
+- exposeId: stock_on_hand_daily
+  title: Stock on Hand Daily
+  description: 'Without a governed daily stock position, shops and planners order from different counts, a stock-out
+    is found at the till, and obsolete handsets are found only at year end, when their write-off is larger. Grain:
+    One row per stock location, device model, stock status and condition grade per snapshot_date'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - devices-logistics
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: devices_logistics
+      table: stock_on_hand_daily
+      region: eu-central-1
+      partitionBy:
+      - snapshot_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: stock_position_id
+      type: STRING
+      required: true
+      description: 'Surrogate key of one stock position: a hash of location, model, status, grade and snapshot date,
+        so a restated day replaces its own rows'
+      sensitivity: internal
+      businessName: Stock Position ID
+      businessDefinition: One key per position per day stops a restated stock count from adding a second line for
+        the same location, model and grade.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9a-f]{32}$
+        message: Value must match pattern ^[0-9a-f]{32}$
+      tags:
+      - primary-key
+      labels:
+        example: 9f3c2a71d4e84b1a8c6e0d52f7b19a3e
+        synonyms: position key; stock line key
+    - name: snapshot_date
+      type: DATE
+      required: true
+      description: Business day the position was closed at end of day
+      sensitivity: none
+      businessName: Snapshot Date
+      businessDefinition: Fixes which day's stock the figures describe, so planning, finance and the provision all
+        use one consistent date.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-18'
+        synonyms: as-of date; stock date
+    - name: stock_location_id
+      type: STRING
+      required: true
+      description: 'Stock location holding the units, from the Stock Location Register (DP435): a warehouse, depot,
+        store or van'
+      sensitivity: internal
+      businessName: Stock Location ID
+      businessDefinition: Places the stock where it sits, so a shortfall is chased at the store or van that is short,
+        not lost in the national total.
+      tags:
+      - foreign-key
+      labels:
+        example: SL-ES-00412
+        synonyms: location; stock location
+        references: bronze.tc_devices_logistics.stock_location_register_v1.stock_location_id
+    - name: device_model_id
+      type: STRING
+      required: true
+      description: Device model held, from the Device Model Catalogue (DP422)
+      sensitivity: internal
+      businessName: Device Model ID
+      businessDefinition: Shows whether a model is short, over-stocked or ageing, which is the basis for replenishment
+        and end-of-range decisions.
+      validationRules:
+      - type: regex
+        constraint: ^DM-[0-9]{7}$
+        message: Value must match pattern ^DM-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: DM-0004127
+        synonyms: model id; handset model
+        references: bronze.tc_devices_logistics.device_model_catalogue_v1.device_model_id
+    - name: stock_status_code
+      type: STRING
+      required: true
+      description: 'Status of the units: AVAILABLE for sale or install, RESERVED for an order, QUARANTINE on hold,
+        IN_TRANSIT between locations; derived from the lifecycle status in DP434'
+      sensitivity: internal
+      businessName: Stock Status Code
+      businessDefinition: Only AVAILABLE units can be sold or fitted, so this decides what counts toward a stock-out.
+      validationRules:
+      - type: enum
+        constraint: AVAILABLE,RESERVED,QUARANTINE,IN_TRANSIT
+        message: 'Value must be one of: AVAILABLE, RESERVED, QUARANTINE, IN_TRANSIT'
+      tags:
+      - dimension
+      labels:
+        example: AVAILABLE
+        synonyms: stock status; availability
+    - name: condition_grade_code
+      type: STRING
+      required: true
+      description: 'Condition grade of the units, using the grades of the Serialised Equipment Register (DP434):
+        NEW, GRADE_A, GRADE_B, GRADE_C or FAULTY'
+      sensitivity: internal
+      businessName: Condition Grade Code
+      businessDefinition: Separates new stock from refurbished grades, which are sold at different prices and to
+        different customers.
+      validationRules:
+      - type: enum
+        constraint: NEW,GRADE_A,GRADE_B,GRADE_C,FAULTY
+        message: 'Value must be one of: NEW, GRADE_A, GRADE_B, GRADE_C, FAULTY'
+      tags:
+      - dimension
+      labels:
+        example: GRADE_A
+        synonyms: condition grade; stock grade
+    - name: quantity_on_hand
+      type: INTEGER
+      required: true
+      description: Units physically held in this status, location, model and grade at the end of the snapshot date,
+        from the movement ledger (DP436) and the serialised units (DP434)
+      sensitivity: internal
+      businessName: Quantity On Hand
+      businessDefinition: The stock the operator can count, the figure planners compare with demand each day.
+      labels:
+        example: '128'
+        synonyms: units on hand; stock held
+    - name: quantity_on_order
+      type: INTEGER
+      required: false
+      description: 'Units still open on purchase order lines (DP431) due to this location by the snapshot date:
+        ordered quantity less the receipts posted against each line in DP436'
+      sensitivity: internal
+      businessName: Quantity On Order
+      businessDefinition: Shows stock already on its way, so a planner does not reorder what is already due.
+      labels:
+        example: '40'
+        synonyms: units on order; inbound units
+    - name: inventory_value_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Value of the units held at moving average cost, in euro
+      sensitivity: confidential
+      businessName: Inventory Value Eur
+      businessDefinition: The stock figure finance books, the basis of the inventory provision and of write-off
+        exposure.
+      labels:
+        example: '18304.00'
+        synonyms: stock value; inventory value
+    - name: average_age_days
+      type: INTEGER
+      required: false
+      description: Average days since receipt of the units held in this position; null when no units are held
+      sensitivity: internal
+      businessName: Average Age Days
+      businessDefinition: Shows how old the stock is, an early signal of obsolescence before it is written off.
+      labels:
+        example: '96'
+        synonyms: stock age; average age
+    - name: aged_over_180_days_quantity
+      type: INTEGER
+      required: false
+      description: Units held more than 180 days since receipt
+      sensitivity: internal
+      businessName: Aged Over 180 Days Quantity
+      businessDefinition: The stock most at risk of obsolescence, the figure the provision and the scrap decision
+        are set on.
+      labels:
+        example: '12'
+        synonyms: aged stock; units over 180 days
+    - name: days_of_cover
+      type: DECIMAL(9,2)
+      required: false
+      description: Units on hand divided by the trailing 28-day average daily issues; null where there were no issues
+      sensitivity: internal
+      businessName: Days Of Cover
+      businessDefinition: Shows how many days the position lasts at the current rate of use, so a store about to
+        run out is seen before it does.
+      labels:
+        example: '21.50'
+        synonyms: cover days; weeks of cover
+    - name: end_of_range_flag
+      type: BOOLEAN
+      required: true
+      description: True when the model's end-of-sale date in the Device Model Catalogue (DP422) has passed on the
+        snapshot date
+      sensitivity: internal
+      businessName: End Of Range Flag
+      businessDefinition: Flags stock of a model the operator no longer sells, which should be cleared, returned
+        or scrapped rather than sold at full price.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: end of range; end of sale flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: stock_on_hand_daily_key_unique
+        type: uniqueness
+        selector: stock_position_id,stock_location_id,device_model_id,stock_status_code,condition_grade_code,snapshot_date
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (stock_position_id, stock_location_id, device_model_id, stock_status_code, condition_grade_code,
+          snapshot_date) must be unique per record.
+      - id: stock_on_hand_daily_required_complete
+        type: completeness
+        selector: snapshot_date,stock_location_id,device_model_id,stock_status_code,condition_grade_code,quantity_on_hand,end_of_range_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: stock_on_hand_daily_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: stock_on_hand_daily_stock_position_id_valid
+        type: valid_values
+        selector: stock_position_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9a-f]{32}$.
+      - id: stock_on_hand_daily_device_model_id_valid
+        type: valid_values
+        selector: device_model_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^DM-[0-9]{7}$.
+      - id: stock_on_hand_daily_stock_status_code_valid
+        type: valid_values
+        selector: stock_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AVAILABLE, RESERVED, QUARANTINE, IN_TRANSIT.'
+      - id: stock_on_hand_daily_condition_grade_code_valid
+        type: valid_values
+        selector: condition_grade_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NEW, GRADE_A, GRADE_B, GRADE_C, FAULTY.'
+      - id: stock_on_hand_daily_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: stock_on_hand_daily_stock_location_id_ref
+        type: valid_values
+        selector: stock_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null stock_location_id must exist in Stock Location Register (DP435).
+      - id: stock_on_hand_daily_device_model_id_ref
+        type: valid_values
+        selector: device_model_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null device_model_id must exist in Device Model Catalogue (DP422).
+      - id: stock_on_hand_non_negative
+        type: accuracy
+        selector: quantity_on_hand
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: quantity_on_hand is zero or more on every row; a negative count means a movement was posted
+          twice or not at all.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-devices
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-supply-chain-managers
+      - group:tc-finance-analysts
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-devices_logistics-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Hold one governed daily stock position per location, model and condition within the Devices,
+        Supply Chain and Customer Equipment domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: stock_on_hand_daily_semantic_model
+    description: 'Business semantics of Stock on Hand Daily (DP447) for analysts, BI tools and AI agents. Grain:
+      One row per stock location, device model, stock status and condition grade per snapshot_date Exports to an
+      Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: snapshot_date
+    entities:
+    - name: stock_position_id
+      type: primary
+      expr: stock_position_id
+      description: Primary key. One row per stock location, device model, stock status and condition grade per snapshot_date
+    - name: stock_location_id
+      type: foreign
+      expr: stock_location_id
+      description: 'References Stock Location Register (DP435); joins to its primary entity of the same name. Stock
+        location holding the units, from the Stock Location Register (DP435): a warehouse, depot, store or van'
+    - name: device_model_id
+      type: foreign
+      expr: device_model_id
+      description: References Device Model Catalogue (DP422); joins to its primary entity of the same name. Device
+        model held, from the Device Model Catalogue (DP422)
+    dimensions:
+    - name: snapshot_date
+      type: time
+      expr: snapshot_date
+      description: Business day the position was closed at end of day
+      typeParams:
+        timeGranularity: day
+    - name: stock_status_code
+      type: categorical
+      expr: stock_status_code
+      description: 'Status of the units: AVAILABLE for sale or install, RESERVED for an order, QUARANTINE on hold,
+        IN_TRANSIT between locations; derived from the lifecycle status in DP434'
+    - name: condition_grade_code
+      type: categorical
+      expr: condition_grade_code
+      description: 'Condition grade of the units, using the grades of the Serialised Equipment Register (DP434):
+        NEW, GRADE_A, GRADE_B, GRADE_C or FAULTY'
+    - name: end_of_range_flag
+      type: categorical
+      expr: end_of_range_flag
+      description: True when the model's end-of-sale date in the Device Model Catalogue (DP422) has passed on the
+        snapshot date
+    measures:
+    - name: units_on_hand
+      description: Units held across the selected positions on one snapshot date. A stock, so it is never summed
+        across dates.
+      agg: sum
+      expr: quantity_on_hand
+      createMetric: false
+      aggTimeDimension: snapshot_date
+      nonAdditiveDimension:
+        name: snapshot_date
+        windowChoice: max
+    - name: units_on_order
+      description: Units on open purchase order lines across the selected positions on one snapshot date. Not stock,
+        so never added to units on hand.
+      agg: sum
+      expr: quantity_on_order
+      createMetric: false
+      aggTimeDimension: snapshot_date
+      nonAdditiveDimension:
+        name: snapshot_date
+        windowChoice: max
+    - name: inventory_value_eur
+      description: Inventory value at moving average cost across the selected positions on one snapshot date, in
+        euro.
+      agg: sum
+      expr: inventory_value_eur
+      createMetric: false
+      aggTimeDimension: snapshot_date
+      nonAdditiveDimension:
+        name: snapshot_date
+        windowChoice: max
+    - name: aged_over_180_days_units
+      description: Units older than 180 days across the selected positions on one snapshot date.
+      agg: sum
+      expr: aged_over_180_days_quantity
+      createMetric: false
+      aggTimeDimension: snapshot_date
+      nonAdditiveDimension:
+        name: snapshot_date
+        windowChoice: max
+    metrics:
+    - name: available_unit_count
+      description: Units that can be sold or fitted today, across all grades.
+      type: simple
+      measure: units_on_hand
+      filter: stock_status_code = 'AVAILABLE'
+      owner: tc-devices
+    - name: available_refurbished_unit_count
+      description: Sellable refurbished units across the grades A, B and C.
+      type: simple
+      measure: units_on_hand
+      filter: stock_status_code = 'AVAILABLE' AND condition_grade_code IN ('GRADE_A', 'GRADE_B', 'GRADE_C')
+      owner: tc-devices
+    - name: end_of_range_unit_count
+      description: Units of models past their end of sale, the stock to clear, return or scrap.
+      type: simple
+      measure: units_on_hand
+      filter: end_of_range_flag = true
+      owner: tc-devices
+    - name: aged_stock_share
+      description: Share of units on hand that are older than 180 days.
+      type: ratio
+      numerator: aged_over_180_days_units
+      denominator: units_on_hand
+      owner: tc-devices
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per stock location, device model, stock status and condition grade per snapshot_date
+      ai-instructions: 'One row per location, model, status and grade per snapshot_date: read one date at a time
+        and never sum units across dates, because stock is a balance. Only AVAILABLE units count as sellable or
+        fittable. quantity_on_order is not stock and is never added to units on hand. Value is at moving average
+        cost; do not re-price it.'
+      ai-example-questions: How many AVAILABLE refurbished handsets does each stock location hold on the latest
+        snapshot date? | How many units of model DM-0004127 are AVAILABLE across all locations today? | What share
+        of units on hand is older than 180 days, by model?
+      ai-synonyms: Stock Position; Stock on Hand; Inventory Position; Daily Stock Snapshot
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp447_stock_on_hand_daily.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: bronze.tc_devices_logistics.stock_movement_events_v1
+  exposeId: stock_movement_events
+  versionConstraint: ^1.0.0
+  purpose: Stock movement events that roll each location's position forward day by day, and the receipts posted
+    against each purchase order line.
+  tags:
+  - derivation-input
+- productId: bronze.tc_devices_logistics.serialised_equipment_register_v1
+  exposeId: serialised_equipment_register
+  versionConstraint: ^1.0.0
+  purpose: Serialised units held, for their age, condition grade and lifecycle status.
+  tags:
+  - derivation-input
+- productId: bronze.tc_devices_logistics.purchase_order_lines_v1
+  exposeId: purchase_order_lines
+  versionConstraint: ^1.0.0
+  purpose: Open purchase order lines (ordered quantity and delivery location) that set the quantity on order due
+    to each location.
+  tags:
+  - derivation-input
+- productId: bronze.tc_devices_logistics.stock_location_register_v1
+  exposeId: stock_location_register
+  versionConstraint: ^1.0.0
+  purpose: Column stock_location_id is a foreign key into DP435, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.tc_devices_logistics.device_model_catalogue_v1
+  exposeId: device_model_catalogue
+  versionConstraint: ^1.0.0
+  purpose: Column device_model_id is a foreign key into DP422, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_devices_logistics.inventory_valuation_and_obsolescence_provision_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_devices_logistics.device_demand_forecast_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_devices_logistics.device_energy_label_and_ecodesign_compliance_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_devices_logistics.replenishment_recommendations_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_devices_logistics.stock_movement_events_v1
+    exposeId: stock_movement_events
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_devices_logistics.serialised_equipment_register_v1
+    exposeId: serialised_equipment_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_devices_logistics.purchase_order_lines_v1
+    exposeId: purchase_order_lines
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_devices_logistics.stock_location_register_v1
+    exposeId: stock_location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_devices_logistics.device_model_catalogue_v1
+    exposeId: device_model_catalogue
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived from the stock movement ledger, the serialised equipment register and open purchase
+      order lines (Databricks lakehouse, derived)
+    taxonomy-lineage: DP436, DP434, DP431, DP422, DP435 -> DP447 -> DP446, DP450, DP453; also read by DP451
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-devices
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp447_stock_on_hand_daily.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp447_stock_on_hand_daily.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-supply-chain-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-finance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-devices_logistics-pipeline
+    permissions:
+    - write
+    - insert
+    - update

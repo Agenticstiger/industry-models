@@ -1,0 +1,929 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP338 | Coverage, Claims and Reimbursement
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic health.payer-claims.claim-code-line.v1 -> Databricks Unity Catalog hc_silver.payer.claim_diagnosis_and_procedure_line (Delta)
+# Lineage   : Claims engine, DP330, DP341, DP002 -> DP338 -> DP357; also read by DP356
+# Grain     : One row per diagnosis or procedure code on a claim version (the first submission, each provider correction and the coding a medical audit decides), with its role, sequence, code-system version and restricted-category tag; current_version_flag marks the coding the claim is settled on.
+# Standards : HL7 FHIR R5 Claim; WHO ICD-10 and ICD-11; Regulation (EU) 2025/327 (EHDS)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_payer.claim_diagnosis_and_procedure_line_v1
+name: Claim Diagnosis and Procedure Line
+description: 'Every diagnosis and procedure code the fund receives on a claim, not only the principal diagnosis:
+  for each claim version (first submission, provider correction, coding decided by medical audit) the code as sent,
+  its role and sequence (FHIR Claim.diagnosis and Claim.procedure), code system and edition, its DP002 resolution
+  and validity, the diagnosis qualifier and a restricted-category tag. DRG audits, risk-equalisation morbidity grouping
+  and the EHDS Art 51(1)(e) claims dataset read it.'
+domain: Coverage, Claims and Reimbursement
+tags:
+- health-care
+- silver
+- domain-aggregated
+- payer
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp338
+  taxonomy-domain: payer
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-payer-operations
+  business-value: With only a principal diagnosis on file the fund cannot test a DRG against its secondary codes,
+    loses morbidity groups in risk equalisation, cannot show what an audit changed, and would release an EHDS claims
+    dataset with most of the coding missing.
+  grain: One row per diagnosis or procedure code on a claim version (the first submission, each provider correction
+    and the coding a medical audit decides), with its role, sequence, code-system version and restricted-category
+    tag;
+  consumers: claims-operations, payment-integrity-teams, regulatory-reporting, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Claim; WHO ICD-10 and ICD-11; Regulation (EU) 2025/327 (EHDS)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-payer-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-payer-operations'
+    oncall: hc-payer-operations-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Coverage, Claims and Reimbursement
+    subdomain: Claims and Settlement
+    businessCapability: every diagnosis and procedure code on each claim version, as billed and audited
+    valueStream: Fund Care Fairly
+exposes:
+- exposeId: claim_diagnosis_and_procedure_line
+  title: Claim Diagnosis and Procedure Line
+  description: 'With only a principal diagnosis on file the fund cannot test a DRG against its secondary codes,
+    loses morbidity groups in risk equalisation, cannot show what an audit changed, and would release an EHDS claims
+    dataset with most of the coding missing. Grain: One row per diagnosis or procedure code on a claim version (the
+    first submission, each provider correction and the coding a medical audit decides), with its role, sequence,
+    code-system version and restricted-category tag; current_version_flag marks the coding the claim is settled
+    on.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - payer
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: payer
+      table: claim_diagnosis_and_procedure_line
+      region: eu-central-1
+      partitionBy: &id001
+      - version_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: claim_code_line_id
+      type: STRING
+      required: true
+      description: Key of one code on one claim version, minted by the claims engine when the version's diagnosis
+        and procedure segments are loaded; owned by this product, never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Claim Code Line ID
+      businessDefinition: Lets audits, risk-equalisation checks and dataset releases cite the exact code and version
+        they used; a correction or audit adds rows, so what was first billed is never overwritten.
+      validationRules:
+      - type: regex
+        constraint: ^CCL-[0-9]{12}$
+        message: Value must match pattern ^CCL-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: CCL-000418772311
+        synonyms: claim code line id; claim diagnosis line; coded line key
+    - name: claim_id
+      type: STRING
+      required: true
+      description: Health Insurance Claims Register (DP341) key of the claim the code is billed on
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Claim ID
+      businessDefinition: Joins the coding to the claim's member, billing provider, route and amounts; every version
+        of one claim's coding hangs on this one key.
+      validationRules:
+      - type: regex
+        constraint: ^CLM-[0-9]{10}$
+        message: Value must match pattern ^CLM-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: CLM-0004187723
+        synonyms: claim; claim reference; claim number
+        references: silver.hc_payer.health_insurance_claims_register_v1.claim_id
+    - name: claim_message_id
+      type: STRING
+      required: false
+      description: Claim Submission Message Log (DP330) key of the provider message (invoice or correction) that
+        carried this version's coding; null on AUDIT_DECISION versions, which the fund records itself
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Claim Message ID
+      businessDefinition: Proves what the provider actually sent and when, so a dispute over a code an audit removed
+        or added is settled against the original message.
+      validationRules:
+      - type: regex
+        constraint: ^CSM-[0-9]{12}$
+        message: Value must match pattern ^CSM-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: CSM-000418722305
+        synonyms: claim message; submission message; invoice message
+        references: bronze.hc_payer.claim_submission_message_log_v1.claim_message_id
+    - name: claim_version_number
+      type: INTEGER
+      required: true
+      description: 'Version of the claim''s coding: 1 for the first submission, raised by one for each provider
+        correction and each audit decision that changes the coding'
+      sensitivity: internal
+      businessName: Claim Version Number
+      businessDefinition: Orders the codings of one claim, so analysts compare what was billed first with what was
+        finally accepted and see how often providers correct before or after an audit.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Claim versions are numbered from 1
+      labels:
+        example: '2'
+        synonyms: claim version; coding version; version number
+    - name: version_source
+      type: STRING
+      required: true
+      description: 'Where this version''s coding comes from: the provider''s first claim message, a corrected or
+        replacement claim message, or the coding the fund accepts after medical audit'
+      sensitivity: internal
+      businessName: Version Source
+      businessDefinition: 'ORIGINAL_SUBMISSION: the coding first billed; PROVIDER_CORRECTION: a corrected invoice;
+        AUDIT_DECISION: the coding the audit accepts, recorded only when it differs from the version audited.'
+      validationRules:
+      - type: enum
+        constraint: ORIGINAL_SUBMISSION,PROVIDER_CORRECTION,AUDIT_DECISION
+        message: 'Value must be one of: ORIGINAL_SUBMISSION, PROVIDER_CORRECTION, AUDIT_DECISION'
+      tags:
+      - dimension
+      labels:
+        example: AUDIT_DECISION
+    - name: code_role
+      type: STRING
+      required: true
+      description: Role of the code on the claim version, after FHIR Claim.diagnosis.type (principal, admitting)
+        and Claim.procedure.type (primary, secondary)
+      sensitivity: internal
+      businessName: Code Role
+      businessDefinition: 'PRINCIPAL_DIAGNOSIS sets the DRG category; OTHER_DIAGNOSIS: secondary ones, and every
+        one on ambulatory claims; ADMITTING_DIAGNOSIS: at admission; PRINCIPAL_PROCEDURE: the main one; OTHER_PROCEDURE:
+        the rest.'
+      validationRules:
+      - type: enum
+        constraint: PRINCIPAL_DIAGNOSIS,OTHER_DIAGNOSIS,ADMITTING_DIAGNOSIS,PRINCIPAL_PROCEDURE,OTHER_PROCEDURE
+        message: 'Value must be one of: PRINCIPAL_DIAGNOSIS, OTHER_DIAGNOSIS, ADMITTING_DIAGNOSIS, PRINCIPAL_PROCEDURE,
+          OTHER_PROCEDURE'
+      tags:
+      - dimension
+      labels:
+        example: OTHER_DIAGNOSIS
+    - name: sequence_number
+      type: INTEGER
+      required: true
+      description: Position of the code among the diagnoses or among the procedures of the claim version (FHIR Claim.diagnosis.sequence
+        or Claim.procedure.sequence), as the provider listed it
+      sensitivity: internal
+      businessName: Sequence Number
+      businessDefinition: Keeps the provider's order, which some groupers and audit rules read, and lets a claim
+        line point to the diagnosis it treats by its number.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Code sequences start at 1
+      labels:
+        example: '3'
+        synonyms: diagnosis sequence; procedure sequence; code position
+    - name: claim_code
+      type: STRING
+      required: true
+      description: 'The code exactly as on the claim version: ICD-10 with its dot and national modification, an
+        ICD-11 MMS cluster as WHO writes it, or a national procedure classification code'
+      sensitivity: phi
+      businessName: Claim Code
+      businessDefinition: The health information the claim is paid on; groupers, audits and morbidity models read
+        it, so only claims and integrity staff see it, never agents or member views.
+      labels:
+        example: U90.4
+    - name: code_system_uri
+      type: STRING
+      required: true
+      description: 'Canonical URI of the code''s code system as FHIR Coding.system carries it and DP002 registers
+        it: ICD-10 or its national modification, ICD-11 MMS, or the national procedure classification'
+      sensitivity: internal
+      businessName: Code System Uri
+      businessDefinition: Tells diagnosis classifications from procedure ones and ICD-10 from ICD-11, so groupers,
+        morbidity models and the EHDS dataset description apply the right rules.
+      tags:
+      - dimension
+      labels:
+        example: http://hl7.org/fhir/sid/icd-10
+    - name: code_system_version
+      type: STRING
+      required: true
+      description: 'Edition of the code system the provider coded in, as FHIR Coding.version and DP002 write it:
+        the national ICD-10 modification year, the ICD-11 release or the procedure classification year'
+      sensitivity: internal
+      businessName: Code System Version
+      businessDefinition: Pins the release each code is valid in, so a claim coded in last year's edition is grouped
+        and checked on that edition and an ICD-11 transition shows in counts instead of hiding.
+      tags:
+      - dimension
+      labels:
+        example: '2019'
+    - name: terminology_code_id
+      type: STRING
+      required: false
+      description: Clinical Terminology and Code Map Register (DP002) key of claim_code in code_system_version;
+        null when the code does not exist in that edition
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Terminology Code ID
+      businessDefinition: Gives the code its display and its ICD-10 and ICD-11 maps, which morbidity grouping and
+        the EHDS claims dataset need; a null is a coding error that edits reject or query.
+      validationRules:
+      - type: regex
+        constraint: ^TRM-[0-9]{10}$
+        message: Value must match pattern ^TRM-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: TRM-0007731204
+        synonyms: terminology code; code key; concept key
+        references: bronze.hc_reference.clinical_terminology_and_code_map_register_v1.terminology_code_id
+    - name: code_valid_flag
+      type: BOOLEAN
+      required: true
+      description: True when claim_code resolves in DP002 to a code that is active in code_system_version (DP002
+        active_flag); false for unknown and retired codes
+      sensitivity: internal
+      businessName: Code Valid Flag
+      businessDefinition: Edits reject or query claims coded with invalid codes before payment and risk-equalisation
+        submissions leave them out; the share of invalid codes per provider is a data quality signal.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+    - name: diagnosis_certainty
+      type: STRING
+      required: false
+      description: Qualifier the claim attaches to a diagnosis where its national format has one (for example confirmed,
+        suspected, excluded or a past condition), as sent; null on procedures and where none
+      sensitivity: phi
+      businessName: Diagnosis Certainty
+      businessDefinition: Where national rules say so, morbidity groups and DRG audits count only confirmed diagnoses;
+        a suspected diagnosis billed as confirmed is an audit finding.
+      labels:
+        example: CONFIRMED
+    - name: restricted_category
+      type: STRING
+      required: false
+      description: Restricted category the fund's sensitivity code rules assign to the code, in the pack's seven
+        codes as DP022 uses them; null when the code falls in none
+      sensitivity: phi
+      businessName: Restricted Category
+      businessDefinition: Drives masking in member and dependant views and the extra checks before any secondary-use
+        release; readers apply it, and it is never shown to agents or on member statements.
+      validationRules:
+      - type: enum
+        constraint: MENTAL_HEALTH,MENTAL_HEALTH_LAW,SEXUAL_REPRODUCTIVE_HEALTH,HIV_STI,GENETIC,SUBSTANCE_USE,SAFEGUARDING
+        message: 'Value must be one of: MENTAL_HEALTH, MENTAL_HEALTH_LAW, SEXUAL_REPRODUCTIVE_HEALTH, HIV_STI, GENETIC,
+          SUBSTANCE_USE, SAFEGUARDING'
+      labels:
+        example: MENTAL_HEALTH
+    - name: version_date
+      type: DATE
+      required: true
+      description: Date the claim version was received from the provider or, on AUDIT_DECISION versions, the audit
+        decision was recorded, in the fund's local calendar; the time dimension and partition key
+      sensitivity: internal
+      businessName: Version Date
+      businessDefinition: Dates every coding change, so the coding a risk-equalisation cut-off or an audit saw can
+        be rebuilt and correction rates are reported by month.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-12'
+        synonyms: version date; coding date; date received
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the lines of each claim's highest claim_version_number, the coding the claim is priced
+        and settled on; set false on earlier versions when a new version lands
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for the coding in force: without it a code removed on audit still counts, and
+        each claim''s diagnoses are counted once per version.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: claim_diagnosis_and_procedure_line_key_unique
+        type: uniqueness
+        selector: claim_code_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (claim_code_line_id) must be unique per record.
+      - id: claim_diagnosis_and_procedure_line_required_complete
+        type: completeness
+        selector: claim_id,claim_version_number,version_source,code_role,sequence_number,claim_code,code_system_uri,code_system_version,code_valid_flag,version_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: claim_diagnosis_and_procedure_line_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: claim_diagnosis_and_procedure_line_claim_code_line_id_valid
+        type: valid_values
+        selector: claim_code_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CCL-[0-9]{12}$.
+      - id: claim_diagnosis_and_procedure_line_claim_id_valid
+        type: valid_values
+        selector: claim_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CLM-[0-9]{10}$.
+      - id: claim_diagnosis_and_procedure_line_claim_message_id_valid
+        type: valid_values
+        selector: claim_message_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CSM-[0-9]{12}$.
+      - id: claim_diagnosis_and_procedure_line_version_source_valid
+        type: valid_values
+        selector: version_source
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ORIGINAL_SUBMISSION, PROVIDER_CORRECTION, AUDIT_DECISION.'
+      - id: claim_diagnosis_and_procedure_line_code_role_valid
+        type: valid_values
+        selector: code_role
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PRINCIPAL_DIAGNOSIS, OTHER_DIAGNOSIS, ADMITTING_DIAGNOSIS, PRINCIPAL_PROCEDURE,
+          OTHER_PROCEDURE.'
+      - id: claim_diagnosis_and_procedure_line_terminology_code_id_valid
+        type: valid_values
+        selector: terminology_code_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TRM-[0-9]{10}$.
+      - id: claim_diagnosis_and_procedure_line_restricted_category_valid
+        type: valid_values
+        selector: restricted_category
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MENTAL_HEALTH, MENTAL_HEALTH_LAW, SEXUAL_REPRODUCTIVE_HEALTH, HIV_STI,
+          GENETIC, SUBSTANCE_USE, SAFEGUARDING.'
+      - id: claim_diagnosis_and_procedure_line_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: claim_diagnosis_and_procedure_line_claim_id_ref
+        type: valid_values
+        selector: claim_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null claim_id must exist in Health Insurance Claims Register (DP341).
+      - id: claim_diagnosis_and_procedure_line_claim_message_id_ref
+        type: valid_values
+        selector: claim_message_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null claim_message_id must exist in Claim Submission Message Log (DP330).
+      - id: claim_diagnosis_and_procedure_line_terminology_code_id_ref
+        type: valid_values
+        selector: terminology_code_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null terminology_code_id must exist in Clinical Terminology and Code Map Register
+          (DP002).
+      - id: claim_code_line_natural_key_unique
+        type: uniqueness
+        selector: claim_id,claim_version_number,code_role,sequence_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Claim, version, role and sequence identify exactly one code line, so a segment loaded twice
+          never doubles a diagnosis in morbidity grouping or a dataset release.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-payer-operations
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-claims-operations
+      - group:hc-payment-integrity-teams
+      - group:hc-regulatory-reporting
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-payer-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - claim_code
+        - terminology_code_id
+        - diagnosis_certainty
+        - restricted_category
+        access: deny
+        tags:
+        - phi
+        - ai-agents
+      - principal: group:hc-regulatory-reporting
+        columns:
+        - claim_code
+        - terminology_code_id
+        - diagnosis_certainty
+        - restricted_category
+        access: deny
+        tags:
+        - phi
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - claim_code
+        - terminology_code_id
+        - diagnosis_certainty
+        - restricted_category
+        access: deny
+        tags:
+        - phi
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Every diagnosis and procedure code on each claim version, as billed and audited within
+        the Coverage, Claims and Reimbursement domain only; outputs must respect the product's classification and
+        sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: claim_diagnosis_and_procedure_line_semantic_model
+    description: 'Business semantics of Claim Diagnosis and Procedure Line (DP338) for analysts, BI tools and AI
+      agents. Grain: One row per diagnosis or procedure code on a claim version (the first submission, each provider
+      correction and the coding a medical audit decides), with its role, sequence, code-system version and restricted-category
+      tag; current_version_flag marks the coding the claim is settled on. Exports to an Open Semantic Interchange
+      (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: version_date
+    entities:
+    - name: claim_code_line_id
+      type: primary
+      expr: claim_code_line_id
+      description: Primary key. One row per diagnosis or procedure code on a claim version (the first submission,
+        each provider correction and the coding a medical audit decides), with its role, sequence, code-system version
+        and restricted-category tag; current_version_flag marks the coding the claim is settled on.
+    - name: claim_id
+      type: foreign
+      expr: claim_id
+      description: References Health Insurance Claims Register (DP341); joins to its primary entity of the same
+        name. Health Insurance Claims Register (DP341) key of the claim the code is billed on
+    - name: claim_message_id
+      type: foreign
+      expr: claim_message_id
+      description: References Claim Submission Message Log (DP330); joins to its primary entity of the same name.
+        Claim Submission Message Log (DP330) key of the provider message (invoice or correction) that carried this
+        version's coding; null on AUDIT_DECISION versions, which the fund records itself
+    - name: terminology_code_id
+      type: foreign
+      expr: terminology_code_id
+      description: References Clinical Terminology and Code Map Register (DP002); joins to its primary entity of
+        the same name. Clinical Terminology and Code Map Register (DP002) key of claim_code in code_system_version;
+        null when the code does not exist in that edition
+    dimensions:
+    - name: version_source
+      type: categorical
+      expr: version_source
+      description: 'Where this version''s coding comes from: the provider''s first claim message, a corrected or
+        replacement claim message, or the coding the fund accepts after medical audit'
+    - name: code_role
+      type: categorical
+      expr: code_role
+      description: Role of the code on the claim version, after FHIR Claim.diagnosis.type (principal, admitting)
+        and Claim.procedure.type (primary, secondary)
+    - name: code_system_uri
+      type: categorical
+      expr: code_system_uri
+      description: 'Canonical URI of the code''s code system as FHIR Coding.system carries it and DP002 registers
+        it: ICD-10 or its national modification, ICD-11 MMS, or the national procedure classification'
+    - name: code_system_version
+      type: categorical
+      expr: code_system_version
+      description: 'Edition of the code system the provider coded in, as FHIR Coding.version and DP002 write it:
+        the national ICD-10 modification year, the ICD-11 release or the procedure classification year'
+    - name: code_valid_flag
+      type: categorical
+      expr: code_valid_flag
+      description: True when claim_code resolves in DP002 to a code that is active in code_system_version (DP002
+        active_flag); false for unknown and retired codes
+    - name: version_date
+      type: time
+      expr: version_date
+      description: Date the claim version was received from the provider or, on AUDIT_DECISION versions, the audit
+        decision was recorded, in the fund's local calendar; the time dimension and partition key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the lines of each claim's highest claim_version_number, the coding the claim is priced
+        and settled on; set false on earlier versions when a new version lands
+    measures:
+    - name: code_line_count
+      description: Count of distinct code lines; filter current_version_flag = true for the coding claims are settled
+        on.
+      agg: count_distinct
+      expr: claim_code_line_id
+      createMetric: false
+      aggTimeDimension: version_date
+    - name: coded_claim_count
+      description: Count of distinct claims with at least one code line in the selection; a claim counts once whatever
+        its versions.
+      agg: count_distinct
+      expr: claim_id
+      createMetric: false
+      aggTimeDimension: version_date
+    metrics:
+    - name: current_code_line_count
+      description: Diagnosis and procedure codes on the current coding of claims, by code system, edition and role;
+        the base of coding completeness and validity checks.
+      type: simple
+      measure: code_line_count
+      filter: current_version_flag = true
+      owner: hc-payer-operations
+    - name: invalid_current_code_line_count
+      description: Codes on the current coding of claims that are unknown or retired in their stated edition; each
+        is a coding error to query or reject before payment.
+      type: simple
+      measure: code_line_count
+      filter: current_version_flag = true AND code_valid_flag = false
+      owner: hc-payer-operations
+    - name: invalid_code_share
+      description: Share of current claim codes that are not valid in their edition, by code system and billing
+        provider; a risk-equalisation and EHDS data quality indicator.
+      type: ratio
+      numerator: invalid_current_code_line_count
+      denominator: current_code_line_count
+      owner: hc-payer-operations
+    - name: audit_recoded_claim_count
+      description: Claims whose coding a medical audit changed, read by version_date month; set against audited
+        claims (DP337) it shows how often audits alter the coding paid on.
+      type: simple
+      measure: coded_claim_count
+      filter: version_source = 'AUDIT_DECISION'
+      owner: hc-payer-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per diagnosis or procedure code on a claim version (the first submission, each provider correction
+        and the coding a medical audit decides), with its role, sequence, code-system version and restricted-category
+        tag; current_version_flag marks the coding the claim is settled on.
+      ai-instructions: 'One row per code per claim version: filter current_version_flag = true for the coding a
+        claim is settled on; earlier versions show what was billed before corrections and audits. Count claims with
+        count_distinct claim_id. Codes, certainty and restricted_category are health data: answer only with counts
+        by code system, edition, role, version source and month, never a code for a claim.'
+      ai-example-questions: How many claims had their coding changed by a medical audit decision in 2026, by month?
+        | What share of the current diagnosis and procedure code lines is not valid in its code-system edition,
+        by code system? | How many claims carry ICD-10 and how many ICD-11 codes on their current coding, by edition?
+      ai-synonyms: Claim Diagnosis Lines; Claim Coding; Claim Diagnosis and Procedure Codes; Billed Coding History
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp338_claim_diagnosis_and_procedure_line.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+builds:
+- id: ingest-claim-diagnosis-and-procedure-line
+  description: Continuously lands health.payer-claims.claim-code-line.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table hc_silver.payer.claim_diagnosis_and_procedure_line on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - claim_diagnosis_and_procedure_line
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.payer-claims.claim-code-line.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_silver/payer/dlq/claim_diagnosis_and_procedure_line
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.payer-claims.claim-code-line.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-claim-diagnosis-and-procedure-line-v1
+consumes:
+- productId: silver.hc_payer.health_insurance_claims_register_v1
+  exposeId: health_insurance_claims_register
+  versionConstraint: ^1.0.0
+  purpose: Column claim_id is a foreign key into DP341, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_payer.claim_submission_message_log_v1
+  exposeId: claim_submission_message_log
+  versionConstraint: ^1.0.0
+  purpose: Column claim_message_id is a foreign key into DP330, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.clinical_terminology_and_code_map_register_v1
+  exposeId: clinical_terminology_and_code_map_register
+  versionConstraint: ^1.0.0
+  purpose: Column terminology_code_id is a foreign key into DP002, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_payer.pseudonymised_reimbursement_claims_dataset_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_payer.risk_equalisation_data_submission_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.hc_payer.health_insurance_claims_register_v1
+    exposeId: health_insurance_claims_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_payer.claim_submission_message_log_v1
+    exposeId: claim_submission_message_log
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.clinical_terminology_and_code_map_register_v1
+    exposeId: clinical_terminology_and_code_map_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: 'Claims processing engine of the payer core system: the diagnosis and procedure segments of
+      each claim version, parsed from the provider''s claim message (DP330) or recorded from the medical audit''s
+      accepted coding, resolved against DP002 (coded-line events over Redpanda)'
+    taxonomy-lineage: Claims engine, DP330, DP341, DP002 -> DP338 -> DP357; also read by DP356
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-payer-operations
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp338_claim_diagnosis_and_procedure_line.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp338_claim_diagnosis_and_procedure_line.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-claims-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-payment-integrity-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-regulatory-reporting
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-payer-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: claim_diagnosis_and_procedure_line
+    rules:
+    - id: claim_code_line_versions_consistent
+      type: accuracy
+      selector: claim_id,claim_version_number,version_source,code_role,claim_message_id,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each claim version has at most one PRINCIPAL_DIAGNOSIS and one PRINCIPAL_PROCEDURE; claim_message_id
+        is set exactly when version_source is not AUDIT_DECISION; current_version_flag is true exactly on the lines
+        of each claim's highest version.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: claim_id (STRING), version_source (STRING),
+        code_role (STRING), claim_message_id (STRING), current_version_flag (BOOLEAN)'

@@ -1,0 +1,279 @@
+{
+ "ref": "DP092",
+ "name": "Voltage Quality Compliance",
+ "layer": "silver",
+ "schema_name": "grid",
+ "table": "voltage_quality_compliance",
+ "domain": "Electricity Grid and System Operations",
+ "domain_code": "grid",
+ "subdomain": "Power quality",
+ "capability": "weekly voltage-quality assessment against EN 50160 limits",
+ "value_stream": "Secure and Reliable Supply",
+ "owner_team": "eu-grid-operations",
+ "grain": "One row per voltage-monitored point (PQ monitor, substation busbar or smart meter) per assessment week.",
+ "description": "Weekly voltage-quality record for each monitored point on the distribution networks: power-quality monitors, substation busbars and smart meters. Each row holds the share of 10-minute voltages inside the EN 50160 band, the highest and lowest per-unit values, dip and swell counts, and pass or fail flags. Built daily on Databricks from SCADA, validated smart-meter reads, meter events and the DER register. Network planners use it to see where solar export and electrified load push voltage out of limits.",
+ "business_value": "Voltage outside EN 50160 limits drives customer complaints, DER connection curtailment and scrutiny of the group's smart-grid outputs; without a weekly per-point record it cannot show where the network complies or where to reinforce.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "network-planners",
+  "power-quality-engineers",
+  "ai-agents"
+ ],
+ "standards": [
+  "EN 50160",
+  "IEC 61000-4-30",
+  "CEER Electricity smart-grid performance indicators (C25-DS-98-7.1)"
+ ],
+ "upstream_systems": "Distribution SCADA, smart meter data management and DER register (derived on Databricks)",
+ "taxonomy_lineage": "DP083, DP064, DP073, DP049, DP059 -> DP092 (no downstream product yet)",
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that builds a per-point weekly voltage profile from validated 10-minute values, counts time inside the EN 50160 band, joins dips, swells and DER export peaks, and sets the weekly pass flag.",
+ "consumes": [
+  [
+   "DP059",
+   "Validated smart-meter interval values, including the voltage channel where the meter records it, that the weekly profile is built from."
+  ],
+  [
+   "DP073",
+   "Distribution SCADA voltage measurements at substations and feeder monitors."
+  ],
+  [
+   "DP049",
+   "Meter events that record voltage dips and swells, counted per point and week."
+  ],
+  [
+   "DP064",
+   "DER export peaks that over-voltage intervals are tested against for the correlation flag."
+  ],
+  [
+   "DP083",
+   "Customer-to-network connectivity that places each smart meter on its low-voltage network location."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "voltage_assessment_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one monitored point for one assessment week",
+   "bd": "Reference for one point's weekly voltage record; findings and remediation tickets cite it so each over-voltage case traces to one point and week.",
+   "example": "VQ-00042-20261102",
+   "syn": "voltage assessment id; PQ assessment",
+   "pk": true,
+   "semanticType": "identifier"
+  },
+  {
+   "name": "monitored_point_type",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Kind of point the voltage was measured at: PQ monitor, substation busbar or smart meter",
+   "bd": "Separates the dedicated monitoring network from meter-based visibility, which shows the customer end of the low-voltage network that monitors do not see.",
+   "example": "SMART_METER",
+   "syn": "measurement point type",
+   "dim": true,
+   "enum": [
+    "PQ_MONITOR",
+    "SUBSTATION_BUSBAR",
+    "SMART_METER"
+   ]
+  },
+  {
+   "name": "metering_point_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "confidential",
+   "desc": "Metering point (EAN or equivalent) of a smart-meter point, from the Metering Point Register (DP041); empty for monitors and busbars",
+   "bd": "Links a weekly voltage finding to the supply connection it came from, so a complaint or DER export issue traces to one point.",
+   "example": "EU-MP-871234567890123456",
+   "syn": "metering point; EAN",
+   "fk": "DP041.metering_point_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Operational site of a substation busbar or PQ monitor, from the Operational Site Register (DP111); empty for smart meters",
+   "bd": "Places a busbar or monitor on the substation it serves, so voltage findings roll up to the asset a tap-changer or reinforcement fix would touch.",
+   "example": "SITE-004127",
+   "syn": "substation id; site code",
+   "fk": "DP111.site_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "feeder_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Distribution feeder the monitored point sits on in normal running, from the Distribution Feeder Register (DP065)",
+   "bd": "Groups voltage compliance by circuit, the unit planners use to decide whether to reinforce, rebalance phases or add voltage regulation.",
+   "example": "FDR-MV-0412-07",
+   "syn": "circuit id; feeder",
+   "fk": "DP065.feeder_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "week_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Monday that starts the assessment week, in local network time",
+   "bd": "Time axis for compliance trends: a point that fails only in winter weeks points to heating load, one that fails in summer points to solar export.",
+   "example": "2026-11-02",
+   "syn": "week; assessment week",
+   "tdim": true,
+   "granularity": "week"
+  },
+  {
+   "name": "ten_minute_values_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Valid 10-minute mean voltage averages recorded for the point in the week, at most 1008",
+   "bd": "Shows whether the week's result rests on enough data; a point with few valid averages gets a low-confidence finding that should not drive action alone.",
+   "example": "1002",
+   "syn": "valid readings; interval count",
+   "range": ">= 0 AND <= 1008",
+   "range_msg": "A week holds at most 1008 ten-minute values"
+  },
+  {
+   "name": "share_within_band_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Share of valid 10-minute mean voltages inside the EN 50160 band in the week, in percent",
+   "bd": "The headline voltage-quality figure: EN 50160 expects 95 percent of weekly 10-minute values within the band, so this number decides whether the week passes.",
+   "example": "97.40",
+   "syn": "band share; percent within limits",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Share must be between 0 and 100 percent"
+  },
+  {
+   "name": "max_voltage_pu",
+   "type": "DECIMAL(6,4)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Highest valid 10-minute mean voltage in the week, in per unit of nominal voltage",
+   "bd": "Shows how far over-voltage reached: a peak just above the upper limit points to tap settings, a much higher peak points to a fault or a large injection.",
+   "example": "1.0920",
+   "syn": "peak voltage; maximum pu"
+  },
+  {
+   "name": "min_voltage_pu",
+   "type": "DECIMAL(6,4)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Lowest valid 10-minute mean voltage in the week, in per unit of nominal voltage",
+   "bd": "The under-voltage side of the band at peak load; planners use it to choose between a voltage regulator, a cable upgrade and an export limit.",
+   "example": "0.9410",
+   "syn": "trough voltage; minimum pu"
+  },
+  {
+   "name": "dips_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Voltage dips recorded at the point in the week, from meter events and monitor triggers",
+   "bd": "Counts short supply-quality disturbances customers see as flicker or equipment trips; the count feeds the quality record and fault investigation.",
+   "example": "3",
+   "syn": "sags; dip events",
+   "range": ">= 0"
+  },
+  {
+   "name": "swells_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Voltage swells recorded at the point in the week, from meter events and monitor triggers",
+   "bd": "Counts short over-voltages that damage equipment; a rising count near solar sites flags an export problem before complaints arrive.",
+   "example": "0",
+   "syn": "surge events",
+   "range": ">= 0"
+  },
+  {
+   "name": "compliant_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the week meets the EN 50160 voltage-magnitude requirement for the point",
+   "bd": "The pass or fail decision the regulatory report and the network investment ranking both read, applied by one rule to every point each week.",
+   "example": "true",
+   "syn": "week compliant; pass flag"
+  },
+  {
+   "name": "der_export_correlated_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when an over-voltage interval coincides with a DER export peak on the same feeder",
+   "bd": "Separates over-voltage caused by distributed generation from over-voltage caused by load, so the fix is a DER export limit or reinforcement, not the wrong one.",
+   "example": "true",
+   "syn": "solar-driven overvoltage; DER correlation"
+  }
+ ],
+ "partition_by": [
+  "week_start_date"
+ ],
+ "measures": [
+  {
+   "name": "assessment_count",
+   "agg": "count_distinct",
+   "expr": "voltage_assessment_id",
+   "desc": "Distinct monitored point-weeks in the selection, the base for compliance counts."
+  },
+  {
+   "name": "dips_count",
+   "agg": "sum",
+   "expr": "dips_count",
+   "desc": "Voltage dips recorded across the selected points and weeks."
+  },
+  {
+   "name": "swells_count",
+   "agg": "sum",
+   "expr": "swells_count",
+   "desc": "Voltage swells recorded across the selected points and weeks."
+  },
+  {
+   "name": "peak_voltage_pu",
+   "agg": "max",
+   "expr": "max_voltage_pu",
+   "desc": "Highest per-unit voltage recorded across the selected points and weeks."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "non_compliant_point_weeks",
+   "type": "simple",
+   "measure": "assessment_count",
+   "filter": "compliant_flag = false",
+   "desc": "Point-weeks that failed the EN 50160 voltage-magnitude requirement, the starting list for reinforcement and regulation work."
+  },
+  {
+   "name": "over_voltage_der_point_weeks",
+   "type": "simple",
+   "measure": "assessment_count",
+   "filter": "der_export_correlated_flag = true",
+   "desc": "Point-weeks where over-voltage coincides with DER export peaks, the cases a DER export limit rather than reinforcement would fix."
+  },
+  {
+   "name": "voltage_dips_recorded",
+   "type": "simple",
+   "measure": "dips_count",
+   "desc": "Voltage dips recorded in the selection, the supply-quality count reported on the smart-grid indicators."
+  }
+ ],
+ "ai_instructions": "One row per monitored point per week: count point-weeks and never add share_within_band_pct across rows; weight it by ten_minute_values_count if a blended share is needed. compliant_flag is the only pass rule. Smart-meter rows link to customer supply points, so report at feeder or site level unless the caller is an approved network team.",
+ "ai_questions": "Which feeders had the most non-compliant point-weeks this quarter? | Which monitored points show over-voltage that coincides with DER export peaks? | How many voltage dips and swells were recorded per substation last month?",
+ "ai_synonyms": "PQ compliance; EN 50160 compliance; voltage quality record; LV voltage compliance",
+ "sectors": [
+  "distribution"
+ ]
+}

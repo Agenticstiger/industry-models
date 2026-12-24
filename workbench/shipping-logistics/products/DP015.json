@@ -1,0 +1,196 @@
+{
+ "ref": "DP015",
+ "name": "Vessel Identity History",
+ "layer": "silver",
+ "schema_name": "fleet_technical",
+ "table": "vessel_identity_history",
+ "domain": "Fleet and Technical Management",
+ "domain_code": "fleet_technical",
+ "subdomain": "Vessel Master and Ownership",
+ "capability": "past names, flags, call signs, MMSIs and class, resolved to one vessel",
+ "value_stream": "Fleet",
+ "owner_team": "sl-fleet",
+ "grain": "One row per identity change event per vessel; events are appended and never edited, a correction is a new event",
+ "description": "The history of every identity change of a ship: each rename, reflag, IMO number change, call sign or MMSI change, class change, ship-type change and change of registered owner, one row per event with the value before and after. It keeps old names, flags and identifiers joinable to the one vessel key, so past voyages, AIS messages and sanctions records still resolve to the same ship. Flag changes read over time are a standard sanctions red flag. The IMO number is held as an attribute under IMO Res. A.1215(34).",
+ "business_value": "Without the history a renamed or reflagged ship appears as a new vessel: sanctions screening misses the old name and flag, and emissions and voyage records split one ship across two keys.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "sanctions-compliance-officers",
+  "maritime-safety-officers",
+  "fleet-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "IMO Res. A.1215(34)",
+  "ITU-R M.1371-5"
+ ],
+ "topic": "sl.mdm.vessel-identity-change.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Master-data hub vessel change events (over Redpanda), appended as immutable events and joined to the Vessel Register on vessel_id",
+ "taxonomy_lineage": "Master-data hub, DP001 -> DP015 -> DP041, DP161",
+ "sectors": [
+  "liner-shipping",
+  "bulk-tanker-shipping",
+  "short-sea-roro"
+ ],
+ "partition_by": [
+  "effective_from_date"
+ ],
+ "measures": [
+  {
+   "name": "identity_event_count",
+   "agg": "count_distinct",
+   "expr": "vessel_identity_event_id",
+   "desc": "Count of distinct identity change events in the selection; filter on change type and period for the population wanted."
+  },
+  {
+   "name": "vessel_count",
+   "agg": "count_distinct",
+   "expr": "vessel_id",
+   "desc": "Count of distinct ships that have at least one identity change in the selection."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "reflag_event_count",
+   "type": "simple",
+   "measure": "identity_event_count",
+   "filter": "identity_change_type_code = 'REFLAG'",
+   "desc": "Flag changes recorded, the events the sanctions team reads for flag hopping over a ship's history."
+  },
+  {
+   "name": "reflagged_vessel_count",
+   "type": "simple",
+   "measure": "vessel_count",
+   "filter": "identity_change_type_code = 'REFLAG'",
+   "desc": "Ships that have changed flag at least once in the selected period, a count of ships and never of events."
+  }
+ ],
+ "ai_instructions": "Events are immutable: count distinct vessel_identity_event_id and never edit or delete history. Join on vessel_id, not on the name or IMO number, which change. To match an old AIS message, use the MMSI_CHANGE event in force at the message time. Owners and class appear as party_id. A flag change is a risk signal to report, not a finding of wrongdoing.",
+ "ai_questions": "How many ships changed flag in 2026, and which flags did they move from? | What were the former names and flags of vessel VSL-000412 before it joined the group? | Which vessels have changed their MMSI or call sign in the last 12 months?",
+ "ai_synonyms": "Vessel Identity Changes; Ship Name and Flag History; Vessel History",
+ "columns": [
+  {
+   "name": "vessel_identity_event_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group surrogate key of one identity change event, format VIE followed by nine digits; one row per change.",
+   "bd": "The handle that cites one change in an audit or a sanctions file, so the same event is never counted twice when a record is reprocessed.",
+   "example": "VIE-000412771",
+   "syn": "Identity Event ID; Identity Change Key; Vessel Change ID",
+   "pk": true,
+   "regex": "^VIE-[0-9]{9}$"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "Group surrogate key of the ship that changed, from the Vessel Register.",
+   "bd": "Links every past identity to the one ship, so a name change never splits its voyages, emissions and sanctions history.",
+   "example": "VSL-000412",
+   "syn": "Ship ID; Vessel Key",
+   "fk": "DP001.vessel_id"
+  },
+  {
+   "name": "identity_change_type_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "Kind of change: RENAME, REFLAG, IMO_CHANGE, CALL_SIGN_CHANGE, MMSI_CHANGE, CLASS_CHANGE, SHIP_TYPE_CHANGE or REGISTERED_OWNER_CHANGE.",
+   "bd": "Tells the reader what changed, so a rename is never read as a new ship and a reflag is routed to the sanctions review.",
+   "example": "REFLAG",
+   "dim": true,
+   "enum": [
+    "RENAME",
+    "REFLAG",
+    "IMO_CHANGE",
+    "CALL_SIGN_CHANGE",
+    "MMSI_CHANGE",
+    "CLASS_CHANGE",
+    "SHIP_TYPE_CHANGE",
+    "REGISTERED_OWNER_CHANGE"
+   ],
+   "syn": "change type; identity change kind"
+  },
+  {
+   "name": "effective_from_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "none",
+   "desc": "Date the change took effect under the registry or the owner's records, not the date it was entered in the system.",
+   "bd": "Fixes when each identity applied, so a past voyage or sanctions hit is checked against the name and flag the ship held on that day.",
+   "example": "2026-04-01",
+   "syn": "Effective Date; Change Date; Valid From",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "previous_value",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Value before the change as text: old name, flag code, call sign, MMSI, IMO number or ship type; for class and registered-owner changes the old body's party_id; blank for a first registration",
+   "bd": "Keeps the former identity joinable, the link that lets an old AIS message or customs record still find the ship; owners and class societies are held as Party Register keys, never names.",
+   "example": "CY",
+   "syn": "Old Value; Former Identity; Prior Value"
+  },
+  {
+   "name": "new_value",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Value after the change, as text in the same form as previous_value for the change type (party_id for class and registered-owner changes)",
+   "bd": "The identity in force from the effective date; agents and screening rules compare it with the current register to spot a missed change.",
+   "example": "MT",
+   "syn": "New Value; Current Identity; Changed Value"
+  },
+  {
+   "name": "flag_state_code",
+   "type": "STRING",
+   "req": false,
+   "sens": "none",
+   "desc": "Flag state code of the ship after the change, as an ISO 3166-1 alpha-2 country code; blank where the change is not about the flag.",
+   "bd": "Shows the flag the ship sailed under from the effective date, the field a flag-change review starts from.",
+   "example": "MT",
+   "regex": "^[A-Z]{2}$",
+   "syn": "flag; flag after change"
+  },
+  {
+   "name": "imo_number",
+   "type": "STRING",
+   "req": false,
+   "sens": "none",
+   "desc": "IMO ship number of the vessel at the time of the event, held as text of IMO and digits; an attribute, never a join key.",
+   "bd": "Lets a reader confirm the permanent ship number across a rename or reflag, the one identifier a sanctions match cannot lose.",
+   "example": "IMO1000019",
+   "syn": "IMO Number; IMO Ship Number",
+   "regex": "^IMO[0-9]{7,8}$"
+  },
+  {
+   "name": "reason_text",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Reason recorded for the change as the source gave it, free text up to 500 characters, such as a sale, a re-registration or a renaming ceremony.",
+   "bd": "Explains a change in the words the source used, so a reflag due to a sale is not confused with one made to avoid a sanctions check.",
+   "example": "Re-registered after sale to group entity",
+   "syn": "change reason; reason note"
+  },
+  {
+   "name": "source_document_ref",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Reference of the document that evidences the change, such as the registration certificate or the registry notice, as held in the group's document store.",
+   "bd": "Gives the proof for each identity change, so a reviewer can check the change against the registry record and not against a second-hand source.",
+   "example": "REG-NL-004127-2026",
+   "syn": "Source Document; Evidence Reference"
+  }
+ ]
+}

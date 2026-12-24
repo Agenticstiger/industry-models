@@ -1,0 +1,348 @@
+{
+ "ref": "DP052",
+ "name": "Waiting List Census Snapshot",
+ "layer": "silver",
+ "schema_name": "access",
+ "table": "waiting_list_census_snapshot",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Waiting Lists and Pathway Clocks",
+ "capability": "weekly position of every open waiter for trends, cohorts and returns",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per open (WAITING or SUSPENDED) waiting list entry per weekly census date, with its wait, clock position, booking and validation state at the end of that date; the natural key is waiting_list_entry_id plus census_date.",
+ "description": "Weekly position of every open waiting list entry at the end of the census date (a parameter, Sunday by default): provider, specialty, list type, clinical priority and status, weeks waited on the list and on the pathway clock, days left to the standard's maximum wait, the booked date, and the last validation and clinically indicated dates. Built each Monday from the Waiting List Register as at the census date, the pathway clocks and bookings; trends, cohorts, capacity plans and waiting-time returns read it.",
+ "business_value": "Without frozen weekly positions, trends and returns are rebuilt from a register that keeps changing, so last month's list size moves, breach forecasts have no cohort to follow and capacity plans cannot tell whether a list is growing.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "capacity-planners",
+  "patient-administration",
+  "clinicians",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration",
+  "clinicians"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Appointment (status waitlist)",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived weekly from the Waiting List Register, the pathway clocks and the Appointment Register)",
+ "taxonomy_lineage": "DP006, DP008, DP010, DP026, DP031, DP032, DP043, DP050 -> DP052 -> DP059, DP066; also read by DP055",
+ "derived": true,
+ "build_schedule": "0 5 * * 1",
+ "build_desc": "Weekly dbt model on Databricks, run on Monday morning for the census date just closed (Sunday by default, a parameter): takes each entry's latest DP032 version on or before the end of the census date that is WAITING or SUSPENDED, attaches its running DP050 clock (rebuilt that night) for clock weeks and days left, finds the earliest later booking: a DP026 appointment on the entry's referral and list type or, for DAY_CASE and INPATIENT entries, the session date (DP043) of a SCHEDULED DP031 case on the entry, and holds each entry under the surviving DP010 patient. Past census dates are never rewritten.",
+ "consumes": [
+  [
+   "DP032",
+   "Each entry's latest version on or before the census date: open status, list type, priority, listing, validation and clinically indicated dates."
+  ],
+  [
+   "DP050",
+   "Running pathway clocks: clock start, paused days and the standard's maximum wait, for clock weeks waited and days left at the census date."
+  ],
+  [
+   "DP026",
+   "Booked appointments after the census date on each entry's referral and list type, which give the booked date."
+  ],
+  [
+   "DP031",
+   "Theatre cases SCHEDULED on DAY_CASE and INPATIENT entries (waiting_list_entry_id), whose session gives the booked admission date."
+  ],
+  [
+   "DP043",
+   "Session dates of those scheduled theatre cases."
+  ],
+  [
+   "DP010",
+   "Patient merges, so each entry is held under the surviving identity on the census date."
+  ]
+ ],
+ "sectors": [
+  "outpatient",
+  "hospitals",
+  "diagnostics",
+  "mental-health"
+ ],
+ "partition_by": [
+  "census_date"
+ ],
+ "unique": [
+  "waiting_list_snapshot_id",
+  "waiting_list_entry_id",
+  "census_date"
+ ],
+ "columns": [
+  {
+   "name": "waiting_list_snapshot_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WLS-[0-9]{9}-[0-9]{8}$",
+   "desc": "Identifier of one entry's position on one census date, built from the digits of waiting_list_entry_id and the census date as yyyymmdd",
+   "bd": "Gives each weekly position one key derived from its natural key, so a re-run of a census date replaces its rows instead of adding a second position for the same waiter.",
+   "example": "WLS-000183244-20261122",
+   "syn": "snapshot key; census row id"
+  },
+  {
+   "name": "census_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Weekly census date; the position is taken at its end (23:59 local time), the weekday is a parameter (Sunday by default); the partition key",
+   "bd": "Fixes the week every trend, cohort and return reads; positions are compared across weeks and never added across them.",
+   "example": "2026-11-22",
+   "syn": "census date; snapshot date; week ending"
+  },
+  {
+   "name": "waiting_list_entry_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP032.waiting_list_entry_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WL-[0-9]{9}$",
+   "desc": "Waiting List Register (DP032) key of the open entry whose position is recorded",
+   "bd": "Follows one waiter week by week, so a cohort (everyone over 40 weeks in May) can be tracked to treatment or removal.",
+   "example": "WL-000183244",
+   "syn": "list entry id; waiter id"
+  },
+  {
+   "name": "rtt_pathway_id",
+   "type": "STRING",
+   "fk": "DP050.rtt_pathway_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RTT-[0-9]{10}$",
+   "desc": "Referral to Treatment Pathway Clock (DP050) key of the running clock the entry's wait counts on; null for entries no waiting-time standard covers, such as most follow-ups",
+   "bd": "Separates waits a national standard times from those it does not, so breach counts and waiting-time returns include clocked waits only.",
+   "example": "RTT-0000418722",
+   "syn": "pathway clock; RTT pathway"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the waiting patient, the surviving identity after merges at the census date",
+   "bd": "Counts people as well as entries (one patient can wait on several lists) and lets validation contact the patient; personal, so agents count entries only.",
+   "example": "PT-0004823117",
+   "syn": "patient number; EMPI id"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the provider holding the list at the census date",
+   "bd": "The provider whose list size, long waiters and returns the week's figures belong to; lists moved between hospitals show under the new holder from the next census.",
+   "example": "ORG-000147",
+   "syn": "provider; list holder"
+  },
+  {
+   "name": "specialty_id",
+   "type": "STRING",
+   "fk": "DP008.specialty_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty the patient waits for, as on the entry at the census date",
+   "bd": "Groups the list for capacity plans and specialty returns; on a patient's row it hints at the condition, so agents read specialty only from gold returns.",
+   "example": "SPC-0110",
+   "syn": "treatment function; specialty"
+  },
+  {
+   "name": "list_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OUTPATIENT_FIRST",
+    "FOLLOW_UP",
+    "DIAGNOSTIC",
+    "DAY_CASE",
+    "INPATIENT",
+    "COMMUNITY"
+   ],
+   "desc": "Kind of list the entry is on at the census date, exactly as DP032 records it",
+   "bd": "OUTPATIENT_FIRST first clinic visit, FOLLOW_UP review by a due date, DIAGNOSTIC test, DAY_CASE or INPATIENT procedure, COMMUNITY team incl. mental health; plans and returns split by it.",
+   "example": "DAY_CASE",
+   "syn": "waiting list type; list category"
+  },
+  {
+   "name": "clinical_priority",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "Clinical priority category on the entry at the census date, in the national or local scheme the PAS holds (for example P2)",
+   "bd": "Shows week by week whether urgent waiters are treated ahead of routine ones, and orders breach forecasts and validation by priority.",
+   "example": "P2",
+   "syn": "clinical urgency; priority category"
+  },
+  {
+   "name": "entry_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WAITING",
+    "SUSPENDED"
+   ],
+   "desc": "Open status of the entry at the census date, the open values of DP032 entry_status",
+   "bd": "WAITING entries can be booked; SUSPENDED ones cannot this week (patient unavailable or deferred), so plans size the bookable list on WAITING and returns follow the national rule on suspensions.",
+   "example": "WAITING",
+   "syn": "entry status; open status"
+  },
+  {
+   "name": "list_weeks_waited",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weeks waited cannot be negative",
+   "desc": "Completed weeks from added_to_list_date (DP032) to the census date",
+   "bd": "How long the patient has been on this list: validation programmes act on it (validate after 12 weeks, then every 12, a national parameter) and list-wait returns band it.",
+   "example": "18",
+   "syn": "weeks on list; list wait"
+  },
+  {
+   "name": "clock_weeks_waited",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weeks waited cannot be negative",
+   "desc": "Completed weeks on the pathway clock at the census date: census date minus clock_start_date, less paused days, divided by 7 and rounded down; null with no clock",
+   "bd": "The wait the national standard counts: banded in waiting-time returns and the base of long-waiter counts (52 weeks and over) and cohort targets.",
+   "example": "19",
+   "syn": "RTT weeks; clock weeks"
+  },
+  {
+   "name": "days_to_maximum_wait",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Days left at the census date before the clock reaches the standard's maximum_wait_days (DP050); zero on the limit day, negative once passed; null with no clock",
+   "bd": "Drives breach forecasts and booking order: entries with few days left and no booked date are the ones to book, offer elsewhere or escalate this week.",
+   "example": "-7",
+   "syn": "days to breach; days to guarantee"
+  },
+  {
+   "name": "booked_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Earliest date booked after the census date for the entry: a DP026 appointment on its referral and list type, or for DAY_CASE and INPATIENT entries the DP043 session date of a scheduled DP031 case; null when none",
+   "bd": "Tells booked from unbooked waiters, admissions included; a booked date beyond the maximum wait is a breach already in the diary that planners can still move.",
+   "example": "2026-12-09",
+   "syn": "booked appointment date; booking date"
+  },
+  {
+   "name": "last_validated_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the entry was last validated with the patient or by clinical review, as DP032 held it at the census date; null if never validated",
+   "bd": "Shows week by week how much of the list has been checked, and which long waiters were never asked whether they still need care.",
+   "example": "2026-09-30",
+   "syn": "last validation date; validated on"
+  },
+  {
+   "name": "clinically_indicated_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date by which the clinician said the patient must be seen or treated, as DP032 held it at the census date; null where none is set",
+   "bd": "Counts overdue follow-ups week by week, the hidden backlog where harm from delay is most often found, whether or not a standard covers them.",
+   "example": "2026-12-15",
+   "syn": "due date; review due date"
+  }
+ ],
+ "measures": [
+  {
+   "name": "entry_count",
+   "agg": "count_distinct",
+   "expr": "waiting_list_entry_id",
+   "desc": "Count of distinct open entries; read one census_date at a time, since an entry appears in every week it waits."
+  },
+  {
+   "name": "pathway_count",
+   "agg": "count_distinct",
+   "expr": "rtt_pathway_id",
+   "desc": "Count of distinct running pathway clocks among the entries of one census date; entries with no clock are not counted."
+  },
+  {
+   "name": "median_clock_weeks_waited",
+   "agg": "median",
+   "expr": "clock_weeks_waited",
+   "non_additive": true,
+   "desc": "Median completed weeks on the clock across clocked entries at one census date; a snapshot statistic read per date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_waiting_list_size",
+   "type": "simple",
+   "measure": "entry_count",
+   "desc": "Open entries at one census date: the waiting list size reported per provider, list type and week."
+  },
+  {
+   "name": "long_waiter_52_week_count",
+   "type": "simple",
+   "measure": "pathway_count",
+   "filter": "clock_weeks_waited >= 52",
+   "desc": "Clocked entries that had waited 52 completed weeks or more at the census date: the long-waiter count boards track."
+  },
+  {
+   "name": "within_maximum_wait_count",
+   "type": "simple",
+   "measure": "pathway_count",
+   "filter": "days_to_maximum_wait >= 0",
+   "desc": "Clocked entries still within the standard's maximum wait at the census date."
+  },
+  {
+   "name": "within_maximum_wait_share",
+   "type": "ratio",
+   "numerator": "within_maximum_wait_count",
+   "denominator": "pathway_count",
+   "desc": "Share of clocked entries within the maximum wait at one census date, read per waiting-time standard and provider."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "waiting_list_census_snapshot_key_derived",
+   "type": "accuracy",
+   "selector": "waiting_list_snapshot_id,waiting_list_entry_id,census_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "waiting_list_snapshot_id equals 'WLS-', the digits of waiting_list_entry_id, '-' and census_date as yyyymmdd, so the surrogate key and the natural key (entry, census date) agree and no waiter is counted twice in a week."
+  },
+  {
+   "id": "waiting_list_census_snapshot_clock_consistent",
+   "type": "accuracy",
+   "selector": "rtt_pathway_id,clock_weeks_waited,days_to_maximum_wait,booked_date,census_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "clock_weeks_waited and days_to_maximum_wait are null exactly when rtt_pathway_id is null, and booked_date is after census_date; otherwise unclocked waits leak into breach counts or past bookings look booked."
+  }
+ ],
+ "ai_instructions": "One row per open entry per weekly census date: read one census_date at a time and never add entries or weeks across dates. Count entries, not patients. Clock fields are null for entries no standard covers; never pool them with clocked waits. Patient and specialty are personal or health data: answer by organisation, list type, priority, status and weeks band.",
+ "ai_questions": "How many open entries did each provider organisation hold on the latest census date, by list type? | How many clocked entries had waited 52 weeks or more on each of the last eight census dates? | How many entries with fewer than 28 days to the maximum wait had no booked date on the latest census date?",
+ "ai_synonyms": "Weekly Waiting List Snapshot; PTL Snapshot; Waiting List Census; Weekly Waiters Position"
+}

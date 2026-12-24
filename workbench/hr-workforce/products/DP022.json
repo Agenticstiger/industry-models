@@ -1,0 +1,381 @@
+{
+ "ref": "DP022",
+ "name": "Joiner Mover Leaver Feed",
+ "layer": "gold",
+ "schema_name": "workforce",
+ "table": "joiner_mover_leaver_feed",
+ "domain": "Workforce Core and Organisation",
+ "domain_code": "workforce",
+ "subdomain": "Workforce Views",
+ "capability": "telling payroll, identity, rosters and access what each HR event needs, by when",
+ "value_stream": "One Record per Worker",
+ "owner_team": "hr-core-workforce",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "grain": "One row per lifecycle event and downstream target (payroll, identity governance, workforce management, learning, benefits, physical access or a compliance register): the action that target must take, by when, and its acknowledgement, at the item's latest status.",
+ "description": "The feed that carries each hire, move, leave of absence and termination to the systems that must act on it: payroll, identity governance, workforce management, learning, benefits, physical access and, for banking rows, personal-dealing registers. Each row holds one target's action, its due time, the placement it follows and the target's acknowledgement, so contractor and agency leavers are disabled on their last day (NIS2 Art 21(2)(i), DORA Art 9(4)(c)). Unbundled network operator rows: its personas only.",
+ "business_value": "Without it a contractor's leaving reaches identity governance weeks late or never, a mover keeps the old unit's rights, a hire is paid before the right-to-work check clears, and no one can show when each system acted.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "hr-operations",
+  "identity-access-managers",
+  "payroll-teams",
+  "compliance-officers",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "hr-operations",
+  "identity-access-managers",
+  "payroll-teams",
+  "compliance-officers"
+ ],
+ "standards": [
+  "Directive (EU) 2022/2555 (NIS2) Article 21(2)(i)",
+  "Regulation (EU) 2022/2554 (DORA) Article 9(4)(c)",
+  "Directive 2009/52/EC (Employer Sanctions Directive) Article 4"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, continuous Spark Structured Streaming over core HR lifecycle events, placements and pre-start checks, with target acknowledgements from the return topic hr.corehr.jml-acknowledgement.v1)",
+ "taxonomy_lineage": "DP017, DP009, DP001, DP005, DP004, DP002, DP031 -> DP022 -> cyber-resilience DP027 Digital Identity Register and DP037 Identity Hygiene Snapshot, contact-centre DP089 leaver checks (horizontal links)",
+ "sectors": [
+  "cross-industry",
+  "telco",
+  "financial-services",
+  "energy-utilities",
+  "health-care"
+ ],
+ "derived": true,
+ "build_sql": "APPLY CHANGES INTO hr_gold.workforce.joiner_mover_leaver_feed\nFROM (\n  SELECT item.* FROM (\n    SELECT lifecycle_event_id, recorded_at AS trigger_at, CAST(NULL AS STRING) AS ack_json FROM STREAM(hr_bronze.workforce.worker_lifecycle_events)\n    UNION ALL SELECT lifecycle_event_id, changed_at, NULL FROM STREAM(hr_bronze.workforce.position_assignment_history) WHERE lifecycle_event_id IS NOT NULL\n    UNION ALL SELECT e.lifecycle_event_id, s.completed_at, NULL FROM STREAM(hr_bronze.talent_acquisition.worker_screening_and_vetting_checks) s\n      JOIN hr_bronze.workforce.worker_lifecycle_events e ON e.worker_id = s.worker_id AND e.lifecycle_event_type_code IN ('HIRE', 'REHIRE') AND e.effective_date >= current_date() - INTERVAL 90 DAYS\n    UNION ALL SELECT get_json_object(CAST(value AS STRING), '$.lifecycle_event_id'), timestamp, CAST(value AS STRING)\n      FROM STREAM read_kafka(bootstrapServers => '${hr_redpanda_brokers}', subscribe => 'hr.corehr.jml-acknowledgement.v1')\n  ) AS trg,\n  LATERAL build_jml_feed_items(trg.lifecycle_event_id, trg.trigger_at, trg.ack_json) AS item\n  WHERE trg.lifecycle_event_id IS NOT NULL\n)\nKEYS (jml_feed_item_id)\nSEQUENCE BY item_version_at\nCOLUMNS * EXCEPT (item_version_at)\nSTORED AS SCD TYPE 1",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks: each lifecycle event (DP017), placement change (DP009) or pre-start check result (DP031) re-derives that event's items through build_jml_feed_items, which routes the event to its targets by event, worker and engagement type (DP001, DP005), places it from the primary placement (DP009), its position (DP004) and job profile (DP002), sets action_due_at from the effective date and last working day, and holds activation while right to work or a required check is not CLEAR. Target acknowledgements on the return topic hr.corehr.jml-acknowledgement.v1 set status and acknowledged_at; rows upsert on jml_feed_item_id.",
+ "consumes": [
+  [
+   "DP017",
+   "Lifecycle events: type, effective date, recorded time, employer and new position, and corrections; each standing event opens one item per target it concerns, and a superseding correction or cancellation re-times or cancels them."
+  ],
+  [
+   "DP009",
+   "The engagement's primary placement after the event, read by lifecycle_event_id: org unit and position; a late placement change re-derives the event's items."
+  ],
+  [
+   "DP001",
+   "Engagement type, legal entity, supplier and start and end dates: routes agency and contractor items and sets the due time of a fixed-term or assignment end."
+  ],
+  [
+   "DP005",
+   "Worker type for worker_type_code, and the worker's status, so a barred worker is never re-enabled."
+  ],
+  [
+   "DP004",
+   "Job profile and legal entity of the position the engagement holds after the event."
+  ],
+  [
+   "DP002",
+   "Job family, safety-critical flag and regulated-role rule code: route banking items to the compliance register target and mark roles that need pre-start checks."
+  ],
+  [
+   "DP031",
+   "Whether right to work and the role's required pre-start checks are CLEAR, behind start_checks_hold_flag; no check type or outcome is copied into the feed."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "jml_feed_item_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^JML-[0-9A-F]{10}$",
+   "desc": "Key of one action for one target: 'JML-' and a hash of lifecycle_event_id and target_system_code, so a re-derived item keeps its key",
+   "bd": "The reference a target quotes when it acknowledges or rejects an action, so HR and the target agree on which instruction was carried out and when.",
+   "example": "JML-8D41C07A2E",
+   "syn": "feed item id; JML item; provisioning instruction id"
+  },
+  {
+   "name": "lifecycle_event_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP017.lifecycle_event_id",
+   "desc": "Lifecycle event that triggers the action (Worker Lifecycle Events, DP017); a correction or cancellation of the event re-times or cancels its items",
+   "bd": "Traces every account created, re-scoped or disabled back to the HR decision behind it, which is the first thing an access audit asks for.",
+   "example": "LCE-0412873-03",
+   "syn": "event id; HR event; trigger event"
+  },
+  {
+   "name": "worker_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "fk": "DP005.worker_id",
+   "desc": "Worker the action concerns (Worker Master, DP005); identity governance resolves identity_id from it on its own side, never in HR",
+   "bd": "One key across all targets, so the same leaver is disabled in payroll, directories, rosters and badges, contractors and agency staff included.",
+   "example": "WRK-7F3A9C21",
+   "syn": "worker id; person key"
+  },
+  {
+   "name": "engagement_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "fk": "DP001.engagement_id",
+   "desc": "Engagement the event changes (Engagement Register, DP001); a worker with two concurrent contracts gets separate items per engagement",
+   "bd": "Payroll and benefits act on the contract, not the person: ending one of two contracts stops that pay line without disabling the worker.",
+   "example": "ENG-7F3A9C21-02",
+   "syn": "engagement id; contract key"
+  },
+  {
+   "name": "industry_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "TELCO",
+    "FINANCIAL_SERVICES",
+    "ENERGY_UTILITIES",
+    "HEALTH_CARE",
+    "SHIPPING_LOGISTICS",
+    "OTHER"
+   ],
+   "desc": "Industry of the engagement's business: TELCO, FINANCIAL_SERVICES, ENERGY_UTILITIES, HEALTH_CARE, SHIPPING_LOGISTICS or OTHER, from the legal entity's industry",
+   "bd": "Routes items to each business's own targets and rules, such as personal-dealing registers for banking rows and clinical rosters for health rows.",
+   "example": "FINANCIAL_SERVICES",
+   "syn": "industry; industry overlay"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP145.legal_entity_id",
+   "desc": "Employer or contracting entity after the event (Legal Entity Anchor, DP145), from DP017 legal_entity_id, else the engagement's in DP001",
+   "bd": "Access follows the employer: an unbundled network operator's items are read only by its personas, and each entity evidences its own NIS2 or DORA access controls.",
+   "example": "LE-529900T8BM49AURSDO55",
+   "syn": "employer; legal employer; contracting entity"
+  },
+  {
+   "name": "worker_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "EMPLOYEE",
+    "AGENCY_WORKER",
+    "CONTRACTOR_PERSONNEL",
+    "SELF_EMPLOYED",
+    "TRAINEE",
+    "VOLUNTEER",
+    "BOARD_MEMBER"
+   ],
+   "desc": "Worker type from the Worker Master (DP005): EMPLOYEE, AGENCY_WORKER, CONTRACTOR_PERSONNEL, SELF_EMPLOYED, TRAINEE, VOLUNTEER or BOARD_MEMBER",
+   "bd": "Contractor and agency leavers are the ones most often missed, so timeliness is tracked per type and no group of workers falls outside the feed.",
+   "example": "CONTRACTOR_PERSONNEL",
+   "syn": "worker type; worker category"
+  },
+  {
+   "name": "target_system_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "PAYROLL",
+    "IDENTITY_GOVERNANCE",
+    "WORKFORCE_MANAGEMENT",
+    "LEARNING",
+    "BENEFITS",
+    "PHYSICAL_ACCESS",
+    "COMPLIANCE_REGISTER"
+   ],
+   "desc": "Downstream system that must act: payroll, identity governance, workforce management (rosters, contact-centre WFM), learning, benefits, physical access or a compliance register (personal dealing)",
+   "bd": "Each target acknowledges its own items, so a late leaver is pinned to the system that did not act rather than to HR in general.",
+   "example": "IDENTITY_GOVERNANCE",
+   "syn": "target system; downstream system; provisioning target"
+  },
+  {
+   "name": "action_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "CREATE",
+    "UPDATE",
+    "SUSPEND",
+    "DISABLE",
+    "REENABLE"
+   ],
+   "desc": "What the target must do: CREATE (joiner), UPDATE (mover or change of terms), SUSPEND (leave of absence or suspension), DISABLE (leaver) or REENABLE (return or rehire)",
+   "bd": "Gives the target the intent rather than raw HR fields, so a leave of absence suspends access instead of deleting it and a return restores it.",
+   "example": "DISABLE",
+   "syn": "action; provisioning action"
+  },
+  {
+   "name": "org_unit_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP003.org_unit_id",
+   "desc": "Organisation unit of the engagement's primary placement after the event (Organisation Unit Register, DP003), from DP009; for a leaver, the unit left",
+   "bd": "With the job profile, the HR attribute identity governance derives role-based access from; a mover's new unit tells it which old rights to remove.",
+   "example": "ORG-ES-NET-OPS-0412",
+   "syn": "organisation unit; department; team"
+  },
+  {
+   "name": "job_profile_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP002.job_profile_id",
+   "desc": "Job profile of the position held after the event (Job Profile Catalogue, DP002), through DP004 or the job-managed placement; null for a board appointment with no graded job",
+   "bd": "The job drives birthright access and regulated-role registers; the access entitlements themselves stay in identity governance, never in HR.",
+   "example": "JOB-ENG-FIELD-TECH-L3",
+   "syn": "job profile; job code"
+  },
+  {
+   "name": "action_due_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "UTC time by which the target must act: start of the first working day for a joiner, the effective time for a mover, end of the last working day for a leaver",
+   "bd": "The yardstick for timeliness: an account still live after a leaver's due time is the NIS2 and DORA finding this feed exists to prevent.",
+   "example": "2026-11-30T18:00:00Z",
+   "syn": "due time; action deadline; SLA time"
+  },
+  {
+   "name": "published_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time HR published the current version of the item to the target; republished when the event, the placement or the hold changes",
+   "bd": "Separates HR lateness from target lateness: an item published after its due time was keyed late in HR, not ignored by the target.",
+   "example": "2026-11-18T08:41:30Z",
+   "syn": "publish time; sent time"
+  },
+  {
+   "name": "acknowledgement_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PENDING",
+    "ACKNOWLEDGED",
+    "REJECTED",
+    "CANCELLED"
+   ],
+   "desc": "Target's response: PENDING (not yet acknowledged), ACKNOWLEDGED (action done), REJECTED (target could not act; the reason stays in the target) or CANCELLED (event withdrawn)",
+   "bd": "An item PENDING or REJECTED after action_due_at is overdue, worked by HR operations with the target's owner until the action is confirmed done.",
+   "example": "ACKNOWLEDGED",
+   "syn": "acknowledgement status; item status"
+  },
+  {
+   "name": "acknowledged_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "UTC time the target reported the action done or rejected, from the return topic hr.corehr.jml-acknowledgement.v1; null while PENDING",
+   "bd": "Evidence of when each system acted, from which the on-time share and the identity team's leaver-access measures are computed.",
+   "example": "2026-11-30T17:12:05Z",
+   "syn": "acknowledgement time; done time"
+  },
+  {
+   "name": "start_checks_hold_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "pii",
+   "desc": "True on a CREATE or REENABLE item while right to work or a required pre-start check (DP031) is not CLEAR; the target creates the record inactive. Never shows which check or result",
+   "bd": "No pay, access or roster before the right-to-work evidence is seen (Directive 2009/52/EC Art 4); the hold lifts on a republished item once checks clear.",
+   "example": "false",
+   "syn": "pre-start hold; activation hold"
+  }
+ ],
+ "measures": [
+  {
+   "name": "feed_item_count",
+   "agg": "count_distinct",
+   "expr": "jml_feed_item_id",
+   "desc": "Count of distinct feed items in the selected rows; one row per event and target at its latest status."
+  },
+  {
+   "name": "worker_count",
+   "agg": "count_distinct",
+   "expr": "worker_id",
+   "desc": "Count of distinct workers behind the selected items, for the minimum group size of five before any aggregate is shown."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "due_item_count",
+   "type": "simple",
+   "measure": "feed_item_count",
+   "filter": "acknowledgement_status_code <> 'CANCELLED' AND action_due_at <= current_timestamp()",
+   "desc": "Items whose action has fallen due, per target, action, entity and worker type; the denominator of the on-time share."
+  },
+  {
+   "name": "on_time_acknowledged_count",
+   "type": "simple",
+   "measure": "feed_item_count",
+   "filter": "acknowledgement_status_code = 'ACKNOWLEDGED' AND acknowledged_at <= action_due_at AND action_due_at <= current_timestamp()",
+   "desc": "Items that have fallen due and that the target acknowledged as done by action_due_at; the numerator of the on-time share."
+  },
+  {
+   "name": "on_time_acknowledgement_share",
+   "type": "ratio",
+   "numerator": "on_time_acknowledged_count",
+   "denominator": "due_item_count",
+   "desc": "Share of due items acknowledged by their due time, per target and worker type for a due-date period; the proof that access and pay follow the HR record."
+  },
+  {
+   "name": "overdue_disable_item_count",
+   "type": "simple",
+   "measure": "feed_item_count",
+   "filter": "action_code = 'DISABLE' AND acknowledgement_status_code IN ('PENDING', 'REJECTED') AND action_due_at < current_timestamp()",
+   "desc": "Leaver disable actions past due and not done: accounts, rosters or badges that may still be live for someone who has left (NIS2 Art 21(2)(i))."
+  },
+  {
+   "name": "compliance_register_overdue_item_count",
+   "desc": "Joiner, mover and leaver items for a compliance register (personal dealing, insider lists) past their due time and not acknowledged; the days-from-HR-event-to-policy-change gap.",
+   "type": "simple",
+   "measure": "feed_item_count",
+   "filter": "target_system_code = 'COMPLIANCE_REGISTER' AND acknowledgement_status_code IN ('PENDING', 'REJECTED') AND action_due_at < current_timestamp()"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "jml_feed_leaver_reaches_identity_governance",
+   "type": "completeness",
+   "selector": "lifecycle_event_id,target_system_code,action_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every standing DP017 TERMINATION_EFFECTIVE event (superseded_flag = false) with access_relevant_flag = true has an IDENTITY_GOVERNANCE DISABLE item, whatever the worker type, so no leaver is left out of deprovisioning."
+  },
+  {
+   "id": "jml_feed_hold_only_on_activation",
+   "type": "valid_values",
+   "selector": "action_code,start_checks_hold_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "start_checks_hold_flag is true only on CREATE and REENABLE items; a hold on a DISABLE or SUSPEND item would delay removing access."
+  }
+ ],
+ "ai_instructions": "Work-item feed at latest status: count items with count_distinct on jml_feed_item_id. Overdue is PENDING or REJECTED after action_due_at, worked out at read time. Show counts by target, action, entity, worker type or industry only where a cell holds 5 or more workers; never list workers or read start_checks_hold_flag as a screening result. Unbundled network operator rows: its personas only.",
+ "ai_questions": "What share of DISABLE items due in October 2026 did identity governance acknowledge by their due time, by worker type? | How many DISABLE items are past due and not acknowledged today, by target system and legal entity? | How many items did each target system reject in the last 30 days, by action?",
+ "ai_synonyms": "JML Feed; Joiner Mover Leaver Events; Provisioning Feed; HR Lifecycle Outbound Feed; Leaver Feed"
+}

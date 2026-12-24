@@ -1,0 +1,303 @@
+{
+ "ref": "DP090",
+ "name": "Emergency Care Data Returns",
+ "layer": "gold",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Emergency Department Operations",
+ "schema_name": "emergency",
+ "table": "emergency_care_data_returns",
+ "capability": "one governed record per emergency attendance per national or surveillance return",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per emergency care attendance per return type per submission (national emergency care dataset or syndromic surveillance extract)",
+ "description": "Emergency attendance returns to the national emergency care dataset and syndromic surveillance: one row per attendance per return type per submission, with age band, area, presenting and diagnosis codes, a keyed-hash token from the NATIONAL_RETURN pseudonymisation domain, and whether an opt-out or objection minimised the row (the secondary-use opt-out applies unless national law excepts the return). The extract drops the attendance key; small counts are suppressed.",
+ "business_value": "Without one return table, each national dataset and surveillance extract is built from its own copy of the attendances, so a patient can be counted or released twice and objections are applied unevenly. One governed table lets each submission be rebuilt, reconciled and audited.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "regulatory-reporting",
+  "public-health-teams",
+  "emergency-department-teams",
+  "data-protection-officers"
+ ],
+ "pii_readers": [
+  "regulatory-reporting",
+  "public-health-teams"
+ ],
+ "standards": [
+  "Regulation (EU) 2022/2371",
+  "Regulation (EU) 2016/679 (GDPR) Article 9",
+  "SNOMED CT",
+  "ICD-10",
+  "Regulation (EU) 2025/327 (EHDS) Article 71"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived) with the pseudonymisation service's return domain (DP020, trusted zone)",
+ "taxonomy_lineage": "DP085, DP077, DP002, DP011, DP021, DP007 -> DP090 -> national emergency care dataset and syndromic surveillance extract",
+ "sectors": [
+  "emergency",
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "Daily dbt model on Databricks. For each attendance that arrived on the previous local day, it writes one row per return type, takes the codes from DP077 and DP085, coarsens age and area (NUTS 3 from DP007), and derives the return token in the trusted pseudonymisation service's NATIONAL_RETURN domain. Opt-outs: the return is a statutory report to a public body, not a release under a data permit; the parameter apply_secondary_use_opt_out (default true) applies the DP021 opt-out list and DP011 objections unless national law excepts the return, a setting the data protection officer owns. The outbound extract selects the return columns only and drops emergency_attendance_id and objection_applied_flag.",
+ "consumes": [
+  [
+   "DP085",
+   "Attendance rows: arrival date, department and disposition, the source attendance key."
+  ],
+  [
+   "DP077",
+   "Triage assessments: chief complaint and presenting codes."
+  ],
+  [
+   "DP002",
+   "Terminology code map: SNOMED CT and ICD-10 codes for the return."
+  ],
+  [
+   "DP011",
+   "Consent and restriction register: the patient objection that is applied to the return."
+  ],
+  [
+   "DP021",
+   "Secondary-use opt-out list in force on the arrival date: applied unless the national return rules except the return."
+  ],
+  [
+   "DP007",
+   "Public Health Geography reference: the NUTS 3 code of the patient's small area of residence."
+  ]
+ ],
+ "unique": [
+  "ed_return_record_id"
+ ],
+ "partition_by": [
+  "arrival_date"
+ ],
+ "columns": [
+  {
+   "name": "ed_return_record_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Return row key, one per attendance per return type per submission: EDR-, the local arrival date as YYYYMMDD and a seven-digit sequence; owned by this product",
+   "bd": "Lets a resubmission replace its own row rather than add a second record to the national return.",
+   "example": "EDR-202611180000417",
+   "syn": "return record id; return row key",
+   "pk": true,
+   "regex": "^EDR-[0-9]{15}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "return_type",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Return the row belongs to: NATIONAL_ED_DATASET or SYNDROMIC_SURVEILLANCE",
+   "bd": "The two returns use different fields and clocks, so counts are always read within one return type.",
+   "example": "SYNDROMIC_SURVEILLANCE",
+   "syn": "return kind; submission type",
+   "dim": true,
+   "enum": [
+    "NATIONAL_ED_DATASET",
+    "SYNDROMIC_SURVEILLANCE"
+   ]
+  },
+  {
+   "name": "submission_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Identifier of the submission batch the row was sent in",
+   "bd": "Groups the rows of one transmission, so a rejected batch can be found and resent in full.",
+   "example": "SUB-2026-1118-03",
+   "syn": "batch id; submission batch"
+  },
+  {
+   "name": "submission_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the submission batch was sent to the receiving body",
+   "bd": "Shows when the return was made, which is the time a regulator checks against its reporting deadline.",
+   "example": "2026-11-18T05:40:00Z",
+   "syn": "sent time; submission time"
+  },
+  {
+   "name": "emergency_attendance_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Source attendance key (DP085); held in this table and dropped from the outbound extract",
+   "bd": "Lets the health system trace a return row back to its attendance for audit; it never leaves the health system.",
+   "example": "EA-20261118204",
+   "syn": "source attendance; attendance key",
+   "fk": "DP085.emergency_attendance_id",
+   "regex": "^EA-[0-9]{11}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "return_pseudonym",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Keyed-hash token (HMAC) of the patient computed by the trusted pseudonymisation service with a secret key held per return type in the NATIONAL_RETURN domain; never the research pseudonym, and the key never leaves the service",
+   "bd": "Lets a return be linked to itself across corrections without naming the patient; the token changes per return type.",
+   "example": "RTN-9A3F0C71D2E84B16",
+   "syn": "return token; return pseudonym"
+  },
+  {
+   "name": "pseudonymisation_domain",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Pseudonymisation domain the return token belongs to: always NATIONAL_RETURN here, a domain the trusted service (DP020) keeps apart from its research domains",
+   "bd": "Keeps the return token apart from research pseudonyms, so a return cannot be joined to a research cohort.",
+   "example": "NATIONAL_RETURN",
+   "syn": "pseudonym domain; token domain"
+  },
+  {
+   "name": "age_band",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Coarsened age of the patient at arrival, in the return's five-year or wider bands",
+   "bd": "The return needs age for case counting; a band is enough and an exact birth date never leaves the trusted zone.",
+   "example": "65-74",
+   "syn": "age group; age band"
+  },
+  {
+   "name": "residence_area_code",
+   "type": "STRING",
+   "req": false,
+   "sens": "pii",
+   "desc": "Coarsened area of residence as a NUTS 3 code, from the Public Health Geography reference (DP007)",
+   "bd": "Places each attendance in a region for surveillance; a finer area would identify the patient, so none is sent.",
+   "example": "AT130",
+   "syn": "residence area; NUTS 3 area",
+   "regex": "^[A-Z]{2}[0-9A-Z]{3}$"
+  },
+  {
+   "name": "arrival_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Local calendar day of arrival at the emergency department",
+   "bd": "The day a return counts the attendance on; daily surveillance trends are read by this date.",
+   "example": "2026-11-18",
+   "syn": "attendance date; arrival day",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "chief_complaint_terminology_code_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Presenting complaint as a SNOMED CT code in the terminology register (DP002)",
+   "bd": "The presenting complaint drives syndromic grouping; it is health information, so it is shown only to the return teams.",
+   "example": "TRM-0004187733",
+   "syn": "presenting complaint code; chief complaint",
+   "fk": "DP002.terminology_code_id",
+   "regex": "^TRM-[0-9]{10}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "primary_diagnosis_terminology_code_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Primary diagnosis as a SNOMED CT or ICD-10 code in the terminology register (DP002)",
+   "bd": "The diagnosis a return reports for the attendance; blank where the attendance ended before a diagnosis.",
+   "example": "TRM-0004187721",
+   "syn": "diagnosis code; primary diagnosis",
+   "fk": "DP002.terminology_code_id",
+   "regex": "^TRM-[0-9]{10}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "syndrome_group_code",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Syndromic grouping of the presenting complaint, from the surveillance grouping set held in the terminology register",
+   "bd": "Groups presentations into syndromes so a rise in one group is seen across the region the same day.",
+   "example": "GI-VOMITING",
+   "syn": "syndrome group; syndromic group"
+  },
+  {
+   "name": "objection_applied_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "restricted",
+   "desc": "True when the row was minimised because the patient's secondary-use opt-out (DP021) or an objection in DP011 applies to this return; rows the rule excludes are never written. Visible to the return teams and the data protection officer only",
+   "bd": "Evidences that opt-outs and objections were honoured, return by return; it is never shown to the department, so no provider learns that a patient restricted their data.",
+   "example": "false",
+   "syn": "objection flag; opt-out applied"
+  },
+  {
+   "name": "return_validation_status",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Receiving body's validation result for the row: PENDING until the receipt arrives, then ACCEPTED, REJECTED or CORRECTED",
+   "bd": "A rejected row is not in the national count; it is corrected and resent, so the team tracks the share rejected.",
+   "example": "ACCEPTED",
+   "syn": "validation result; return status",
+   "dim": true,
+   "enum": [
+    "PENDING",
+    "ACCEPTED",
+    "REJECTED",
+    "CORRECTED"
+   ]
+  }
+ ],
+ "measures": [
+  {
+   "name": "return_record_count",
+   "agg": "count_distinct",
+   "expr": "ed_return_record_id",
+   "desc": "Distinct return rows in the selection; one row per attendance per return type per submission."
+  },
+  {
+   "name": "attendance_count",
+   "agg": "count_distinct",
+   "expr": "emergency_attendance_id",
+   "desc": "Distinct source attendances covered by the selected return rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "return_records",
+   "type": "simple",
+   "measure": "return_record_count",
+   "desc": "Return rows submitted, across the selected return types and submissions."
+  },
+  {
+   "name": "rejected_return_records",
+   "type": "simple",
+   "measure": "return_record_count",
+   "filter": "return_validation_status = 'REJECTED'",
+   "desc": "Return rows the receiving body rejected, to be corrected and resent."
+  },
+  {
+   "name": "rejected_share",
+   "type": "ratio",
+   "numerator": "rejected_return_records",
+   "denominator": "return_records",
+   "desc": "Share of return rows rejected; a data-quality indicator read as a trend per return type."
+  },
+  {
+   "name": "attendances_returned",
+   "type": "simple",
+   "measure": "attendance_count",
+   "desc": "Distinct attendances returned in the selection."
+  }
+ ],
+ "ai_instructions": "Return rows are regulatory submissions. Agents receive no row, no pseudonym and no codes; they may count rows and attendances by return type and validation status, with counts below 10 suppressed. Never state that a patient objected or was excluded.",
+ "ai_questions": "How many emergency attendances were returned by return type last week? | What share of return rows was rejected in the last submission by return type? | How many attendances were returned per local day in the last 30 days?",
+ "ai_synonyms": "ED Returns; Emergency Care Dataset Returns; Syndromic Surveillance Feed; ED Submission Record"
+}

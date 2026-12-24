@@ -1,0 +1,774 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP010 | Fleet and Technical Management
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.pms.maintenance-task.v1 -> Databricks Unity Catalog sl_silver.fleet_technical.planned_maintenance_register (Delta)
+# Lineage   : Planned maintenance system, DP001, DP002 -> DP010 -> DP030 (later: DP024)
+# Grain     : One row per planned maintenance task per vessel per component, in its current state in the plan
+# Standards : ISM Code (SOLAS IX); Regulation (EC) No 336/2006
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_fleet_technical.planned_maintenance_register_v1
+name: Planned Maintenance Register
+description: 'One row per planned maintenance task on a managed ship''s equipment: the plan every managed ship runs
+  to, with the task, its interval basis (calendar, running hours or condition-based), the next due date or running
+  hours, the last completion and whether it is overdue. It flags tasks on critical equipment under the ISM Code
+  (SOLAS IX) and on the class continuous machinery survey. Engine condition and off-hire analysis are measured against
+  this plan, and dry-docking and spares planning read it.'
+domain: Fleet and Technical Management
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- fleet-technical
+- class-internal
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp010
+  taxonomy-domain: fleet_technical
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-fleet
+  business-value: Without the maintenance plan as data, overdue work on critical machinery is found at a port State
+    control inspection, and engine-condition and off-hire analysis have no plan to measure against.
+  grain: One row per planned maintenance task per vessel per component, in its current state in the plan
+  consumers: technical-superintendents, fleet-managers, designated-person-ashore, ai-agents
+  generated-by: industry-models
+  standards: ISM Code (SOLAS IX); Regulation (EC) No 336/2006
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-fleet
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-fleet'
+    oncall: sl-fleet-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Fleet and Technical Management
+    subdomain: Planned Maintenance and Equipment
+    businessCapability: each managed ship's maintenance plan, with due dates and critical equipment
+    valueStream: Fleet
+exposes:
+- exposeId: planned_maintenance_register
+  title: Planned Maintenance Register
+  description: 'Without the maintenance plan as data, overdue work on critical machinery is found at a port State
+    control inspection, and engine-condition and off-hire analysis have no plan to measure against. Grain: One row
+    per planned maintenance task per vessel per component, in its current state in the plan'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - fleet-technical
+  - class-internal
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: fleet_technical
+      table: planned_maintenance_register
+      region: eu-central-1
+      partitionBy: &id001
+      - plan_updated_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: task_id
+      type: STRING
+      required: true
+      description: Group surrogate for one planned maintenance task on one component of one ship, minted when the
+        task enters the plan; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Task ID
+      businessDefinition: The key that planned jobs, job completions and spares requests point at, so a task keeps
+        its history when its interval or its unit changes.
+      validationRules:
+      - type: regex
+        constraint: ^TSK-[0-9]{8}$
+        message: Value must match pattern ^TSK-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: TSK-00412771
+        synonyms: task id; planned job id; maintenance task key
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Vessel Register (DP001) key of the ship the task is planned for
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: Puts the task in its ship's plan, so backlog, overdue work and critical equipment roll
+        up per ship and per sister-ship class.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: ship id; vessel key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: component_id
+      type: STRING
+      required: true
+      description: Vessel Component Register (DP002) position the task maintains, so the plan binds to the ship's
+        equipment tree
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Component ID
+      businessDefinition: Ties each task to its machinery item, so overdue work on critical equipment is counted
+        by function and compared across sister ships.
+      validationRules:
+      - type: regex
+        constraint: ^CMP-[0-9]{7}$
+        message: Value must match pattern ^CMP-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: CMP-0004127
+        synonyms: equipment id; component key
+        references: bronze.sl_fleet_technical.vessel_component_register_v1.component_id
+    - name: task_description
+      type: STRING
+      required: true
+      description: Short description of the planned task as the maintenance plan words it, for example an overhaul
+        or an inspection of one item
+      sensitivity: internal
+      businessName: Task Description
+      businessDefinition: What the engineer must do, as the shipboard job list shows it; analysis groups by component_id,
+        not by these words.
+      labels:
+        example: Overhaul turbocharger, clean and inspect
+        synonyms: task name; job description
+    - name: task_status
+      type: STRING
+      required: true
+      description: 'Whether the task is in the live maintenance plan: ACTIVE, SUSPENDED for a time or RETIRED from
+        the plan'
+      sensitivity: internal
+      businessName: Task Status
+      businessDefinition: ACTIVE tasks are the live plan that falls due; SUSPENDED tasks are on hold, for example
+        during a dry-dock; RETIRED tasks are removed and stay out of counts.
+      validationRules:
+      - type: enum
+        constraint: ACTIVE,SUSPENDED,RETIRED
+        message: 'Value must be one of: ACTIVE, SUSPENDED, RETIRED'
+      tags:
+      - dimension
+      labels:
+        example: ACTIVE
+        synonyms: plan status; task state
+    - name: interval_type
+      type: STRING
+      required: true
+      description: 'Basis on which the task falls due: a calendar date, the unit''s running hours, or the condition
+        the engineer finds on inspection'
+      sensitivity: internal
+      businessName: Interval Type
+      businessDefinition: CALENDAR tasks fall due on next_due_date; RUNNING_HOURS tasks on next_due_running_hours;
+        CONDITION_BASED tasks on what an inspection finds, so they carry neither.
+      validationRules:
+      - type: enum
+        constraint: CALENDAR,RUNNING_HOURS,CONDITION_BASED
+        message: 'Value must be one of: CALENDAR, RUNNING_HOURS, CONDITION_BASED'
+      tags:
+      - dimension
+      labels:
+        example: CALENDAR
+        synonyms: interval basis; due basis
+    - name: next_due_date
+      type: DATE
+      required: false
+      description: Next date the task falls due, for calendar-based tasks; null for running-hours or condition-based
+        tasks
+      sensitivity: internal
+      businessName: Next Due Date
+      businessDefinition: Sets when the next job must be done, so parts, crew and the port visit are planned before
+        the task goes overdue.
+      labels:
+        example: '2026-12-21'
+        synonyms: due date; next due date
+    - name: next_due_running_hours
+      type: INTEGER
+      required: false
+      description: Running hours of the unit at which the task next falls due, for running-hours tasks; null otherwise
+      sensitivity: internal
+      businessName: Next Due Running Hours
+      businessDefinition: Sets the hours-based deadline for overhauls that depend on use rather than time, so a
+        unit that runs hard is serviced on its hours.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Running hours at the next due point must be zero or more
+      labels:
+        example: '24500'
+        synonyms: due hours; next due running hours
+    - name: last_completed_date
+      type: DATE
+      required: false
+      description: Date the task was last closed as done on board, from its job completion; null if it has never
+        been completed
+      sensitivity: internal
+      businessName: Last Completed Date
+      businessDefinition: Shows whether the task was done on time; a task never completed is the first thing the
+        superintendent asks about.
+      labels:
+        example: '2026-09-08'
+        synonyms: last done date; completion date
+    - name: overdue_flag
+      type: BOOLEAN
+      required: true
+      description: True when the task is past its next due date or its due running hours at the last refresh, as
+        the planned maintenance system computes it; not entered by the ship
+      sensitivity: internal
+      businessName: Overdue Flag
+      businessDefinition: Marks work the superintendent must clear or postpone with approval; port State control
+        and class surveyors find overdue items first, so it drives detention and survey risk.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: overdue; late task
+    - name: critical_equipment_flag
+      type: BOOLEAN
+      required: true
+      description: True when the component is critical equipment or a critical system under ISM Code section 10.3,
+        copied from the component register
+      sensitivity: internal
+      businessName: Critical Equipment Flag
+      businessDefinition: Puts the task on the critical list the safety management system sets extra checks for,
+        so overdue work on it is escalated first.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: critical equipment; ISM critical
+    - name: class_survey_item_flag
+      type: BOOLEAN
+      required: true
+      description: True when the task gives credit to an item of the classification society's continuous machinery
+        survey for the ship
+      sensitivity: internal
+      businessName: Class Survey Item Flag
+      businessDefinition: Each such item must be surveyed within the class cycle, so these tasks are scheduled to
+        be done before the survey falls due.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: continuous survey item; class item
+    - name: responsible_rank_code
+      type: STRING
+      required: true
+      description: 'Rank responsible for doing the task: shore superintendent, chief engineer, second engineer,
+        electro-technical officer or another officer'
+      sensitivity: internal
+      businessName: Responsible Rank Code
+      businessDefinition: SHORE_SUPERINTENDENT for class and shore-attended work; the shipboard ranks for routine
+        jobs; OTHER_OFFICER for any other officer. A rank, never a named person.
+      validationRules:
+      - type: enum
+        constraint: SHORE_SUPERINTENDENT,CHIEF_ENGINEER,SECOND_ENGINEER,ELECTRO_TECHNICAL_OFFICER,OTHER_OFFICER
+        message: 'Value must be one of: SHORE_SUPERINTENDENT, CHIEF_ENGINEER, SECOND_ENGINEER, ELECTRO_TECHNICAL_OFFICER,
+          OTHER_OFFICER'
+      tags:
+      - dimension
+      labels:
+        example: CHIEF_ENGINEER
+        synonyms: responsible rank; owner rank
+    - name: plan_updated_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) the task was last set or changed in the maintenance plan; the as-of date
+        and partition key
+      sensitivity: internal
+      businessName: Plan Updated Date
+      businessDefinition: Shows how recently a due date or interval moved, so planners know whether the plan they
+        read is current for the ship.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-28'
+        synonyms: plan date; as of date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: planned_maintenance_register_key_unique
+        type: uniqueness
+        selector: task_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (task_id) must be unique per record.
+      - id: planned_maintenance_register_required_complete
+        type: completeness
+        selector: vessel_id,component_id,task_description,task_status,interval_type,overdue_flag,critical_equipment_flag,class_survey_item_flag,responsible_rank_code,plan_updated_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: planned_maintenance_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: planned_maintenance_register_task_id_valid
+        type: valid_values
+        selector: task_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TSK-[0-9]{8}$.
+      - id: planned_maintenance_register_component_id_valid
+        type: valid_values
+        selector: component_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CMP-[0-9]{7}$.
+      - id: planned_maintenance_register_task_status_valid
+        type: valid_values
+        selector: task_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ACTIVE, SUSPENDED, RETIRED.'
+      - id: planned_maintenance_register_interval_type_valid
+        type: valid_values
+        selector: interval_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CALENDAR, RUNNING_HOURS, CONDITION_BASED.'
+      - id: planned_maintenance_register_responsible_rank_code_valid
+        type: valid_values
+        selector: responsible_rank_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SHORE_SUPERINTENDENT, CHIEF_ENGINEER, SECOND_ENGINEER, ELECTRO_TECHNICAL_OFFICER,
+          OTHER_OFFICER.'
+      - id: planned_maintenance_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: planned_maintenance_register_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      - id: planned_maintenance_register_component_id_ref
+        type: valid_values
+        selector: component_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null component_id must exist in Vessel Component Register (DP002).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-fleet
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-technical-superintendents
+      - group:sl-fleet-managers
+      - group:sl-designated-person-ashore
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-fleet_technical-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Each managed ship's maintenance plan, with due dates and critical equipment within the
+        Fleet and Technical Management domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: planned_maintenance_register_semantic_model
+    description: 'Business semantics of Planned Maintenance Register (DP010) for analysts, BI tools and AI agents.
+      Grain: One row per planned maintenance task per vessel per component, in its current state in the plan Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: plan_updated_date
+    entities:
+    - name: task_id
+      type: primary
+      expr: task_id
+      description: Primary key. One row per planned maintenance task per vessel per component, in its current state
+        in the plan
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Vessel Register
+        (DP001) key of the ship the task is planned for
+    - name: component_id
+      type: foreign
+      expr: component_id
+      description: References Vessel Component Register (DP002); joins to its primary entity of the same name. Vessel
+        Component Register (DP002) position the task maintains, so the plan binds to the ship's equipment tree
+    dimensions:
+    - name: task_status
+      type: categorical
+      expr: task_status
+      description: 'Whether the task is in the live maintenance plan: ACTIVE, SUSPENDED for a time or RETIRED from
+        the plan'
+    - name: interval_type
+      type: categorical
+      expr: interval_type
+      description: 'Basis on which the task falls due: a calendar date, the unit''s running hours, or the condition
+        the engineer finds on inspection'
+    - name: overdue_flag
+      type: categorical
+      expr: overdue_flag
+      description: True when the task is past its next due date or its due running hours at the last refresh, as
+        the planned maintenance system computes it; not entered by the ship
+    - name: critical_equipment_flag
+      type: categorical
+      expr: critical_equipment_flag
+      description: True when the component is critical equipment or a critical system under ISM Code section 10.3,
+        copied from the component register
+    - name: class_survey_item_flag
+      type: categorical
+      expr: class_survey_item_flag
+      description: True when the task gives credit to an item of the classification society's continuous machinery
+        survey for the ship
+    - name: responsible_rank_code
+      type: categorical
+      expr: responsible_rank_code
+      description: 'Rank responsible for doing the task: shore superintendent, chief engineer, second engineer,
+        electro-technical officer or another officer'
+    - name: plan_updated_date
+      type: time
+      expr: plan_updated_date
+      description: Calendar date (UTC) the task was last set or changed in the maintenance plan; the as-of date
+        and partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: task_count
+      description: Count of distinct planned maintenance tasks; filter on plan status, overdue and critical flags.
+      agg: count_distinct
+      expr: task_id
+      createMetric: false
+      aggTimeDimension: plan_updated_date
+    metrics:
+    - name: active_overdue_task_count
+      description: 'Live plan tasks past their due date at the last refresh: the maintenance backlog the superintendent
+        clears first.'
+      type: simple
+      measure: task_count
+      filter: task_status = 'ACTIVE' AND overdue_flag = true
+      owner: sl-fleet
+    - name: active_critical_task_count
+      description: Live plan tasks on critical equipment, the base against which overdue critical work is measured.
+      type: simple
+      measure: task_count
+      filter: task_status = 'ACTIVE' AND critical_equipment_flag = true
+      owner: sl-fleet
+    - name: critical_overdue_task_count
+      description: 'Overdue tasks on critical equipment: the work an ISM audit or a port State control inspection
+        finds first.'
+      type: simple
+      measure: task_count
+      filter: task_status = 'ACTIVE' AND critical_equipment_flag = true AND overdue_flag = true
+      owner: sl-fleet
+    - name: critical_overdue_share
+      description: Share of a ship's live critical tasks that are overdue; compared across the managed fleet to
+        spot ships drifting towards a detention.
+      type: ratio
+      numerator: critical_overdue_task_count
+      denominator: active_critical_task_count
+      owner: sl-fleet
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per planned maintenance task per vessel per component, in its current state in the plan
+      ai-instructions: 'Current plan: one row per task, last change merged; count with count distinct task_id. Only
+        ACTIVE tasks are the live plan; SUSPENDED and RETIRED tasks are out of counts. Read overdue_flag as set
+        at refresh and do not recompute it. Compare ships by vessel_id and equipment by component_id.'
+      ai-example-questions: How many critical equipment tasks are overdue on each managed ship today? | Which class
+        continuous-survey items are still active on vessel VSL-000412, by component? | How many active tasks are
+        condition-based rather than calendar-based?
+      ai-synonyms: Planned Maintenance Plan; Maintenance Schedule; PMS Task List
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp010_planned_maintenance_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-planned-maintenance-register
+  description: Continuously lands sl.pms.maintenance-task.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table sl_silver.fleet_technical.planned_maintenance_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - planned_maintenance_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.pms.maintenance-task.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/fleet_technical/dlq/planned_maintenance_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.pms.maintenance-task.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-planned-maintenance-register-v1
+consumes:
+- productId: bronze.sl_fleet_technical.vessel_register_v1
+  exposeId: vessel_register
+  versionConstraint: ^1.0.0
+  purpose: Column vessel_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_fleet_technical.vessel_component_register_v1
+  exposeId: vessel_component_register
+  versionConstraint: ^1.0.0
+  purpose: Column component_id is a foreign key into DP002, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_fleet_technical.maintenance_job_completion_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_fleet_technical.fleet_technical_kpi_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_fleet_technical.vessel_register_v1
+    exposeId: vessel_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_fleet_technical.vessel_component_register_v1
+    exposeId: vessel_component_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Planned maintenance system task plan (CDC over Redpanda), joined to the vessel and component
+      masters
+    taxonomy-lineage: 'Planned maintenance system, DP001, DP002 -> DP010 -> DP030 (later: DP024)'
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-fleet
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp010_planned_maintenance_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp010_planned_maintenance_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-technical-superintendents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-fleet-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-designated-person-ashore
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-fleet_technical-pipeline
+    permissions:
+    - write
+    - insert
+    - update

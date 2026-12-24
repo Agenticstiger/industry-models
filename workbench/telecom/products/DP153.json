@@ -1,0 +1,299 @@
+{
+ "ref": "DP153",
+ "name": "Customer Account Balance Daily Snapshot",
+ "layer": "silver",
+ "schema_name": "billing_revenue",
+ "table": "customer_account_balance_daily_snapshot",
+ "domain": "Billing, Revenue and Collections",
+ "domain_code": "billing_revenue",
+ "subdomain": "Payments and Receivables",
+ "capability": "daily aged balance and collections position per customer account",
+ "value_stream": "Revenue",
+ "owner_team": "tc-billing",
+ "grain": "One row per customer account per snapshot date, with total balance, ageing buckets, disputed, arranged and unapplied amounts, device credit owed and collections status.",
+ "description": "The position of each customer account on each day: total balance owed, the current amount and the arrears in three ageing bands, the amount held by disputes, the amount covered by an active payment arrangement, unapplied cash, device credit still owed, the collections status and whether a direct debit mandate is active. The natural key is the account and the snapshot date; the snapshot key is derived from it. Collections queues, roll rates, DSO and the IFRS 9 provision matrix all read the daily position.",
+ "business_value": "Without a daily aged position per account the operator cannot tell which debts are disputed or arranged before it takes a collection step, so collections act on figures nobody can reconcile and provisions are set on stale balances.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "billing-operations",
+  "collections-operations",
+  "finance-controllers"
+ ],
+ "pii_readers": [
+  "billing-operations",
+  "collections-operations"
+ ],
+ "standards": [
+  "TM Forum TMF666 Account Management",
+  "IFRS 9 Financial Instruments"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP150, DP132, DP141, DP146, DP147, DP140, DP001 -> DP153 -> DP164, collections and DSO reporting; also read by DP017, DP163, DP165, DP512",
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that closes the previous day's position per customer account: it sums the DP150 open items into current and ageing bands and unapplied cash, takes disputed amounts from open DP132 disputes and arranged amounts from ACTIVE DP146 arrangements, device credit from live DP140 agreements, the collections status from the latest executed DP141 step and the mandate flag from DP147.",
+ "consumes": [
+  [
+   "DP150",
+   "Open bill, instalment, deposit and unapplied-cash items at the load, summed into current and ageing bands"
+  ],
+  [
+   "DP132",
+   "Open bill disputes (OPEN or UNDER_REVIEW), whose contested amount is held from dunning"
+  ],
+  [
+   "DP141",
+   "Dunning and collection action events that set the collections status"
+  ],
+  [
+   "DP146",
+   "Active payment arrangements, whose arranged_amount_eur is held from dunning"
+  ],
+  [
+   "DP147",
+   "Current payment methods, for an active SEPA direct debit mandate on the account"
+  ],
+  [
+   "DP140",
+   "Outstanding principal of the live device financing agreements on the account"
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "partition_by": [
+  "snapshot_date"
+ ],
+ "unique": [
+  "account_balance_snapshot_id",
+  "customer_account_id",
+  "snapshot_date"
+ ],
+ "columns": [
+  {
+   "name": "account_balance_snapshot_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ABS-[0-9]{8}-[0-9]{8}$",
+   "desc": "Key of one account's position on one day, derived from the snapshot date and the account's sequence: ABS, the date as YYYYMMDD, and an eight-digit account sequence",
+   "bd": "The reference a collections case or a provision line cites for one account on one day, so the position it used can be re-read later.",
+   "example": "ABS-20261130-00081234",
+   "syn": "balance snapshot id; daily balance key"
+  },
+  {
+   "name": "snapshot_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Business as-of date of the snapshot: the day whose closing position the row records",
+   "bd": "The day the balance is read for: roll rates and DSO compare one snapshot date with another, never with a running total.",
+   "example": "2026-11-30",
+   "syn": "as of date; balance date"
+  },
+  {
+   "name": "customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.customer_account_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Account Register (DP001) key of the account whose position the row records",
+   "bd": "The debtor the position belongs to; on a consumer account this identifies a person, so the row is restricted.",
+   "example": "TEL-ACC-00081234",
+   "syn": "billing account; debtor account"
+  },
+  {
+   "name": "total_balance_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "desc": "Total open balance of the account in euro at the snapshot date, signed: a negative value is credit held for the customer",
+   "bd": "What the account owes overall on that day; the single figure the account's position is judged by.",
+   "example": "123.40",
+   "syn": "account balance; total owed"
+  },
+  {
+   "name": "current_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "desc": "Part of the open balance not yet due at the snapshot date, in euro",
+   "bd": "The amount the customer can still pay on time, so it is never chased as arrears.",
+   "example": "49.99",
+   "syn": "not yet due; current balance"
+  },
+  {
+   "name": "overdue_1_30_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "an ageing band is never negative",
+   "desc": "Open balance from 1 to 30 days past due at the snapshot date, in euro",
+   "bd": "The first arrears band: the one that triggers reminders and first contact.",
+   "example": "73.41",
+   "syn": "1-30 day arrears; early arrears"
+  },
+  {
+   "name": "overdue_31_90_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "an ageing band is never negative",
+   "desc": "Open balance from 31 to 90 days past due at the snapshot date, in euro",
+   "bd": "The middle arrears band: where restrictions and payment arrangements are usually agreed before debt is written off.",
+   "example": "0.00",
+   "syn": "31-90 day arrears; mid arrears"
+  },
+  {
+   "name": "overdue_over_90_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "an ageing band is never negative",
+   "desc": "Open balance more than 90 days past due at the snapshot date, in euro",
+   "bd": "The deepest band: it sets the provision and the write-off exposure the provision is tested against.",
+   "example": "0.00",
+   "syn": "over 90 day arrears; long arrears"
+  },
+  {
+   "name": "disputed_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "a disputed amount is never negative",
+   "desc": "Part of the open balance held by open bill disputes (DP132) at the snapshot date, in euro",
+   "bd": "Held amounts are excluded from dunning and from the provision's arrears band until the dispute closes.",
+   "example": "0.00",
+   "syn": "held amount; disputed balance"
+  },
+  {
+   "name": "arranged_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "an arranged amount is never negative",
+   "desc": "Part of the open balance covered by an active payment arrangement at the snapshot date, in euro",
+   "bd": "Money the customer has agreed to pay under a plan; collecting it again would breach the plan and the customer's trust.",
+   "example": "0.00",
+   "syn": "plan amount; arranged balance"
+  },
+  {
+   "name": "unapplied_cash_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "unapplied cash is never negative",
+   "desc": "Cash received on the account at the snapshot date that is not yet matched to an open bill, in euro",
+   "bd": "Cash waiting to be matched: clearing it before dunning avoids reminding a customer who has already paid.",
+   "example": "0.00",
+   "syn": "unallocated cash; unmatched payment"
+  },
+  {
+   "name": "device_credit_outstanding_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "device credit owed is never negative",
+   "desc": "Device credit still owed on the account at the snapshot date: outstanding principal of its ACTIVE and IN_ARREARS DP140 agreements, in euro",
+   "bd": "Separates handset credit from service debt, which carries different consumer credit duties and provision rates.",
+   "example": "412.50",
+   "syn": "device credit owed; handset credit balance"
+  },
+  {
+   "name": "collections_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "pii",
+   "enum": [
+    "CURRENT",
+    "IN_COLLECTIONS",
+    "RESTRICTED",
+    "BARRED",
+    "AGENCY",
+    "WRITTEN_OFF"
+   ],
+   "desc": "Collections stage at the snapshot date: CURRENT, IN_COLLECTIONS, RESTRICTED, BARRED, AGENCY (passed to a collection agency) or WRITTEN_OFF",
+   "bd": "From the latest executed DP141 step: reminders and notices IN_COLLECTIONS, outgoing barring RESTRICTED, full barring or disconnection BARRED, agency or legal AGENCY; WRITTEN_OFF from DP150 write-offs.",
+   "example": "IN_COLLECTIONS",
+   "syn": "collections stage; delinquency status"
+  },
+  {
+   "name": "direct_debit_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "pii",
+   "desc": "True where the account has an active direct debit mandate in the payment method register at the snapshot date",
+   "bd": "A direct debit account is collected automatically, so a missed debit is a payment failure to resolve, not a reason to dun.",
+   "example": "true",
+   "syn": "mandate active; direct debit active"
+  }
+ ],
+ "measures": [
+  {
+   "name": "account_count",
+   "agg": "count_distinct",
+   "expr": "customer_account_id",
+   "desc": "Count of distinct customer accounts on one snapshot date."
+  },
+  {
+   "name": "total_balance_amount",
+   "agg": "sum",
+   "expr": "total_balance_eur",
+   "non_additive": true,
+   "desc": "Euro owed across accounts on one snapshot date; a stock, so never summed across dates."
+  },
+  {
+   "name": "overdue_over_90_amount",
+   "agg": "sum",
+   "expr": "overdue_over_90_eur",
+   "non_additive": true,
+   "desc": "Euro more than 90 days overdue across accounts on one snapshot date; the write-off exposure, never summed across dates."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "accounts_in_collections",
+   "type": "simple",
+   "measure": "account_count",
+   "filter": "collections_status IN ('IN_COLLECTIONS', 'RESTRICTED', 'BARRED', 'AGENCY')",
+   "desc": "Accounts past the collections threshold on one snapshot date, before any protection check."
+  },
+  {
+   "name": "barred_account_count",
+   "type": "simple",
+   "measure": "account_count",
+   "filter": "collections_status = 'BARRED'",
+   "desc": "Accounts barred for non-payment on one snapshot date, the population a barring review samples from."
+  },
+  {
+   "name": "over_90_balance_share",
+   "type": "ratio",
+   "numerator": "overdue_over_90_amount",
+   "denominator": "total_balance_amount",
+   "desc": "Share of the balance owed on one snapshot date that is more than 90 days overdue, a ratio of two stocks."
+  }
+ ],
+ "ai_instructions": "One row per account per snapshot date: read one date at a time and never sum balances across dates, because they are stocks. A negative total_balance_eur is credit held for the customer. Balances identify personal accounts: report totals by stage and ageing band, not one account, and never read device credit detail here (DP511 holds it).",
+ "ai_questions": "What is the balance more than 90 days overdue on the latest snapshot date? | How many accounts are at the barred or agency collections stage on the latest snapshot date? | What share of the balance owed on the latest snapshot date is held by disputes or arrangements?",
+ "ai_synonyms": "Customer Balance Position; Account Ageing Snapshot; Daily Receivables Position; Collections Balance Snapshot"
+}

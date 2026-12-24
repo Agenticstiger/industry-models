@@ -1,0 +1,302 @@
+{
+ "ref": "DP380",
+ "name": "Outbound Roaming Near-Real-Time Exposure",
+ "layer": "silver",
+ "schema_name": "wholesale",
+ "table": "outbound_roaming_near_real_time_exposure",
+ "domain": "Wholesale, Interconnect and Roaming",
+ "domain_code": "wholesale",
+ "subdomain": "Roaming Tariffs, Discounts and Regulation",
+ "capability": "running exposure of each outbound roaming episode, valued at the partner tariff, for fraud and credit control",
+ "value_stream": "Partner",
+ "owner_team": "tc-wholesale",
+ "grain": "One row per outbound roaming subscription, visited partner network and roaming episode, updated as NRTRDE files arrive, with accumulated usage valued at the partner's tariff.",
+ "description": "The running exposure of each of the operator's customers while abroad: one row per subscription, visited partner network and roaming episode, updated as NRTRDE records arrive. It holds the episode's start and latest record, the voice seconds, data bytes and messages so far, the calls to high-risk destination ranges, the estimated charge at the Inter-Operator Tariff, the worst partner delivery delay, the threshold breach if any, and the fraud case opened. It is restricted to fraud and revenue assurance.",
+ "business_value": "Without a running exposure per roamer, a roamer's usage abroad runs up a partner charge of thousands of euro in hours, and the operator learns of it only when the monthly TAP arrives, after the partner has been paid and the loss cannot be stopped.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P6M",
+ "refresh": "streaming",
+ "consumers": [
+  "fraud-analysts",
+  "revenue-assurance-analysts"
+ ],
+ "pii_readers": [
+  "fraud-analysts",
+  "revenue-assurance-analysts"
+ ],
+ "standards": [
+  "GSMA TD.35 NRTRDE",
+  "Regulation (EU) 2022/612 (Roaming Regulation)"
+ ],
+ "upstream_systems": "Near-real-time roaming records (DP365), the inter-operator tariff, destination ranges and roaming settlement aggregate, and the fraud case register, updated continuously in the lakehouse (Delta Live Tables)",
+ "taxonomy_lineage": "DP365, DP362, DP360, DP384, DP169, DP066, DP370 -> DP380 -> fraud and revenue assurance controls",
+ "derived": true,
+ "build_sql": "APPLY CHANGES INTO tc_silver.wholesale.outbound_roaming_near_real_time_exposure\nFROM (\n  SELECT CONCAT('ROE-', DATE_FORMAT(e.episode_start_at, 'yyyyMM'), '-',\n      UPPER(SUBSTRING(SHA2(CONCAT_WS('|', e.subscription_id, e.partner_network_id, CAST(e.episode_start_at AS STRING)), 256), 1, 16))) AS roaming_exposure_id,\n    e.subscription_id, e.partner_network_id, e.episode_start_at, TO_DATE(e.last_record_at) AS last_record_date, e.last_record_at,\n    e.voice_duration_sec, e.data_volume_bytes, e.sms_count, e.high_risk_call_count,\n    CAST(ROUND(e.estimated_charge_eur, 2) AS DECIMAL(24,2)) AS estimated_charge_eur, e.max_delivery_latency_sec,\n    CASE WHEN e.high_risk_call_count > 0 THEN 'HIGH_RISK_DESTINATION'\n         WHEN e.estimated_charge_eur >= 250 THEN 'HIGH_USAGE'\n         WHEN e.max_delivery_latency_sec > 14400 THEN 'LATE_PARTNER_DATA'\n         ELSE 'NONE' END AS threshold_breach_code,\n    fc.fraud_case_id, current_timestamp() AS refreshed_at\n  FROM (\n    SELECT s.subscription_id, s.partner_network_id, s.episode_no,\n      MIN(s.event_start_at) AS episode_start_at, MAX(s.received_at) AS last_record_at,\n      SUM(CASE WHEN s.roaming_service_code IN ('MOC', 'MTC', 'VOLTE') THEN COALESCE(s.duration_sec, 0) ELSE 0 END) AS voice_duration_sec,\n      SUM(COALESCE(s.data_volume_bytes, 0)) AS data_volume_bytes,\n      COUNT_IF(s.roaming_service_code IN ('SMS_MO', 'SMS_MT')) AS sms_count,\n      COUNT_IF(s.high_risk_flag) AS high_risk_call_count,\n      SUM(s.charge_eur) AS estimated_charge_eur,\n      MAX(s.delivery_delay_sec) AS max_delivery_latency_sec\n    FROM (\n      SELECT q.*, SUM(CASE WHEN q.prev_start_at IS NULL OR q.event_start_at > q.prev_start_at + INTERVAL 72 HOURS THEN 1 ELSE 0 END)\n          OVER (PARTITION BY q.subscription_id, q.partner_network_id ORDER BY q.event_start_at, q.nrtrde_record_id) AS episode_no\n      FROM (\n        SELECT r.nrtrde_record_id, r.subscription_id, r.partner_network_id, r.roaming_service_code, r.event_start_at, r.received_at,\n          r.duration_sec, r.data_volume_bytes, r.delivery_delay_sec,\n          LAG(r.event_start_at) OVER (PARTITION BY r.subscription_id, r.partner_network_id ORDER BY r.event_start_at, r.nrtrde_record_id) AS prev_start_at,\n          COALESCE(hr.high_risk_flag, false) AS high_risk_flag,\n          COALESCE(rt.rate_eur * CASE rt.tariff_unit_code WHEN 'MINUTE' THEN COALESCE(r.duration_sec, 0) / 60.0\n                                    WHEN 'MB' THEN COALESCE(r.data_volume_bytes, 0) / 1000000.0\n                                    WHEN 'SMS' THEN 1.0 ELSE 0.0 END, 0) AS charge_eur\n        FROM (SELECT DISTINCT subscription_id, partner_network_id FROM STREAM(tc_bronze.wholesale.nrtrde_record_stream)\n              WHERE direction_code = 'OUTBOUND' AND subscription_id IS NOT NULL) trg\n        JOIN tc_bronze.wholesale.nrtrde_record_stream r\n          ON r.subscription_id = trg.subscription_id AND r.partner_network_id = trg.partner_network_id AND r.direction_code = 'OUTBOUND'\n        LEFT JOIN (SELECT t.partner_network_id, t.roaming_service_code, t.tariff_unit_code, t.valid_from, t.valid_to,\n                     MAX(t.rate_amount * CASE WHEN t.currency_code = 'EUR' THEN 1.0 ELSE fx.eur_per_unit END) AS rate_eur\n                   FROM tc_bronze.wholesale.inter_operator_tariff_schedule t\n                   LEFT JOIN (SELECT partner_network_id, settlement_currency_code,\n                                SUM(charge_amount_eur) / NULLIF(SUM(charge_settlement_amount), 0) AS eur_per_unit\n                              FROM tc_silver.wholesale.roaming_usage_daily_aggregate\n                              WHERE direction_code = 'OUTBOUND' AND event_date >= current_date() - INTERVAL 30 DAYS\n                              GROUP BY partner_network_id, settlement_currency_code) fx\n                     ON fx.partner_network_id = t.partner_network_id AND fx.settlement_currency_code = t.currency_code\n                   WHERE t.direction_code = 'OUTBOUND'\n                   GROUP BY t.partner_network_id, t.roaming_service_code, t.tariff_unit_code, t.valid_from, t.valid_to) rt\n          ON rt.partner_network_id = r.partner_network_id AND rt.roaming_service_code = r.roaming_service_code\n          AND r.event_date BETWEEN rt.valid_from AND COALESCE(rt.valid_to, DATE'9999-12-31')\n        LEFT JOIN (SELECT n.nrtrde_record_id,\n                     MAX_BY(d.number_type_code IN ('PREMIUM_RATE', 'SHARED_COST'), LENGTH(d.e164_prefix)) AS high_risk_flag\n                   FROM tc_bronze.wholesale.nrtrde_record_stream n\n                   JOIN tc_bronze.wholesale.destination_number_range_reference d\n                     ON n.called_e164_prefix LIKE CONCAT(d.e164_prefix, '%')\n                     AND n.event_date BETWEEN d.valid_from AND COALESCE(d.valid_to, DATE'9999-12-31')\n                   WHERE n.direction_code = 'OUTBOUND' AND n.roaming_service_code IN ('MOC', 'VOLTE')\n                   GROUP BY n.nrtrde_record_id) hr\n          ON hr.nrtrde_record_id = r.nrtrde_record_id\n      ) q\n    ) s\n    GROUP BY s.subscription_id, s.partner_network_id, s.episode_no\n  ) e\n  LEFT JOIN (SELECT subscription_id, partner_network_id, opened_at, fraud_case_id\n             FROM tc_bronze.revenue_assurance.fraud_case_register\n             WHERE current_version_flag AND partner_network_id IS NOT NULL) fc\n    ON fc.subscription_id = e.subscription_id AND fc.partner_network_id = e.partner_network_id\n    AND fc.opened_at BETWEEN e.episode_start_at AND e.last_record_at + INTERVAL 72 HOURS\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY e.subscription_id, e.partner_network_id, e.episode_start_at ORDER BY fc.opened_at DESC NULLS LAST) = 1\n)\nKEYS (roaming_exposure_id)\nSEQUENCE BY refreshed_at\nCOLUMNS * EXCEPT (refreshed_at)\nSTORED AS SCD TYPE 1",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks (Delta Live Tables): each new outbound NRTRDE record (DP365) re-computes the episodes of its subscription and visited network and upserts them. A gap of more than 72 hours between records starts a new episode. Usage is valued at the highest DP362 rate in force for the network, service and date, SDR rates converted at the EUR rate implied by the network's last 30 days of DP384 charges. Thresholds, operator parameters checked in this order: any call to a DP360 premium-rate or shared-cost range, EUR 250 estimated charge, 14,400 seconds partner delivery delay. The latest current DP169 case on the line and network opened during the episode is linked.",
+ "consumes": [
+  [
+   "DP365",
+   "Outbound NRTRDE records, summed into voice seconds, data bytes, messages and high-risk calls per episode."
+  ],
+  [
+   "DP362",
+   "Inter-Operator Tariff rates that value the episode's usage in EUR, by roaming service and zone."
+  ],
+  [
+   "DP360",
+   "Destination number ranges by e164_prefix and number_type_code, to flag calls to high-risk destinations."
+  ],
+  [
+   "DP384",
+   "EUR per settlement currency unit implied by each network's last 30 days of outbound settled charges, to convert SDR tariff rates to EUR."
+  ]
+ ],
+ "sectors": [
+  "wholesale",
+  "consumer-mobile",
+  "iot"
+ ],
+ "partition_by": [
+  "last_record_date"
+ ],
+ "unique": [
+  "roaming_exposure_id",
+  "subscription_id",
+  "partner_network_id",
+  "episode_start_at"
+ ],
+ "columns": [
+  {
+   "name": "roaming_exposure_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ROE-[0-9]{6}-[0-9A-F]{16}$",
+   "desc": "Surrogate key of one roaming episode: ROE, the month the episode started and the first 16 hex characters of a SHA-256 hash of subscription, visited network and episode start; no subscriber digits",
+   "bd": "Lets fraud and revenue assurance cases cite one episode without naming the subscriber in the case record.",
+   "example": "ROE-202611-4C1E09A7D3B25F68",
+   "syn": "exposure key; roaming episode id"
+  },
+  {
+   "name": "subscription_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "fk": "DP066.subscription_id",
+   "semanticType": "identifier",
+   "desc": "Subscription Register (DP066) key of the operator's line roaming on the visited network",
+   "bd": "Names the line whose usage abroad is exposed, so credit control can suspend or cap the right subscription.",
+   "example": "SUB-0004823117",
+   "syn": "line id; roaming subscription"
+  },
+  {
+   "name": "partner_network_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP370.partner_network_id",
+   "semanticType": "identifier",
+   "regex": "^[A-Z]{3}[A-Z0-9]{2}$",
+   "desc": "Partner Network Register (DP370) TADIG code of the visited network the episode runs on",
+   "bd": "Ties the exposure to the partner whose tariff values it and whose agreement caps it.",
+   "example": "PRTQ7",
+   "syn": "visited network; TADIG code"
+  },
+  {
+   "name": "episode_start_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "pii",
+   "desc": "Time (UTC) of the first NRTRDE record of the episode on the visited network",
+   "bd": "Dates the start of the roaming stay, so the exposure is read against the time the roamer has been abroad.",
+   "example": "2026-11-28T06:12:40Z",
+   "syn": "episode start; roaming start"
+  },
+  {
+   "name": "last_record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "pii",
+   "desc": "Calendar date (UTC) of the latest NRTRDE record folded into the episode; the as-of date and the partition key",
+   "bd": "Shows how current the exposure is, so a stale episode is chased as a partner data problem and not read as a quiet roamer.",
+   "example": "2026-11-30",
+   "syn": "last record date; as-of date"
+  },
+  {
+   "name": "last_record_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "pii",
+   "desc": "Time (UTC) the latest NRTRDE record of the episode was received by the operator",
+   "bd": "Measures how fresh the running exposure is for the fraud team's decision.",
+   "example": "2026-11-30T17:48:02Z",
+   "syn": "latest record time; exposure time"
+  },
+  {
+   "name": "voice_duration_sec",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "pii",
+   "desc": "Seconds of outbound voice (MOC, MTC and VOLTE records) in the episode so far",
+   "bd": "The voice used abroad, the first measure of call selling or of an unusually heavy roamer.",
+   "example": "18420",
+   "syn": "voice seconds; call seconds"
+  },
+  {
+   "name": "data_volume_bytes",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "pii",
+   "desc": "Bytes of outbound data in the episode so far",
+   "bd": "The data used abroad, the basis of the bill-shock and data-abuse check against the cap.",
+   "example": "2147483648",
+   "syn": "data bytes; roaming data"
+  },
+  {
+   "name": "sms_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "pii",
+   "desc": "Messages sent or received abroad (SMS_MO and SMS_MT) in the episode so far",
+   "bd": "Messages abroad are the channel for premium-rate and one-time-passcode fraud, so a spike is an alert.",
+   "example": "42",
+   "syn": "SMS count; messages abroad"
+  },
+  {
+   "name": "high_risk_call_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "pii",
+   "desc": "Calls made in the episode (MOC and VOLTE) whose called prefix falls, at the longest matching prefix, in a DP360 premium-rate or shared-cost range",
+   "bd": "Calls to premium and shared-cost ranges are how roaming fraud is sold on, so the count drives the high-risk alert.",
+   "example": "7",
+   "syn": "high-risk calls; premium calls"
+  },
+  {
+   "name": "estimated_charge_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "pii",
+   "desc": "Episode usage valued in EUR at the highest Inter-Operator Tariff in force for the visited network, service and date (DP362), SDR rates converted at the recent settled rate (DP384)",
+   "bd": "The charge the operator will owe the partner for the usage so far, which is the exposure a credit or suspension decision is measured against.",
+   "example": "236.40",
+   "syn": "estimated charge; running exposure"
+  },
+  {
+   "name": "max_delivery_latency_sec",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Longest delay in seconds between an episode record's event time and its receipt by the operator",
+   "bd": "Shows whether the partner's data is late enough to blind the fraud control for the episode.",
+   "example": "2895",
+   "syn": "worst delivery delay; receipt lag"
+  },
+  {
+   "name": "threshold_breach_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "pii",
+   "enum": [
+    "NONE",
+    "HIGH_USAGE",
+    "HIGH_RISK_DESTINATION",
+    "LATE_PARTNER_DATA"
+   ],
+   "desc": "Most severe threshold crossed, in this order: HIGH_RISK_DESTINATION (any high-risk call), HIGH_USAGE (estimated charge of EUR 250 or more), LATE_PARTNER_DATA (a record over 4 hours late), else NONE",
+   "bd": "Sends the episode to the right team: usage to credit control, calls to fraud operations, and late data back to the partner.",
+   "example": "HIGH_USAGE",
+   "syn": "breach code; alert type"
+  },
+  {
+   "name": "fraud_case_id",
+   "type": "STRING",
+   "sens": "internal",
+   "fk": "DP169.fraud_case_id",
+   "semanticType": "identifier",
+   "desc": "Fraud Case Register (DP169) key of the case opened on this episode, if any; null while no case is open",
+   "bd": "Links the running exposure to the case that acts on it, so the loss and the actions taken are in one place.",
+   "example": "FRD-2026-11-000417",
+   "syn": "fraud case; case id"
+  }
+ ],
+ "measures": [
+  {
+   "name": "episode_count",
+   "agg": "count_distinct",
+   "expr": "roaming_exposure_id",
+   "desc": "Count of distinct roaming episodes in the filtered rows."
+  },
+  {
+   "name": "estimated_charge_total",
+   "agg": "sum",
+   "expr": "estimated_charge_eur",
+   "desc": "Sum of estimated roaming charge in EUR over the filtered episodes."
+  },
+  {
+   "name": "high_risk_call_total",
+   "agg": "sum",
+   "expr": "high_risk_call_count",
+   "desc": "Sum of calls to high-risk destination ranges over the filtered episodes."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "roaming_episode_count",
+   "type": "simple",
+   "measure": "episode_count",
+   "desc": "Outbound roaming episodes in the exposure view, each counted once."
+  },
+  {
+   "name": "breached_episode_count",
+   "type": "simple",
+   "measure": "episode_count",
+   "filter": "threshold_breach_code <> 'NONE'",
+   "desc": "Episodes that have crossed at least one fraud or data threshold."
+  },
+  {
+   "name": "high_usage_episode_count",
+   "type": "simple",
+   "measure": "episode_count",
+   "filter": "threshold_breach_code = 'HIGH_USAGE'",
+   "desc": "Episodes whose usage abroad is above the fraud threshold, the credit-control queue."
+  },
+  {
+   "name": "high_risk_destination_episode_count",
+   "type": "simple",
+   "measure": "episode_count",
+   "filter": "threshold_breach_code = 'HIGH_RISK_DESTINATION'",
+   "desc": "Episodes whose calls went to premium-rate or shared-cost ranges, the fraud-operations queue."
+  },
+  {
+   "name": "late_partner_data_episode_count",
+   "type": "simple",
+   "measure": "episode_count",
+   "filter": "threshold_breach_code = 'LATE_PARTNER_DATA'",
+   "desc": "Episodes whose partner data arrived too late to rely on, the list to raise with the partner."
+  },
+  {
+   "name": "estimated_roaming_charge_eur",
+   "type": "simple",
+   "measure": "estimated_charge_total",
+   "desc": "Estimated roaming charge in EUR for the filtered episodes, the running exposure to the partner."
+  },
+  {
+   "name": "breached_episode_share",
+   "type": "ratio",
+   "numerator": "breached_episode_count",
+   "denominator": "roaming_episode_count",
+   "desc": "Share of outbound roaming episodes that have crossed a threshold; a rise means the controls are firing more often."
+  }
+ ],
+ "ai_instructions": "One row per outbound roaming episode, updated as records arrive: read the latest state through last_record_date and never add an episode twice. Per-line traffic: restricted to fraud and revenue assurance. Never output subscription_id, timestamps or line-level charges outside those teams, and never use it for marketing, CVM, churn or roaming upsell: the DP021 TRAFFIC_DATA_MARKETING consent does not open this product. Report counts and totals.",
+ "ai_questions": "Which outbound roaming episodes crossed a high-usage or high-risk destination threshold in the last 24 hours? | How many outbound roaming episodes on each partner network breached a fraud threshold this month? | What estimated roaming charge in EUR has each open outbound roaming episode accumulated so far?",
+ "ai_synonyms": "Roaming Exposure; Outbound Roaming Running Exposure; Near Real-Time Roaming Exposure"
+}

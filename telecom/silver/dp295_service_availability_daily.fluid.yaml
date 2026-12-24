@@ -1,0 +1,666 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP295 | Network Operations and Assurance
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.network_operations.service_availability_daily (Delta)
+# Lineage   : DP288, DP263, DP271, DP276, DP197 -> DP295 -> DP410; also read by DP305
+# Grain     : One row per service instance per day, with scheduled, unavailable, degraded and excluded minutes
+# Standards : TM Forum TMF657 Service Quality Management; Directive (EU) 2018/1972 (EECC) Article 104
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_network_operations.service_availability_daily_v1
+name: Service Availability Daily
+description: 'One row per service instance per day: scheduled minutes, unavailable minutes from incidents and tickets,
+  degraded minutes, and each exclusion shown separately (planned works, customer-caused and force majeure minutes),
+  with the availability share before exclusions. Built nightly from the customer impact rows (DP288), the trouble
+  ticket resolutions (DP263), notified planned works (DP276) and the service inventory (DP197). Business SLA and
+  wholesale availability reporting both read this one definition.'
+domain: Network Operations and Assurance
+tags:
+- telecom
+- silver
+- domain-aggregated
+- network-operations
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp295
+  taxonomy-domain: network_operations
+  industry: telecom
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P2Y
+  owner-team: tc-network-operations
+  business-value: Without one daily availability record per service, each SLA report nets off its own exclusions,
+    so a business customer's credit and the operator's own figure disagree and nobody can say which exclusion was
+    applied.
+  grain: One row per service instance per day, with scheduled, unavailable, degraded and excluded minutes
+  consumers: noc-engineers, service-operations, wholesale-managers
+  generated-by: industry-models
+  standards: TM Forum TMF657 Service Quality Management; Directive (EU) 2018/1972 (EECC) Article 104
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-network-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-network-operations'
+    oncall: tc-network-operations-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Network Operations and Assurance
+    subdomain: Network Performance and Service Levels
+    businessCapability: daily service availability with each exclusion shown separately
+    valueStream: Resource
+exposes:
+- exposeId: service_availability_daily
+  title: Service Availability Daily
+  description: 'Without one daily availability record per service, each SLA report nets off its own exclusions,
+    so a business customer''s credit and the operator''s own figure disagree and nobody can say which exclusion
+    was applied. Grain: One row per service instance per day, with scheduled, unavailable, degraded and excluded
+    minutes'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - network-operations
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P2Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: network_operations
+      table: service_availability_daily
+      region: eu-central-1
+      partitionBy:
+      - availability_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: service_availability_day_id
+      type: STRING
+      required: true
+      description: Surrogate key of one service instance on one day, built from the service identifier and the date
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Service Availability Day ID
+      businessDefinition: Gives each service-day its own record, so an SLA claim traces to the exact day and the
+        exclusions applied.
+      validationRules:
+      - type: regex
+        constraint: ^SAD-[0-9]{8}-[0-9]{7}$
+        message: Value must match pattern ^SAD-[0-9]{8}-[0-9]{7}$
+      tags:
+      - primary-key
+      labels:
+        example: SAD-20261121-0004127
+        synonyms: service day key; availability day id
+    - name: service_id
+      type: STRING
+      required: true
+      description: Service instance measured, from the Service Inventory Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Service ID
+      businessDefinition: Ties availability to the service the customer bought, so each business SLA reads its own
+        service.
+      validationRules:
+      - type: regex
+        constraint: ^SRV-[0-9]{10}$
+        message: Value must match pattern ^SRV-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SRV-0012384471
+        synonyms: service instance; service id
+        references: bronze.tc_service.service_inventory_register_v1.service_id
+    - name: availability_date
+      type: DATE
+      required: true
+      description: Calendar day measured, in local time; the as-of date and the partition key
+      sensitivity: internal
+      businessName: Availability Date
+      businessDefinition: Dates availability by day, the unit business SLAs and wholesale reports are settled in.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-21'
+        synonyms: availability day; as of date
+    - name: scheduled_minutes
+      type: INTEGER
+      required: true
+      description: Minutes the service was due to be available on the day, from its contracted service hours
+      sensitivity: internal
+      businessName: Scheduled Minutes
+      businessDefinition: 'The denominator of availability: a service contracted for 24 hours is measured against
+        1,440 minutes.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '1440'
+        synonyms: due minutes; scheduled time
+    - name: unavailable_minutes
+      type: INTEGER
+      required: true
+      description: Minutes of outage on the day from incident impact rows at level OUTAGE (DP288) and fault tickets
+        on the line, before any exclusion
+      sensitivity: internal
+      businessName: Unavailable Minutes
+      businessDefinition: The raw outage time the customer experienced, which the SLA then nets against its exclusions.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '35'
+        synonyms: outage minutes; downtime
+    - name: degraded_minutes
+      type: INTEGER
+      required: true
+      description: Minutes the service ran degraded on the day, from the impact rows at level DEGRADED (DP288)
+      sensitivity: internal
+      businessName: Degraded Minutes
+      businessDefinition: Separates slow service from dead service, which SLAs often measure and price differently.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '120'
+        synonyms: degradation minutes; slow minutes
+    - name: planned_works_minutes
+      type: INTEGER
+      required: true
+      description: Outage minutes that fall inside notified planned works windows on the day
+      sensitivity: internal
+      businessName: Planned Works Minutes
+      businessDefinition: Shows the outage that was announced in advance, which most agreements exclude from availability.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '0'
+        synonyms: planned outage minutes; works minutes
+    - name: customer_caused_minutes
+      type: INTEGER
+      required: true
+      description: Outage minutes on tickets resolved as customer-side, such as no fault found or customer equipment
+      sensitivity: internal
+      businessName: Customer Caused Minutes
+      businessDefinition: Removes outages the customer's own equipment or access caused, which the operator must
+        show before it excludes them.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '0'
+        synonyms: customer-side minutes; customer exclusions
+    - name: force_majeure_minutes
+      type: INTEGER
+      required: true
+      description: Outage minutes on incidents whose root cause category is NATURAL_PHENOMENON (DP271), the events
+        service agreements treat as force majeure; the agreement decides whether they are excluded
+      sensitivity: internal
+      businessName: Force Majeure Minutes
+      businessDefinition: Records outage excluded for events beyond control, an exclusion that customers dispute
+        most often.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '0'
+        synonyms: force majeure minutes; beyond-control minutes
+    - name: incident_count
+      type: INTEGER
+      required: true
+      description: Network incidents touching the service on the day
+      sensitivity: internal
+      businessName: Incident Count
+      businessDefinition: Shows how often the service was hit, which separates one long outage from repeated short
+        ones.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '1'
+        synonyms: incidents touching service
+    - name: availability_pct
+      type: DECIMAL(5,2)
+      required: true
+      description: Share of scheduled minutes available before exclusions, from 0 to 100; a row-level rate, never
+        summed
+      sensitivity: internal
+      businessName: Availability %
+      businessDefinition: The headline availability for one service and day, before exclusions, to compare with
+        the contracted target.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 100'
+        message: availability is a percentage from 0 to 100
+      labels:
+        example: '99.62'
+        synonyms: availability; availability share
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: service_availability_daily_key_unique
+        type: uniqueness
+        selector: service_availability_day_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (service_availability_day_id) must be unique per record.
+      - id: service_availability_daily_required_complete
+        type: completeness
+        selector: service_id,availability_date,scheduled_minutes,unavailable_minutes,degraded_minutes,planned_works_minutes,customer_caused_minutes,force_majeure_minutes,incident_count,availability_pct
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: service_availability_daily_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: service_availability_daily_service_availability_day_id_valid
+        type: valid_values
+        selector: service_availability_day_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SAD-[0-9]{8}-[0-9]{7}$.
+      - id: service_availability_daily_service_id_valid
+        type: valid_values
+        selector: service_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SRV-[0-9]{10}$.
+      - id: service_availability_daily_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: service_availability_daily_service_id_ref
+        type: valid_values
+        selector: service_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null service_id must exist in Service Inventory Register (DP197).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-network-operations
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-noc-engineers
+      - group:tc-service-operations
+      - group:tc-wholesale-managers
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-network_operations-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Daily service availability with each exclusion shown separately within the Network Operations
+        and Assurance domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: service_availability_daily_semantic_model
+    description: 'Business semantics of Service Availability Daily (DP295) for analysts, BI tools and AI agents.
+      Grain: One row per service instance per day, with scheduled, unavailable, degraded and excluded minutes Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: availability_date
+    entities:
+    - name: service_availability_day_id
+      type: primary
+      expr: service_availability_day_id
+      description: Primary key. One row per service instance per day, with scheduled, unavailable, degraded and
+        excluded minutes
+    - name: service_id
+      type: foreign
+      expr: service_id
+      description: References Service Inventory Register (DP197); joins to its primary entity of the same name.
+        Service instance measured, from the Service Inventory Register
+    dimensions:
+    - name: availability_date
+      type: time
+      expr: availability_date
+      description: Calendar day measured, in local time; the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: service_day_count
+      description: Count of distinct service-days in the selected period.
+      agg: count_distinct
+      expr: service_availability_day_id
+      createMetric: false
+      aggTimeDimension: availability_date
+    - name: scheduled_minutes_total
+      description: Scheduled minutes summed over the selected service-days.
+      agg: sum
+      expr: scheduled_minutes
+      createMetric: false
+      aggTimeDimension: availability_date
+    - name: outage_minutes_total
+      description: Unavailable minutes summed over the selected service-days, before exclusions.
+      agg: sum
+      expr: unavailable_minutes
+      createMetric: false
+      aggTimeDimension: availability_date
+    - name: planned_works_minutes_total
+      description: Planned works minutes summed over the selected service-days.
+      agg: sum
+      expr: planned_works_minutes
+      createMetric: false
+      aggTimeDimension: availability_date
+    - name: force_majeure_minutes_total
+      description: Force majeure minutes summed over the selected service-days.
+      agg: sum
+      expr: force_majeure_minutes
+      createMetric: false
+      aggTimeDimension: availability_date
+    metrics:
+    - name: unavailable_service_day_count
+      description: Service-days with any outage minutes, the days a customer could have noticed a problem.
+      type: simple
+      measure: service_day_count
+      filter: unavailable_minutes > 0
+      owner: tc-network-operations
+    - name: unavailable_share
+      description: 'Unavailable minutes as a share of scheduled minutes, before exclusions: the availability gap
+        an SLA starts from.'
+      type: ratio
+      numerator: outage_minutes_total
+      denominator: scheduled_minutes_total
+      owner: tc-network-operations
+    - name: planned_works_share
+      description: Share of unavailable minutes that fell inside notified planned works.
+      type: ratio
+      numerator: planned_works_minutes_total
+      denominator: outage_minutes_total
+      owner: tc-network-operations
+    - name: force_majeure_share
+      description: Share of unavailable minutes marked force majeure, the exclusion most often disputed.
+      type: ratio
+      numerator: force_majeure_minutes_total
+      denominator: outage_minutes_total
+      owner: tc-network-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per service instance per day, with scheduled, unavailable, degraded and excluded minutes
+      ai-instructions: 'One row per service instance per day. Derive availability from minute totals: unavailable
+        minutes over scheduled minutes, summed across the rows in scope. Never sum or average availability_pct,
+        which is a row-level rate. Unavailable minutes are shown before exclusions; planned works, customer-caused
+        and force majeure minutes are separate columns, so apply the exclusions the agreement states. The product
+        holds no customer identity, so answer at service level.'
+      ai-example-questions: What was the unavailable share of scheduled minutes for business connectivity services
+        in October 2026? | Which services had the most force majeure minutes in the last 90 days? | How many service-days
+        in the third quarter had planned works minutes?
+      ai-synonyms: Service Availability; SLA Availability Log; Service Uptime Daily
+  lifecycle:
+    state: preview
+    retention: P2Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp295_service_availability_daily.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: silver.tc_network_operations.network_incident_customer_impact_v1
+  exposeId: network_incident_customer_impact
+  versionConstraint: ^1.0.0
+  purpose: Customer impact rows per incident and service, summed into the day's unavailable and degraded minutes
+    for each service.
+  tags:
+  - derivation-input
+- productId: bronze.tc_network_operations.trouble_ticket_register_v1
+  exposeId: trouble_ticket_register
+  versionConstraint: ^1.0.0
+  purpose: Fault tickets on the service's line not tied to an incident, for single-line outage minutes, and the
+    CUSTOMER_EQUIPMENT and NO_FAULT_FOUND resolution codes for customer-caused minutes.
+  tags:
+  - derivation-input
+- productId: bronze.tc_network_operations.planned_works_register_v1
+  exposeId: planned_works_register
+  versionConstraint: ^1.0.0
+  purpose: Notified planned works windows, whose overlapping outage minutes are shown as planned works minutes.
+  tags:
+  - derivation-input
+- productId: bronze.tc_network_operations.network_incident_register_v1
+  exposeId: network_incident_register
+  versionConstraint: ^1.0.0
+  purpose: Root cause category of each incident behind the impact rows; NATURAL_PHENOMENON minutes are shown as
+    force majeure.
+  tags:
+  - derivation-input
+- productId: bronze.tc_service.service_inventory_register_v1
+  exposeId: service_inventory_register
+  versionConstraint: ^1.0.0
+  purpose: Column service_id is a foreign key into DP197, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_network_operations.network_slice_sla_compliance_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_enterprise_iot.business_sla_performance_by_period_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.tc_network_operations.network_incident_customer_impact_v1
+    exposeId: network_incident_customer_impact
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_network_operations.trouble_ticket_register_v1
+    exposeId: trouble_ticket_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_network_operations.planned_works_register_v1
+    exposeId: planned_works_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_network_operations.network_incident_register_v1
+    exposeId: network_incident_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_service.service_inventory_register_v1
+    exposeId: service_inventory_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived nightly from the customer impact build (DP288), ticket resolutions (DP263), planned
+      works (DP276) and the service inventory (CDC over Redpanda)
+    taxonomy-lineage: DP288, DP263, DP271, DP276, DP197 -> DP295 -> DP410; also read by DP305
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-network-operations
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P2Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp295_service_availability_daily.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp295_service_availability_daily.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-noc-engineers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-service-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-wholesale-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-network_operations-pipeline
+    permissions:
+    - write
+    - insert
+    - update

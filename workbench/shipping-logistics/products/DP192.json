@@ -1,0 +1,51 @@
+{
+  "ref": "DP192",
+  "name": "Document Title Transfer Register",
+  "layer": "silver",
+  "schema_name": "shipments_visibility",
+  "table": "document_title_transfer_register",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Transport Documents and eFTI",
+  "capability": "who holds the right to take delivery of each transport document, and each change of holder",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per title transfer or endorsement event on a transport document, in time order per document",
+  "description": "Register of every change of holder of a negotiable electronic transport document (eBL): endorsements to a new holder, pledges to a bank or agent, and surrenders, each with the holder before and after and the time it took effect. The holder decides who may take the goods, and the document does not show who holds it now. Transfers happen inside the eBL platform or, across platforms, under DCSA PINT, not in the surrender module. Paper endorsements are invisible until surrender (DP190 status).",
+  "business_value": "Without a title register, a bank's pledge is bypassed and cargo is released to the wrong party, and the group cannot show who held a document when a delivery is disputed.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P10Y",
+  "refresh": "hourly",
+  "consumers": ["forwarding-operators", "customs-brokers", "control-tower-analysts", "customer-service-agents"],
+  "standards": ["DCSA Bill of Lading 3.0", "DCSA PINT"],
+  "topic": "sl.doc-platform.title-transfer.v1",
+  "acquisition_mode": "incremental_merge",
+  "upstream_systems": "Electronic bill of lading platform transfer and endorsement events (streaming over Redpanda), merged to one row per transfer",
+  "taxonomy_lineage": "eBL platform transfer events, DP190, DP398 -> DP192 -> DP199 and the ebl-adoption-and-fraud use case",
+  "sectors": ["forwarding-customs", "liner-shipping", "cross-industry"],
+  "partition_by": ["transfer_date"],
+  "columns": [
+    {"name": "title_transfer_id", "type": "STRING", "req": true, "pk": true, "sens": "internal", "desc": "Surrogate key of one title transfer or endorsement event on a transport document", "bd": "The handle for one change of holder, so each transfer is counted once when the current holder of a bill is worked out.", "example": "TTR-000412771", "regex": "^TTR-[0-9]{9}$", "syn": "transfer key; endorsement key"},
+    {"name": "transport_document_id", "type": "STRING", "req": true, "fk": "DP190.transport_document_id", "sens": "internal", "regex": "^TD-[0-9]{10}$", "desc": "Transport Document Register (DP190) key of the document that was transferred", "bd": "Points to the document, so the transfer is read with its issuer, type and status. Never match on the number alone.", "example": "TD-0000412771", "syn": "bill of lading; document; waybill"},
+    {"name": "from_party_id", "type": "STRING", "req": false, "fk": "DP398.party_id", "sens": "confidential", "regex": "^PTY-[0-9]{9}$", "desc": "Party Register (DP398) key of the holder before the transfer; empty for the first issue", "bd": "Names the party that gave up the right to take delivery, which is the first party to check in a misdelivery claim.", "example": "PTY-000412771", "syn": "previous holder; transferor; from holder"},
+    {"name": "to_party_id", "type": "STRING", "req": true, "fk": "DP398.party_id", "sens": "confidential", "regex": "^PTY-[0-9]{9}$", "desc": "Party Register (DP398) key of the holder after the transfer", "bd": "Names the party that may now take delivery under the document. The latest row for a document gives the current holder.", "example": "PTY-000418830", "syn": "new holder; transferee; holder"},
+    {"name": "transfer_type_code", "type": "STRING", "req": true, "dim": true, "enum": ["ENDORSEMENT", "PLEDGE", "SURRENDER"], "sens": "none", "desc": "Kind of title event: ENDORSEMENT to a new holder, PLEDGE to a bank or agent, or SURRENDER for delivery or amendment", "bd": "Separates a sale of the right to the cargo (ENDORSEMENT), security given to a bank or agent (PLEDGE) and the return of the bill for delivery or amendment (SURRENDER).", "example": "ENDORSEMENT", "syn": "transfer type; event type"},
+    {"name": "transfer_date", "type": "DATE", "req": true, "tdim": true, "granularity": "day", "sens": "none", "desc": "Calendar date (UTC) on which the transfer took effect; the as-of date and the partition key", "bd": "Shows when the holder changed, so a delivery made on a given day is checked against who held the document that day.", "example": "2026-12-02", "syn": "transfer date; as of date; effective date"},
+    {"name": "transfer_at", "type": "TIMESTAMP", "req": true, "sens": "internal", "desc": "Time (UTC) the transfer took effect on the platform, to the second", "bd": "Orders transfers that happen on the same day, so the current holder is the last transfer in time, not the last one recorded.", "example": "2026-12-02T10:14:37Z", "syn": "transfer time; effective time"},
+    {"name": "bank_or_agent_party_id", "type": "STRING", "req": false, "fk": "DP398.party_id", "sens": "confidential", "regex": "^PTY-[0-9]{9}$", "desc": "Party Register (DP398) key of the bank or agent acting for the holder in this transfer, where there is one", "bd": "Shows the bank or agent that holds the bill as security or acts for the holder, so a pledged document is not released without it.", "example": "PTY-000431902", "syn": "bank; agent; pledgee"},
+    {"name": "consideration_flag", "type": "BOOLEAN", "req": false, "dim": true, "sens": "confidential", "desc": "True where payment is tied to the release of the goods under this transfer", "bd": "Flags a documentary sale, where the holder pays before delivery, so a release is reviewed against the payment terms.", "example": "false", "syn": "payment tied to release; documentary sale"}
+  ],
+  "measures": [
+    {"name": "transfer_count", "agg": "count_distinct", "expr": "title_transfer_id", "desc": "Count of distinct title transfers in the selection."}
+  ],
+  "metrics": [
+    {"name": "pledge_transfer_count", "type": "simple", "measure": "transfer_count", "filter": "transfer_type_code = 'PLEDGE'", "desc": "Transfers that give a bank or agent security over a document."},
+    {"name": "pledge_transfer_share", "type": "ratio", "numerator": "pledge_transfer_count", "denominator": "transfer_count", "desc": "Share of title events that are pledges to a bank or agent."},
+    {"name": "payment_tied_transfer_count", "type": "simple", "measure": "transfer_count", "filter": "consideration_flag = true", "desc": "Transfers where payment is tied to the release of the goods."}
+  ],
+  "ai_instructions": "One row per title transfer or endorsement of an electronic bill, in time order per document. The current holder is to_party_id of its latest transfer; paper bills have no rows here, so their holder is unknown until surrender. Join to the document on transport_document_id; never match on a document number alone. Party ids are commercial data: answer only within the asking party's own documents.",
+  "ai_questions": "Who currently holds the bill for transport document TD-0000412771? | How many title transfers on electronic bills were pledges to a bank in November 2026? | Which documents had a payment-tied transfer that was followed by a surrender for delivery?",
+  "ai_synonyms": "Title Transfer Register; Endorsement Register; Holder Change Log; eBL Holder Register"
+}

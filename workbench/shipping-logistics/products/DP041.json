@@ -1,0 +1,274 @@
+{
+ "ref": "DP041",
+ "name": "AIS Hourly Vessel Aggregate",
+ "layer": "silver",
+ "schema_name": "voyage_operations",
+ "table": "ais_hourly_vessel_aggregate",
+ "domain": "Voyage Operations and Performance",
+ "domain_code": "voyage_operations",
+ "subdomain": "Positions, ETA, Speed and Routing",
+ "capability": "one hourly view of each ship's movement, with silent hours flagged",
+ "value_stream": "Fleet",
+ "owner_team": "sl-voyage",
+ "grain": "One row per ship (MMSI, IMO number where known) per clock hour; natural key mmsi and hour_start; voyage_id nullable",
+ "description": "The hourly roll-up of the AIS position stream: one row per ship per clock hour, with the position messages received, mean speed over ground, distance covered, the last valid position and when it arrived, the voyage in progress where one matches, and a coverage flag where the hour held too few messages to trust. The ETA model and the sanctions AIS gap check read this view rather than raw messages, so silence shows as silence and not as a smooth track. It is rebuilt each hour under the feed licence.",
+ "business_value": "Without one hourly view each model re-aggregates raw messages its own way, so an ETA rests on silence and two teams report different speeds for the same ship in the same hour.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P13M",
+ "refresh": "hourly",
+ "consumers": [
+  "voyage-performance-analysts",
+  "vessel-operators",
+  "sanctions-compliance-officers",
+  "ai-agents"
+ ],
+ "standards": [
+  "ITU-R M.1371-5",
+  "SOLAS V/19 AIS"
+ ],
+ "derived": true,
+ "build_schedule": "10 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that groups the AIS position stream by MMSI and clock hour: counts distinct messages, averages speed over ground, sums the distance between successive positions from the previous hour's last one, keeps the last valid position and its time, matches the vessel key on IMO number or the MMSI valid at the hour (DP015), takes the voyage in progress from the Voyage Register, and sets coverage_flag below a minimum message count.",
+ "consumes": [
+  [
+   "DP033",
+   "Position messages grouped into ship hours; the only source of counts, speeds and positions in the hour."
+  ],
+  [
+   "DP015",
+   "MMSI change events, so each hour is matched to the ship that held the MMSI at that time and a reflagged ship keeps one vessel key."
+  ]
+ ],
+ "upstream_systems": "Derived in the lakehouse from the AIS position stream (dbt, hourly), joined to the Vessel Register, the Vessel Identity History and the Voyage Register",
+ "taxonomy_lineage": "Licensed AIS feed -> DP033 -> DP041 (with DP001, DP015, DP032) -> DP051, DP052, DP083",
+ "sectors": [
+  "liner-shipping",
+  "bulk-tanker-shipping",
+  "short-sea-roro",
+  "ports-terminals"
+ ],
+ "partition_by": [
+  "hour_start"
+ ],
+ "unique": [
+  "ais_vessel_hour_id",
+  "mmsi",
+  "hour_start"
+ ],
+ "ai_instructions": "One row per ship per clock hour; the business key is mmsi with hour_start. Sum message_volume_received and distance_covered_total_nm; never sum mean speed. A coverage_flag true hour is silent: its speed and distance are estimates, not facts. Use this hourly view, not raw positions, for ETA and gap questions.",
+ "ai_questions": "Which ships had low-coverage hours yesterday, and how many position messages did each send? | What distance did each group ship cover in each hour of today? | How many distinct ships were observed in the last 24 hours, group and outside the fleet?",
+ "ai_synonyms": "AIS hourly view; hourly ship movement; hourly position aggregate",
+ "columns": [
+  {
+   "name": "ais_vessel_hour_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group surrogate key for one ship in one clock hour, format AVH plus ten digits, assigned when the hour row is first built.",
+   "bd": "Lets a downstream record point at the exact ship hour it relies on, without copying the position data.",
+   "example": "AVH-0041277104",
+   "syn": "AIS hour id; ship hour key",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^AVH-[0-9]{10}$"
+  },
+  {
+   "name": "hour_start",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC start of the clock hour the row covers, on the hour; it counts messages received from this instant up to the next hour.",
+   "bd": "The time every hourly question is asked on; a ship's messages are counted once, in the hour they arrived.",
+   "example": "2026-12-05T10:00:00Z",
+   "syn": "hour; hour beginning; period start",
+   "tdim": true,
+   "granularity": "hour"
+  },
+  {
+   "name": "mmsi",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "desc": "Nine-digit MMSI of the ship the hour belongs to, as the position messages carried it.",
+   "bd": "Identifies the ship with hour_start; a ship that changed MMSI shows as two ships until the Vessel Register links them.",
+   "example": "999001234",
+   "syn": "MMSI; radio identity",
+   "regex": "^[0-9]{9}$"
+  },
+  {
+   "name": "imo_number",
+   "type": "STRING",
+   "req": false,
+   "sens": "none",
+   "desc": "IMO number of the ship where any position message in the hour carried one; blank otherwise.",
+   "bd": "The permanent ship number, for matching the hour to the vessel's history and to screening lists outside the group.",
+   "example": "IMO1000019",
+   "syn": "IMO number; ship number",
+   "semanticType": "identifier",
+   "regex": "^IMO[0-9]{7,8}$"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Group vessel key, matched on the IMO number where a message carried one, else on the MMSI valid at hour_start (DP015 history); blank for a ship outside the fleet",
+   "bd": "Ties the hour to a group ship for ETA and performance checks; blank hours are outside-fleet traffic and are never read as fleet activity.",
+   "example": "VSL-000412",
+   "syn": "group vessel key; ship key",
+   "fk": "DP001.vessel_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "voyage_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Voyage in progress at hour_start for the group ship, from the Voyage Register's commenced and completed times; blank when none is in progress.",
+   "bd": "Attributes the hour to the voyage it sailed, so voyage distance and anomaly checks use the hours that belong to it.",
+   "example": "VOY-0004127",
+   "syn": "voyage key; voyage in progress",
+   "fk": "DP032.voyage_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "position_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "none",
+   "desc": "Number of distinct AIS position messages received for the ship in the hour, with feed re-sends removed.",
+   "bd": "The coverage evidence: a ship with few messages in an hour has a silent hour, and its speed and distance are estimates.",
+   "example": "24",
+   "syn": "message count; positions in hour",
+   "range": ">= 0",
+   "range_msg": "A message count cannot be negative"
+  },
+  {
+   "name": "mean_speed_over_ground_kn",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "none",
+   "desc": "Mean of the speed over ground values reported in the hour, in knots; blank when no message in the hour carried a speed.",
+   "bd": "How fast the ship moved in that hour; a mean, averaged across hours and never summed.",
+   "example": "11.85",
+   "syn": "mean SOG; average speed; hour speed",
+   "range": ">= 0 AND <= 102.2",
+   "range_msg": "Mean speed cannot be negative; the transponder maximum is 102.2 knots"
+  },
+  {
+   "name": "distance_covered_nm",
+   "type": "DECIMAL(8,2)",
+   "req": false,
+   "sens": "none",
+   "desc": "Nautical miles between successive valid positions from the ship's last position of the previous hour to its last of this hour; blank when the hour held no valid position",
+   "bd": "The sea distance covered in the hour, so hours add up to a passage without gaps; read it with coverage_flag, since a silent hour under-counts it.",
+   "example": "11.62",
+   "syn": "distance sailed; hourly distance",
+   "range": ">= 0",
+   "range_msg": "Distance cannot be negative"
+  },
+  {
+   "name": "last_latitude_deg",
+   "type": "DECIMAL(9,6)",
+   "req": false,
+   "sens": "none",
+   "desc": "Latitude of the last valid position received in the hour, WGS 84; blank when the hour had none.",
+   "bd": "Where the ship was at the end of the hour, the starting point for the next hour's distance and gap checks.",
+   "example": "51.954412",
+   "syn": "last latitude; end latitude",
+   "range": ">= -90 AND <= 90",
+   "range_msg": "Latitude must be between -90 and 90 degrees"
+  },
+  {
+   "name": "last_longitude_deg",
+   "type": "DECIMAL(9,6)",
+   "req": false,
+   "sens": "none",
+   "desc": "Longitude of the last valid position received in the hour, WGS 84, east positive; blank when the hour had none.",
+   "bd": "Pairs with the last latitude to place the ship at the hour's end.",
+   "example": "4.142310",
+   "syn": "last longitude; end longitude",
+   "range": ">= -180 AND <= 180",
+   "range_msg": "Longitude must be between -180 and 180 degrees"
+  },
+  {
+   "name": "last_received_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "UTC time the last valid position of the hour was received; blank when the hour had no valid position.",
+   "bd": "Answers when the group last heard from a ship: a stale last position with a fresh hour is a warning, not a location.",
+   "example": "2026-12-05T10:52:17Z",
+   "syn": "last position time; last heard at"
+  },
+  {
+   "name": "coverage_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "none",
+   "desc": "True when the hour held fewer position messages than the minimum set as a build parameter, so its speed and distance are estimates.",
+   "bd": "Stops an ETA or gap check treating a silent hour as a fact: a flagged hour is missing data, not evidence that the ship stopped.",
+   "example": "false",
+   "syn": "low coverage flag; silent hour flag",
+   "dim": true
+  }
+ ],
+ "measures": [
+  {
+   "name": "ship_hour_count",
+   "agg": "count_distinct",
+   "expr": "ais_vessel_hour_id",
+   "desc": "Count of distinct ship hours in the selection; a ship sending in one hour is one ship hour."
+  },
+  {
+   "name": "message_volume_received",
+   "agg": "sum",
+   "expr": "position_count",
+   "desc": "Position messages received across the selected ship hours, after feed re-sends are removed."
+  },
+  {
+   "name": "distance_covered_total_nm",
+   "agg": "sum",
+   "expr": "distance_covered_nm",
+   "desc": "Sea distance covered across the selected ship hours, in nautical miles; read with coverage_flag."
+  },
+  {
+   "name": "mean_speed_avg_kn",
+   "agg": "avg",
+   "expr": "mean_speed_over_ground_kn",
+   "desc": "Average of the hourly mean speeds across the selection, in knots; a mean, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "group_ship_hour_count",
+   "type": "simple",
+   "measure": "ship_hour_count",
+   "filter": "vessel_id IS NOT NULL",
+   "desc": "Ship hours for group ships, in or out of coverage; the observed-fleet denominator."
+  },
+  {
+   "name": "silent_ship_hour_count",
+   "type": "simple",
+   "measure": "ship_hour_count",
+   "filter": "coverage_flag = true",
+   "desc": "Ship hours flagged as silent: too few messages to trust the speed and distance in them."
+  },
+  {
+   "name": "silent_hour_share",
+   "type": "ratio",
+   "numerator": "silent_ship_hour_count",
+   "denominator": "ship_hour_count",
+   "desc": "Share of ship hours flagged silent; a rising share means the feed is losing coverage and ETA is running on estimates."
+  },
+  {
+   "name": "group_distance_covered_nm",
+   "type": "simple",
+   "measure": "distance_covered_total_nm",
+   "filter": "vessel_id IS NOT NULL AND coverage_flag = false",
+   "desc": "Sea distance covered by group ships in hours with full coverage, in nautical miles."
+  }
+ ]
+}

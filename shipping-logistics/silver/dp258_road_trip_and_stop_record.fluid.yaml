@@ -1,0 +1,866 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP258 | Road Freight and Fleet
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.tms.trip-stop.v1 -> Databricks Unity Catalog sl_silver.road_freight.road_trip_and_stop_record (Delta)
+# Lineage   : Transport management system, DP250, DP259, DP399, DP448 -> DP258 -> DP195, DP274, DP275; also read by DP292, DP456
+# Grain     : One row per stop of one road trip (pickup, delivery, border, rest, empty reposition end), current version
+# Standards : ACEA rFMS (field names only); eCMR (Additional Protocol to the CMR)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_road_freight.road_trip_and_stop_record_v1
+name: Road Trip and Stop Record
+description: 'The stop record of each road trip: one row per stop, with its sequence, type, site, the transport
+  order it serves where there is one, the planned and actual arrival and departure times, the distance from the
+  previous stop, the load after the stop, the laden state, the minutes waited beyond the agreed window and the proof-of-delivery
+  status. An empty repositioning move is a stop-level leg with laden set false, so no separate ledger is kept. Customers
+  are billed for waiting time from this record.'
+domain: Road Freight and Fleet
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- road-freight
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp258
+  taxonomy-domain: road_freight
+  industry: shipping-logistics
+  layer: silver
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-road
+  business-value: Without stop-level times, dock waiting goes unbilled, proofs of delivery are chased too late to
+    release invoices, and empty moves are invisible inside the trip they belong to.
+  grain: One row per stop of one road trip (pickup, delivery, border, rest, empty reposition end), current version
+  consumers: transport-planners, road-fleet-managers, customer-service-agents, freight-auditors
+  generated-by: industry-models
+  standards: ACEA rFMS (field names only); eCMR (Additional Protocol to the CMR)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-road
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-road'
+    oncall: sl-road-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Road Freight and Fleet
+    subdomain: Dispatch and Trip Execution
+    businessCapability: 'stops of each road trip: arrival, waiting, empty legs and proof of delivery'
+    valueStream: Operations
+exposes:
+- exposeId: road_trip_and_stop_record
+  title: Road Trip and Stop Record
+  description: 'Without stop-level times, dock waiting goes unbilled, proofs of delivery are chased too late to
+    release invoices, and empty moves are invisible inside the trip they belong to. Grain: One row per stop of one
+    road trip (pickup, delivery, border, rest, empty reposition end), current version'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - road-freight
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: road_freight
+      table: road_trip_and_stop_record
+      region: eu-central-1
+      partitionBy: &id001
+      - stop_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: trip_stop_id
+      type: STRING
+      required: true
+      description: 'Group surrogate for one stop of one road trip (TSP-nnnnnnnnn): pickup, delivery, border crossing,
+        rest or the end of an empty repositioning'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Trip Stop ID
+      businessDefinition: The one key a stop's arrival, waiting time and proof of delivery are checked against when
+        a customer disputes a delivery.
+      validationRules:
+      - type: regex
+        constraint: ^TSP-[0-9]{9}$
+        message: Value must match pattern ^TSP-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: TSP-000412771
+        synonyms: stop key; trip stop; stop id
+    - name: trip_id
+      type: STRING
+      required: true
+      description: Road trip the stop belongs to (TRP-yyyy-nnnnnnn), from the Road Trip Register
+      sensitivity: internal
+      businessName: Trip ID
+      businessDefinition: Adds the stops of a journey up to one trip, so the trip's distance, waiting and margin
+        can be checked stop by stop.
+      validationRules:
+      - type: regex
+        constraint: ^TRP-[0-9]{4}-[0-9]{7}$
+        message: Value must match pattern ^TRP-[0-9]{4}-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: TRP-2026-0041277
+        synonyms: trip reference; journey id; trip key
+        references: silver.sl_road_freight.road_trip_register_v1.trip_id
+    - name: vehicle_id
+      type: STRING
+      required: true
+      description: Vehicle that made the stop (VEH-nnnnnn), from the Vehicle Register; the trip's power unit unless
+        the vehicle was changed
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vehicle ID
+      businessDefinition: Shows which truck was at each stop, so a swap of vehicles mid-trip is visible in the stop
+        record.
+      validationRules:
+      - type: regex
+        constraint: ^VEH-[0-9]{6}$
+        message: Value must match pattern ^VEH-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: VEH-004127
+        synonyms: vehicle at stop; truck; power unit
+        references: bronze.sl_road_freight.vehicle_register_v1.vehicle_id
+    - name: stop_sequence
+      type: INTEGER
+      required: true
+      description: Position of the stop in the trip, counting from 1 at the first stop
+      sensitivity: internal
+      businessName: Stop Sequence
+      businessDefinition: Sets the order of the stops, so km from the previous stop and waiting time can be read
+        in the right sequence.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Value must be >= 1
+      labels:
+        example: '3'
+        synonyms: stop number; sequence; stop order
+    - name: trip_stop_type_code
+      type: STRING
+      required: true
+      description: 'Kind of stop: PICKUP (loading), DELIVERY (unloading), BORDER_CROSSING, REST (a statutory or
+        planned rest), or EMPTY_END (the end of an empty repositioning move)'
+      sensitivity: internal
+      businessName: Trip Stop Type Code
+      businessDefinition: PICKUP and DELIVERY earn; BORDER_CROSSING, REST and EMPTY_END only cost time and fuel,
+        which is how empty running and dock waiting are measured. Named apart from the parcel stop list (DP347).
+      validationRules:
+      - type: enum
+        constraint: PICKUP,DELIVERY,BORDER_CROSSING,REST,EMPTY_END
+        message: 'Value must be one of: PICKUP, DELIVERY, BORDER_CROSSING, REST, EMPTY_END'
+      tags:
+      - dimension
+      labels:
+        example: DELIVERY
+        synonyms: stop type; kind of stop; stop class
+    - name: location_id
+      type: STRING
+      required: true
+      description: 'Place of the stop (LOC-nnnnnn), from the Location Register: a site, depot, terminal, border
+        crossing or rest area'
+      sensitivity: internal
+      businessName: Location ID
+      businessDefinition: Places the stop on the lane's map and on the group's own facility list, so dock waits
+        can be compared site by site.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{6}$
+        message: Value must match pattern ^LOC-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: LOC-000431
+        synonyms: stop location; site; place
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: transport_order_id
+      type: STRING
+      required: false
+      description: Customer transport order the stop serves (TOR-nnnnnnnn); null for an empty leg or a rest stop
+      sensitivity: internal
+      businessName: Transport Order ID
+      businessDefinition: Ties a pickup or delivery to the order it finishes, the basis for proof of delivery and
+        billable waiting.
+      validationRules:
+      - type: regex
+        constraint: ^TOR-[0-9]{8}$
+        message: Value must match pattern ^TOR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TOR-00412771
+        synonyms: transport order; served order; order for stop
+        references: silver.sl_road_freight.transport_order_register_v1.transport_order_id
+    - name: stop_date
+      type: DATE
+      required: true
+      description: Calendar day of the stop, in the group's reporting time zone
+      sensitivity: internal
+      businessName: Stop Date
+      businessDefinition: Places the stop in the day's dispatch and the month's waiting and empty-running figures.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30'
+        synonyms: stop date; trip day; event day
+    - name: planned_arrival_at
+      type: TIMESTAMP
+      required: false
+      description: Planned arrival at the stop, UTC, as the trip was dispatched
+      sensitivity: internal
+      businessName: Planned Arrival At
+      businessDefinition: The promised time the waiting figure is measured against when the site runs late.
+      labels:
+        example: '2026-11-30T08:00:00Z'
+        synonyms: planned arrival; scheduled arrival; due time
+    - name: actual_arrival_at
+      type: TIMESTAMP
+      required: false
+      description: Actual arrival at the stop, UTC, from the driver's check-in or telematics
+      sensitivity: internal
+      businessName: Actual Arrival At
+      businessDefinition: Shows when the truck was really at the site, the start of the dock wait.
+      labels:
+        example: '2026-11-30T08:12:00Z'
+        synonyms: actual arrival; arrival time; check-in time
+    - name: actual_departure_at
+      type: TIMESTAMP
+      required: false
+      description: Actual departure from the stop, UTC, once the stop is complete
+      sensitivity: internal
+      businessName: Actual Departure At
+      businessDefinition: Closes the stop, so the time on site and the next leg's start are known.
+      labels:
+        example: '2026-11-30T09:40:00Z'
+        synonyms: actual departure; departure time; leave time
+    - name: distance_from_previous_km
+      type: DECIMAL(10,1)
+      required: true
+      description: Kilometres driven from the previous stop to this one, as the trip's odometer or planned route
+        records them
+      sensitivity: internal
+      businessName: Distance From Previous Km
+      businessDefinition: Builds the trip's distance stop by stop, so a leg that runs empty or long is seen at the
+        stop that caused it.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '84.5'
+        synonyms: leg distance; km since last stop; distance to stop
+    - name: payload_kg
+      type: DECIMAL(18,3)
+      required: false
+      description: Gross kilograms on the vehicle after the stop, as declared or weighed at the site
+      sensitivity: internal
+      businessName: Payload Kg
+      businessDefinition: Shows the load carried after each stop, so the trailer's weight and the axle limits are
+        checked on every leg.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '9850.000'
+        synonyms: payload; load after stop; gross load
+    - name: laden_flag
+      type: BOOLEAN
+      required: true
+      description: True when the vehicle carries goods after the stop; false on an empty repositioning leg
+      sensitivity: internal
+      businessName: Laden Flag
+      businessDefinition: Separates the legs that earn from the empty moves that cost fuel and driver time.
+      labels:
+        example: 'true'
+        synonyms: laden; loaded; goods on board
+    - name: waiting_min
+      type: DECIMAL(10,2)
+      required: true
+      description: Minutes spent at the stop beyond the agreed time window, in minutes; zero when the stop ran within
+        its window
+      sensitivity: internal
+      businessName: Waiting Min
+      businessDefinition: Waiting beyond the agreed window is billable detention, so the minutes decide what the
+        group can invoice the customer.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '95.00'
+        synonyms: detention minutes; dock waiting; billable waiting
+    - name: pod_status_code
+      type: STRING
+      required: true
+      description: 'Proof of delivery state at this stop: PENDING (not yet returned), RECEIVED (signed or scanned
+        back) or NOT_REQUIRED (no proof due at this stop)'
+      sensitivity: internal
+      businessName: Pod Status Code
+      businessDefinition: Without a returned proof of delivery the customer's invoice cannot be released, so pending
+        proofs are chased first.
+      validationRules:
+      - type: enum
+        constraint: PENDING,RECEIVED,NOT_REQUIRED
+        message: 'Value must be one of: PENDING, RECEIVED, NOT_REQUIRED'
+      tags:
+      - dimension
+      labels:
+        example: RECEIVED
+        synonyms: POD status; proof of delivery; delivery proof
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: road_trip_and_stop_record_key_unique
+        type: uniqueness
+        selector: trip_stop_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (trip_stop_id) must be unique per record.
+      - id: road_trip_and_stop_record_required_complete
+        type: completeness
+        selector: trip_id,vehicle_id,stop_sequence,trip_stop_type_code,location_id,stop_date,distance_from_previous_km,laden_flag,waiting_min,pod_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: road_trip_and_stop_record_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: road_trip_and_stop_record_trip_stop_id_valid
+        type: valid_values
+        selector: trip_stop_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TSP-[0-9]{9}$.
+      - id: road_trip_and_stop_record_trip_id_valid
+        type: valid_values
+        selector: trip_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TRP-[0-9]{4}-[0-9]{7}$.
+      - id: road_trip_and_stop_record_vehicle_id_valid
+        type: valid_values
+        selector: vehicle_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VEH-[0-9]{6}$.
+      - id: road_trip_and_stop_record_trip_stop_type_code_valid
+        type: valid_values
+        selector: trip_stop_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PICKUP, DELIVERY, BORDER_CROSSING, REST, EMPTY_END.'
+      - id: road_trip_and_stop_record_location_id_valid
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{6}$.
+      - id: road_trip_and_stop_record_transport_order_id_valid
+        type: valid_values
+        selector: transport_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TOR-[0-9]{8}$.
+      - id: road_trip_and_stop_record_pod_status_code_valid
+        type: valid_values
+        selector: pod_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PENDING, RECEIVED, NOT_REQUIRED.'
+      - id: road_trip_and_stop_record_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: road_trip_and_stop_record_trip_id_ref
+        type: valid_values
+        selector: trip_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null trip_id must exist in Road Trip Register (DP448).
+      - id: road_trip_and_stop_record_vehicle_id_ref
+        type: valid_values
+        selector: vehicle_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vehicle_id must exist in Vehicle Register (DP250).
+      - id: road_trip_and_stop_record_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Location Register (DP399).
+      - id: road_trip_and_stop_record_transport_order_id_ref
+        type: valid_values
+        selector: transport_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null transport_order_id must exist in Transport Order Register (DP259).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-road
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-transport-planners
+      - group:sl-road-fleet-managers
+      - group:sl-customer-service-agents
+      - group:sl-freight-auditors
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-road_freight-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: 'Stops of each road trip: arrival, waiting, empty legs and proof of delivery within the
+        Road Freight and Fleet domain only; outputs must respect the product''s classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.'
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: road_trip_and_stop_record_semantic_model
+    description: 'Business semantics of Road Trip and Stop Record (DP258) for analysts, BI tools and AI agents.
+      Grain: One row per stop of one road trip (pickup, delivery, border, rest, empty reposition end), current version
+      Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: stop_date
+    entities:
+    - name: trip_stop_id
+      type: primary
+      expr: trip_stop_id
+      description: Primary key. One row per stop of one road trip (pickup, delivery, border, rest, empty reposition
+        end), current version
+    - name: trip_id
+      type: foreign
+      expr: trip_id
+      description: References Road Trip Register (DP448); joins to its primary entity of the same name. Road trip
+        the stop belongs to (TRP-yyyy-nnnnnnn), from the Road Trip Register
+    - name: vehicle_id
+      type: foreign
+      expr: vehicle_id
+      description: References Vehicle Register (DP250); joins to its primary entity of the same name. Vehicle that
+        made the stop (VEH-nnnnnn), from the Vehicle Register; the trip's power unit unless the vehicle was changed
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: 'References Location Register (DP399); joins to its primary entity of the same name. Place of
+        the stop (LOC-nnnnnn), from the Location Register: a site, depot, terminal, border crossing or rest area'
+    - name: transport_order_id
+      type: foreign
+      expr: transport_order_id
+      description: References Transport Order Register (DP259); joins to its primary entity of the same name. Customer
+        transport order the stop serves (TOR-nnnnnnnn); null for an empty leg or a rest stop
+    dimensions:
+    - name: trip_stop_type_code
+      type: categorical
+      expr: trip_stop_type_code
+      description: 'Kind of stop: PICKUP (loading), DELIVERY (unloading), BORDER_CROSSING, REST (a statutory or
+        planned rest), or EMPTY_END (the end of an empty repositioning move)'
+    - name: stop_date
+      type: time
+      expr: stop_date
+      description: Calendar day of the stop, in the group's reporting time zone
+      typeParams:
+        timeGranularity: day
+    - name: pod_status_code
+      type: categorical
+      expr: pod_status_code
+      description: 'Proof of delivery state at this stop: PENDING (not yet returned), RECEIVED (signed or scanned
+        back) or NOT_REQUIRED (no proof due at this stop)'
+    measures:
+    - name: stop_count
+      description: Count of distinct stops in the selection; filter by stop_type_code for the kind of stop.
+      agg: count_distinct
+      expr: trip_stop_id
+      createMetric: false
+      aggTimeDimension: stop_date
+    - name: waiting_total_min
+      description: Minutes waited beyond the agreed windows across the selected stops.
+      agg: sum
+      expr: waiting_min
+      createMetric: false
+      aggTimeDimension: stop_date
+    - name: distance_from_previous_total_km
+      description: Kilometres driven between the selected stops and their previous stop.
+      agg: sum
+      expr: distance_from_previous_km
+      createMetric: false
+      aggTimeDimension: stop_date
+    metrics:
+    - name: delivery_stop_count
+      description: 'Delivery stops: the unit a proof of delivery and a delivery promise are counted on.'
+      type: simple
+      measure: stop_count
+      filter: trip_stop_type_code = 'DELIVERY'
+      owner: sl-road
+    - name: stops_with_waiting_count
+      description: Stops where the truck waited beyond the agreed window, the stops billable as detention.
+      type: simple
+      measure: stop_count
+      filter: waiting_min > 0
+      owner: sl-road
+    - name: pod_pending_count
+      description: Delivery stops still waiting for a returned proof of delivery.
+      type: simple
+      measure: stop_count
+      filter: pod_status_code = 'PENDING' AND trip_stop_type_code = 'DELIVERY'
+      owner: sl-road
+    - name: pod_pending_share
+      description: 'Share of delivery stops with no proof of delivery back yet: the invoices that cannot yet be
+        released.'
+      type: ratio
+      numerator: pod_pending_count
+      denominator: delivery_stop_count
+      owner: sl-road
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per stop of one road trip (pickup, delivery, border, rest, empty reposition end), current version
+      ai-instructions: One row per stop, current version, keyed on trip_stop_id; count stops, never average a waiting
+        share across trips. An empty repositioning move is a stop with laden_flag false and no transport_order_id.
+        Report waiting and distance by location or customer, never by driver; this record carries no personal data.
+        Final only once actual_departure_at is set.
+      ai-example-questions: How many delivery stops in November 2026 were still PENDING proof of delivery, by location?
+        | Which sites had the most minutes of billable waiting last month? | What were the stop type, arrival and
+        waiting minutes of trip stop TSP-000412771?
+      ai-synonyms: Trip Stops; Stop Record; Dispatch Stops; Trip Legs
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp258_road_trip_and_stop_record.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-road-trip-and-stop-record
+  description: Continuously lands sl.tms.trip-stop.v1 events from the Redpanda Kafka cluster into the governed Delta
+    table sl_silver.road_freight.road_trip_and_stop_record on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - road_trip_and_stop_record
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.tms.trip-stop.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/road_freight/dlq/road_trip_and_stop_record
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.tms.trip-stop.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-road-trip-and-stop-record-v1
+consumes:
+- productId: silver.sl_road_freight.road_trip_register_v1
+  exposeId: road_trip_register
+  versionConstraint: ^1.0.0
+  purpose: Column trip_id is a foreign key into DP448, so this product reads that port to resolve and validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_road_freight.vehicle_register_v1
+  exposeId: vehicle_register
+  versionConstraint: ^1.0.0
+  purpose: Column vehicle_id is a foreign key into DP250, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: Column location_id is a foreign key into DP399, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_road_freight.transport_order_register_v1
+  exposeId: transport_order_register
+  versionConstraint: ^1.0.0
+  purpose: Column transport_order_id is a foreign key into DP259, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_shipments_visibility.shipment_control_tower_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_road_freight.road_trip_contribution_margin_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_road_freight.vehicle_utilisation_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_rail_intermodal.combined_transport_eligibility_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_warehousing.pallet_and_reusable_packaging_exchange_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.sl_road_freight.road_trip_register_v1
+    exposeId: road_trip_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_road_freight.vehicle_register_v1
+    exposeId: vehicle_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_road_freight.transport_order_register_v1
+    exposeId: transport_order_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Transport management system dispatch and stop execution (merged over Redpanda), with driver
+      check-ins and telematics arrival times
+    taxonomy-lineage: Transport management system, DP250, DP259, DP399, DP448 -> DP258 -> DP195, DP274, DP275; also
+      read by DP292, DP456
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-road
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp258_road_trip_and_stop_record.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp258_road_trip_and_stop_record.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-transport-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-road-fleet-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customer-service-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-freight-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-road_freight-pipeline
+    permissions:
+    - write
+    - insert
+    - update

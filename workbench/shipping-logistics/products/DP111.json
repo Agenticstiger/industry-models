@@ -1,0 +1,333 @@
+{
+ "ref": "DP111",
+ "name": "Reefer Cargo Integrity Daily",
+ "layer": "silver",
+ "schema_name": "liner_network",
+ "table": "reefer_cargo_integrity_daily",
+ "domain": "Liner Network, Booking and Equipment",
+ "domain_code": "liner_network",
+ "subdomain": "Container Fleet, Moves and Reefer",
+ "capability": "daily temperature and power record of each reefer against its booked setpoint",
+ "value_stream": "Commercial",
+ "owner_team": "sl-liner",
+ "grain": "One row per reefer container per UTC day it reported readings; natural key (equipment_reference, reading_date), with the booking line carried as an attribute",
+ "description": "Daily summary of each of the line's reefer containers: whether it carried cargo, the booking line, the booked and the unit's own setpoint, minutes outside the tolerance band around the booked setpoint, the largest deviation, minutes without power, reading coverage, the ship or facility it was at, and flags for a wrong setpoint and an integrity breach. Built from the reefer telemetry and the box's moves; claims, shipper questions and reefer performance are decided on it.",
+ "business_value": "Raw readings are kept 13 months and repeat across sources. Without one judged day per box, claims are settled without evidence, a box set to the wrong temperature is found only at delivery, and reefer minutes out of band cannot be reported.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "equipment-controllers",
+  "control-tower-analysts",
+  "customer-service-agents",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "standards": [
+  "ISO 6346 (field names only)"
+ ],
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Daily dbt model on Databricks, run after the UTC day closes. For each reefer in the fleet (DP084 reefer_flag) it takes the day's readings from DP087, keeps one copy of a reading sent by several sources (controller download preferred) and leaves DEFROST and PRE_TRIP_INSPECTION readings out of the temperature figures. Laden state, booking, ship and facility come from the box's moves (DP092), the booked setpoint from DP090. A day already built is rebuilt when a later download brings readings for it.",
+ "consumes": [
+  [
+   "DP087",
+   "The day's readings per box: supply and return air temperatures, unit setpoint, power status and operating mode"
+  ],
+  [
+   "DP092",
+   "Moves of each box, giving its laden or empty state, booking, ship and facility through the day"
+  ],
+  [
+   "DP090",
+   "Booked setpoint of the cargo's booking line, the reference each day is judged against"
+  ]
+ ],
+ "upstream_systems": "Derived daily from the Reefer Telemetry Stream (DP087), the Container Move Register (DP092), the Booking Line Cargo Register (DP090) and the Container Equipment Register (DP084)",
+ "taxonomy_lineage": "DP084, DP087, DP090, DP092 -> DP111 -> reefer cargo integrity, reefer claims and reefer performance reporting (no product reads it yet)",
+ "sectors": [
+  "liner-shipping"
+ ],
+ "unique": [
+  "reefer_day_id",
+  "equipment_reference",
+  "reading_date"
+ ],
+ "partition_by": [
+  "reading_date"
+ ],
+ "columns": [
+  {
+   "name": "reefer_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RDY-[0-9]{4}-[0-9]{9}$",
+   "desc": "Group surrogate of one reefer container's day (RDY-, year of the day, 9-digit sequence), minted by the daily build and kept when the day is rebuilt",
+   "bd": "The record a cargo claim or a shipper's question about one box on one day points to; it stays the same when late downloads refine the day.",
+   "example": "RDY-2026-000412771",
+   "syn": "reefer day id; reefer day key"
+  },
+  {
+   "name": "equipment_reference",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP084.equipment_reference",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^[A-Z]{3}U[0-9]{7}$",
+   "desc": "Container Equipment Register (DP084) key, the ISO 6346 number, of the reefer container summarised; always one of the group's own, leased or managed boxes",
+   "bd": "Ties the day to the box's machinery model and fleet record, so a unit with repeated breaches is pulled for repair.",
+   "example": "SLGU1234563",
+   "syn": "container number; reefer number"
+  },
+  {
+   "name": "reading_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "UTC calendar day the row summarises, the day of the readings' reading_at in DP087; the as-of date and partition key",
+   "bd": "The day a claim or shipper question asks about; with equipment_reference it is the natural key, one row per box per day.",
+   "example": "2026-12-05",
+   "syn": "reading day; summary date"
+  },
+  {
+   "name": "booking_line_id",
+   "type": "STRING",
+   "fk": "DP090.booking_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^BKL-[0-9]{8}-[0-9]{2}$",
+   "desc": "Booking Line Cargo Register (DP090) key of the line whose cargo the box carried, from its moves; null when empty or when a booking has two reefer lines of the box's type",
+   "bd": "Ties the day to the shipper's cargo and booked settings, so the customer and the claim are known; empty days are kept for machinery checks.",
+   "example": "BKL-00412771-01",
+   "syn": "booking line; cargo line"
+  },
+  {
+   "name": "laden_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the box held cargo for some part of the day, from the empty or laden state of its moves (DP092)",
+   "bd": "Only laden days put cargo at risk; excursions on empty days are machinery checks, not claims.",
+   "example": "true",
+   "syn": "laden; full box"
+  },
+  {
+   "name": "temperature_setpoint_c",
+   "type": "DECIMAL(5,1)",
+   "sens": "internal",
+   "range": ">= -70 AND <= 40",
+   "range_msg": "Temperature setpoint must be between -70 and 40 degrees Celsius",
+   "desc": "Booked temperature setpoint of the cargo in degrees Celsius, from the booking line (DP090); null on empty days and for cargo booked without a setpoint",
+   "bd": "The temperature the shipper asked for, the one each day is judged against, so a unit running to a wrong setpoint is caught.",
+   "example": "13.3",
+   "syn": "booked setpoint; set temperature"
+  },
+  {
+   "name": "unit_setpoint_c",
+   "type": "DECIMAL(5,1)",
+   "sens": "internal",
+   "range": ">= -70 AND <= 40",
+   "range_msg": "Unit setpoint must be between -70 and 40 degrees Celsius",
+   "desc": "Setpoint the unit's controller ran to for most of the day's readings, in degrees Celsius, from DP087",
+   "bd": "Set against the booked setpoint: a difference means the box was set wrong at pre-trip or by a terminal, whatever its temperatures show.",
+   "example": "13.3",
+   "syn": "unit setpoint; controller setpoint"
+  },
+  {
+   "name": "setpoint_mismatch_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True on a laden day when unit_setpoint_c differs from temperature_setpoint_c by more than 0.1 degrees Celsius; false otherwise",
+   "bd": "A wrongly set unit spoils cargo without raising an alarm; equipment control resets it at the next call and customer service warns the shipper.",
+   "example": "false",
+   "syn": "wrong setpoint; setpoint error"
+  },
+  {
+   "name": "out_of_band_min",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 1440",
+   "range_msg": "Minutes out of band must be between 0 and 1440",
+   "desc": "Minutes in the day the control air (supply air chilled, return air frozen) was outside the tolerance band around the booked setpoint; defrost and pre-trip excluded",
+   "bd": "Reefer minutes out of band: the time cargo spent away from the temperature it was booked at, the first figure a claim or a shipper asks for.",
+   "example": "35.00",
+   "syn": "minutes out of band; excursion minutes"
+  },
+  {
+   "name": "max_deviation_c",
+   "type": "DECIMAL(5,2)",
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Deviation must be between 0 and 100 degrees Celsius",
+   "desc": "Largest absolute difference in the day between the control air temperature and the booked setpoint, in degrees Celsius; defrost and pre-trip excluded",
+   "bd": "Shows how far the cargo went, not only how long: two hours one degree out and two hours ten degrees out are different claims.",
+   "example": "2.40",
+   "syn": "maximum deviation; peak excursion"
+  },
+  {
+   "name": "unpowered_min",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 1440",
+   "range_msg": "Unpowered minutes must be between 0 and 1440",
+   "desc": "Minutes in the day the unit reported no power, timed from each NO_POWER reading (DP087 power_status_code) to the next powered reading",
+   "bd": "Time unplugged at terminals, depots or in transfer, the usual cause of a warm box; long unpowered spells point to the facility responsible.",
+   "example": "50.00",
+   "syn": "unpowered minutes; time off power"
+  },
+  {
+   "name": "readings_used_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Readings used cannot be negative",
+   "desc": "Distinct readings used for the day after copies of one reading from several sources were removed (DP087)",
+   "bd": "Shows how well the day is covered; a day built on a handful of readings is weak evidence for or against a claim.",
+   "example": "96",
+   "syn": "readings used; reading count"
+  },
+  {
+   "name": "longest_reading_gap_min",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 1440",
+   "range_msg": "Longest gap must be between 0 and 1440 minutes",
+   "desc": "Longest interval in the day between consecutive readings used, in minutes, counting from midnight UTC and to the end of the day",
+   "bd": "A long gap can hide an excursion; days with long gaps are refilled when the controller download arrives after the trip.",
+   "example": "15.00",
+   "syn": "longest gap; reading gap"
+  },
+  {
+   "name": "integrity_breach_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True on a laden day when out_of_band_min exceeds the excursion allowance equipment control sets per setpoint range; false otherwise",
+   "bd": "Marks the days cargo quality was at risk, where claims handling, shipper notices and root-cause checks start.",
+   "example": "true",
+   "syn": "integrity breach; temperature breach"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "fk": "DP001.vessel_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^VSL-[0-9]{6}$",
+   "desc": "Vessel Register (DP001) key of the ship the box was on at any time in the day (the later one if it changed ship), from its moves; null when ashore all day",
+   "bd": "Places a day at sea with the ship whose plugs and crew had the box, so an excursion on board is raised with that ship.",
+   "example": "VSL-000412",
+   "syn": "vessel; ship"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "fk": "DP399.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{6}$",
+   "desc": "Location Register (DP399) key of the facility where the box was ashore at any time in the day (the later one if it moved), from its moves; null when at sea all day",
+   "bd": "Places a day ashore at the terminal, depot or customer site responsible for power and handling when an excursion happened there.",
+   "example": "LOC-000412",
+   "syn": "facility; location"
+  }
+ ],
+ "measures": [
+  {
+   "name": "reefer_day_count",
+   "agg": "count_distinct",
+   "expr": "reefer_day_id",
+   "desc": "Count of distinct reefer container days in the selection."
+  },
+  {
+   "name": "reefer_count",
+   "agg": "count_distinct",
+   "expr": "equipment_reference",
+   "desc": "Count of distinct reefer containers with a day in the selection."
+  },
+  {
+   "name": "out_of_band_min_total",
+   "agg": "sum",
+   "expr": "out_of_band_min",
+   "desc": "Minutes out of band of the selected box-days; minutes add across days and boxes."
+  },
+  {
+   "name": "unpowered_min_total",
+   "agg": "sum",
+   "expr": "unpowered_min",
+   "desc": "Minutes without power of the selected box-days."
+  },
+  {
+   "name": "max_deviation_c_max",
+   "agg": "max",
+   "expr": "max_deviation_c",
+   "desc": "Largest deviation from the booked setpoint in the selection, in degrees Celsius; never summed or averaged across boxes."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "laden_reefer_day_count",
+   "type": "simple",
+   "measure": "reefer_day_count",
+   "filter": "laden_flag = true",
+   "desc": "Reefer days with cargo on board, the base cargo integrity is measured on."
+  },
+  {
+   "name": "breach_reefer_day_count",
+   "type": "simple",
+   "measure": "reefer_day_count",
+   "filter": "integrity_breach_flag = true",
+   "desc": "Laden reefer days whose minutes out of band exceeded the allowance, each a potential claim."
+  },
+  {
+   "name": "breach_reefer_day_share",
+   "type": "ratio",
+   "numerator": "breach_reefer_day_count",
+   "denominator": "laden_reefer_day_count",
+   "desc": "Share of laden reefer days with an integrity breach, by trade, ship or facility; the line's reefer cargo integrity KPI."
+  },
+  {
+   "name": "laden_out_of_band_min",
+   "type": "simple",
+   "measure": "out_of_band_min_total",
+   "filter": "laden_flag = true",
+   "desc": "Reefer minutes out of band with cargo on board in the period, by ship, facility or customer."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "reefer_day_one_per_box_day",
+   "type": "uniqueness",
+   "selector": "equipment_reference,reading_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "At most one row per box per day; a rebuilt day replaces its row and keeps its reefer_day_id."
+  },
+  {
+   "id": "reefer_day_flags_only_when_laden",
+   "type": "accuracy",
+   "selector": "laden_flag,integrity_breach_flag,setpoint_mismatch_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "integrity_breach_flag and setpoint_mismatch_flag are true only on rows with laden_flag = true."
+  }
+ ],
+ "ai_instructions": "One row per reefer per UTC day (equipment_reference plus reading_date); a day is rebuilt when late downloads land. Judge cargo only on laden_flag = true days. Minutes add across days and boxes; never average temperatures across boxes with different setpoints. A null booking_line_id means an empty box or an unmatched line, not a missing claim.",
+ "ai_questions": "How many laden reefer days breached their temperature band last week, and what share of laden days is that? | How many minutes was container SLGU1234563 out of band or without power on 5 December 2026, and on which ship? | Which laden reefers ran yesterday to a setpoint different from the one booked?",
+ "ai_synonyms": "Reefer Daily Integrity; Reefer Cargo Day Summary; Reefer Excursion Daily; Daily Reefer Condition Record"
+}

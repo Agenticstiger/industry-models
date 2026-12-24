@@ -1,0 +1,333 @@
+{
+ "ref": "DP301",
+ "name": "Activity-to-Charge Reconciliation",
+ "layer": "silver",
+ "schema_name": "revenue",
+ "table": "activity_to_charge_reconciliation",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Charging, Billing and Claims",
+ "capability": "match each billable clinical activity to the charge raised for it",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per billable clinical activity item, matched or not to a charge.",
+ "description": "Each billable clinical activity the health system delivers (an order, prescription, procedure, imaging examination or diagnostic report) matched to the charge item captured for it in the charge capture stream, with the value the price list in force on the activity date gives it and the value actually captured. Rows show missing charges, charges with no activity and quantity mismatches, and whether each was resolved. Revenue-cycle teams and clinical coders work the open rows; the charge leakage use case counts them.",
+ "business_value": "Without a match of activity to charge, implants, high-cost drugs and procedures done but never billed go unrecovered, and charges raised with no activity behind them are repaid when a payer audits the bill.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-cycle-teams",
+  "clinical-coders",
+  "costing-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "revenue-cycle-teams",
+  "clinical-coders",
+  "costing-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 ChargeItem",
+  "HL7 FHIR R5 Encounter"
+ ],
+ "upstream_systems": "Charge capture event stream (DP294) matched to order, prescription, procedure, imaging examination and diagnostic report records, and valued against the non-tariff price list (DP298)",
+ "taxonomy_lineage": "DP294, DP298, DP028, DP010, DP170, DP144, DP094, DP182, DP185 -> DP301 -> (no written reader yet)",
+ "consumes": [
+  [
+   "DP294",
+   "Billable charge items (charge_status BILLABLE, reversals netted through reverses_charge_item_id) in the period, matched to each activity on patient, encounter, charge code and occurrence date, and read to find charges with no activity behind them (CHARGE_WITHOUT_ACTIVITY)."
+  ],
+  [
+   "DP298",
+   "Price list version in force on the activity date (valid_from on or before it), giving the expected value of each activity."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "outpatient"
+ ],
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that takes the previous day's billable activity from DP170, DP144, DP094, DP182 and DP185 (an order is an activity only where no report or examination carries it), finds the BILLABLE DP294 charge item that matches each on patient, encounter, charge code and occurrence date (DP294 holds no activity key), nets reversals, values it against the DP298 price list version in force on the activity date, and sets match_status with an OPEN resolution for every mismatch; NOT_BILLABLE charge items are left out.",
+ "partition_by": [
+  "activity_date"
+ ],
+ "columns": [
+  {
+   "name": "activity_charge_match_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ACM-[0-9]{10}$",
+   "desc": "Key of one match row between a billable activity item and the charge item for it, a sequence minted when the activity is first reconciled and never reused",
+   "bd": "Work queues, audit trails and the leakage figures point at one row per activity, so a charge reversed later still shows the activity it was matched to.",
+   "example": "ACM-0004418721",
+   "syn": "activity charge match; charge match; reconciliation line"
+  },
+  {
+   "name": "activity_type",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ORDER",
+    "PRESCRIPTION",
+    "PROCEDURE",
+    "IMAGING_EXAMINATION",
+    "DIAGNOSTIC_REPORT"
+   ],
+   "desc": "Kind of billable clinical activity the row matches: the order, prescription, procedure, imaging examination or diagnostic report that names the typed key set on the row; null on a CHARGE_WITHOUT_ACTIVITY row",
+   "bd": "Tells the work queue which clinical record to open to confirm the activity happened; an implant or a high-cost drug is found under PROCEDURE or PRESCRIPTION.",
+   "example": "PROCEDURE",
+   "syn": "activity kind; activity source"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the encounter the activity or charge belongs to; null only on a CHARGE_WITHOUT_ACTIVITY row whose charge item carries no encounter (DP294 encounter_id is optional)",
+   "bd": "Groups every activity and charge of one stay, so a missed charge is found within the case it belongs to.",
+   "example": "EN-20261030417",
+   "syn": "encounter; stay"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient the activity was delivered to",
+   "bd": "Lets a leakage review follow one patient's unbilled activity; it identifies a person, so agents never see it.",
+   "example": "PT-0004823117",
+   "syn": "patient; patient number"
+  },
+  {
+   "name": "order_id",
+   "type": "STRING",
+   "fk": "DP170.order_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^OR-[0-9]{11}$",
+   "desc": "Clinical Order Register (DP170) key of the order, set when activity_type is ORDER or the activity is a diagnostic report or imaging examination raised from it",
+   "bd": "Links an order to the charge for the test or service it requested, so an ordered test that was never billed shows up.",
+   "example": "OR-20261030115",
+   "syn": "clinical order; order number"
+  },
+  {
+   "name": "prescription_id",
+   "type": "STRING",
+   "fk": "DP144.prescription_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RX-[0-9]{11}$",
+   "desc": "Prescription Register (DP144) key of the prescription, set when activity_type is PRESCRIPTION",
+   "bd": "Finds a high-cost drug that was dispensed or given on a prescription and never charged.",
+   "example": "RX-20261030551",
+   "syn": "prescription; medicines order"
+  },
+  {
+   "name": "procedure_id",
+   "type": "STRING",
+   "fk": "DP094.procedure_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PX-[0-9]{11}$",
+   "desc": "Clinical Procedure Record (DP094) key of the procedure, set when activity_type is PROCEDURE; implants are recorded as procedures",
+   "bd": "Finds procedures and implants done but not charged, the most common source of billing leakage.",
+   "example": "PX-20261030994",
+   "syn": "procedure; clinical procedure"
+  },
+  {
+   "name": "imaging_examination_id",
+   "type": "STRING",
+   "fk": "DP182.imaging_examination_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IE-[0-9]{11}$",
+   "desc": "Radiology Examination Register (DP182) key of the imaging examination, set when activity_type is IMAGING_EXAMINATION",
+   "bd": "Matches each completed examination to its charge, so a scan done and not billed is found.",
+   "example": "IE-20261030118",
+   "syn": "imaging examination; scan"
+  },
+  {
+   "name": "diagnostic_report_id",
+   "type": "STRING",
+   "fk": "DP185.diagnostic_report_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^DGR-[0-9]{11}$",
+   "desc": "Diagnostic Report Register (DP185) key of the laboratory or pathology report, set when activity_type is DIAGNOSTIC_REPORT",
+   "bd": "Matches each reported test to its charge, so a laboratory test reported and not billed is found.",
+   "example": "DGR-00418722316",
+   "syn": "diagnostic report; lab report"
+  },
+  {
+   "name": "charge_item_id",
+   "type": "STRING",
+   "fk": "DP294.charge_item_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CHG-[0-9]{12}$",
+   "desc": "Charge Capture Event Stream (DP294) key of the matched charge item, net of reversals; null when no charge was captured (MISSING_CHARGE)",
+   "bd": "Proves a charge exists for the activity; a charge reversed later stays visible through its key, so the reversal is traceable.",
+   "example": "CHG-000418772301",
+   "syn": "charge item; billing item"
+  },
+  {
+   "name": "price_list_item_id",
+   "type": "STRING",
+   "fk": "DP298.price_list_item_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PLI-[0-9]{10}$",
+   "desc": "Non-Tariff Service Price List (DP298) key of the price line that values the activity on its activity date; null when no price line applies",
+   "bd": "Shows which price the expected value came from, so a dispute over the expected value can be settled from the price list.",
+   "example": "PLI-0000412087",
+   "syn": "price line; price list item"
+  },
+  {
+   "name": "expected_value_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An expected charge value cannot be negative",
+   "desc": "Value in euro the activity should bill: the price list unit price times the activity quantity, at list price before any reversal",
+   "bd": "The amount the health system is owed for the activity. Summed over open rows it is the value at risk of being lost.",
+   "example": "1840.00",
+   "syn": "expected value; expected charge; list value"
+  },
+  {
+   "name": "captured_value_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A captured charge value cannot be negative",
+   "desc": "Value in euro of the matched charge items net of reversals, at list price; zero when no charge was captured",
+   "bd": "The amount actually raised for the activity. Set against the expected value it shows whether the charge is complete, short or over-captured.",
+   "example": "1840.00",
+   "syn": "captured value; billed value; charged value"
+  },
+  {
+   "name": "match_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MATCHED",
+    "MISSING_CHARGE",
+    "CHARGE_WITHOUT_ACTIVITY",
+    "QUANTITY_MISMATCH"
+   ],
+   "desc": "MATCHED when a charge item covers the activity at the expected quantity; MISSING_CHARGE when the activity has no charge; CHARGE_WITHOUT_ACTIVITY when a charge has no activity; QUANTITY_MISMATCH when the quantities differ",
+   "bd": "Separates work that was never billed (MISSING_CHARGE) from billing that has no clinical basis (CHARGE_WITHOUT_ACTIVITY), which need different fixes.",
+   "example": "MISSING_CHARGE",
+   "syn": "match result; reconciliation status"
+  },
+  {
+   "name": "resolution_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN",
+    "CHARGE_ADDED",
+    "CHARGE_REVERSED",
+    "NOT_BILLABLE"
+   ],
+   "desc": "Where the mismatch stands: OPEN until a coder or revenue team acts; CHARGE_ADDED or CHARGE_REVERSED when the charge is corrected; NOT_BILLABLE when the activity is confirmed not billable. MATCHED rows carry OPEN too, so work is filtered on match_status first",
+   "bd": "The open count is the working list for revenue teams; closed mismatches measure how fast leakage is fixed.",
+   "example": "OPEN",
+   "syn": "resolution; work status"
+  },
+  {
+   "name": "activity_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day the billable activity happened (its activity time in UTC converted to the health system's local day); the partition key",
+   "bd": "Leakage is reported by the month the work was done, so a late charge still counts against the period of care.",
+   "example": "2026-11-04",
+   "syn": "activity date; service date"
+  }
+ ],
+ "measures": [
+  {
+   "name": "activity_charge_match_count",
+   "agg": "count_distinct",
+   "expr": "activity_charge_match_id",
+   "desc": "Count of distinct activity items reconciled to a charge or found without one; filter match_status for a subset."
+  },
+  {
+   "name": "expected_value_total_eur",
+   "agg": "sum",
+   "expr": "expected_value_eur",
+   "desc": "Expected value of the activity items, in euro at list price; summed across rows, each row being one activity item."
+  },
+  {
+   "name": "captured_value_total_eur",
+   "agg": "sum",
+   "expr": "captured_value_eur",
+   "desc": "Captured charge value of the activity items, in euro at list price, net of reversals."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "matched_activity_count",
+   "type": "simple",
+   "measure": "activity_charge_match_count",
+   "filter": "match_status = 'MATCHED'",
+   "desc": "Activity items with a charge at the expected quantity, by activity month and activity type."
+  },
+  {
+   "name": "open_mismatch_count",
+   "type": "simple",
+   "measure": "activity_charge_match_count",
+   "filter": "resolution_status = 'OPEN' AND match_status <> 'MATCHED'",
+   "desc": "Mismatches still open for a coder or revenue team to resolve, by activity month and match status."
+  },
+  {
+   "name": "missing_charge_expected_value_eur",
+   "type": "simple",
+   "measure": "expected_value_total_eur",
+   "filter": "match_status = 'MISSING_CHARGE' AND resolution_status = 'OPEN'",
+   "desc": "Expected value of open activity items with no charge: the value of leakage not yet recovered."
+  },
+  {
+   "name": "charge_capture_rate",
+   "type": "ratio",
+   "numerator": "matched_activity_count",
+   "denominator": "activity_charge_match_count",
+   "desc": "Share of reconciled activity items that carry a matching charge; read per period and activity type as a ratio of counts, never averaged across periods."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "activity_charge_match_key_consistent",
+   "type": "accuracy",
+   "selector": "activity_type,order_id,prescription_id,procedure_id,imaging_examination_id,diagnostic_report_id,charge_item_id,match_status",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "When activity_type is set, exactly one of the typed activity keys is set and it is the one the type names; charge_item_id is null only on MISSING_CHARGE rows, so every match traces to its source record and charge."
+  }
+ ],
+ "ai_instructions": "Count activity items with count distinct activity_charge_match_id, and read match_status and resolution_status first. Expected and captured values are euro at list price, not cash, so never add them to payments. A later reversal is netted in captured_value_eur. Patient, encounter and clinical record keys are denied: answer by activity month and status.",
+ "ai_questions": "How many billable procedures in October 2026 had no charge captured, and what was their expected value? | Which activity types carried the most open mismatches this quarter? | What share of reconciled activity was matched to a charge in the last three months, by activity month?",
+ "ai_synonyms": "Charge Capture Reconciliation; Missed Charge Register; Charge Leakage Register"
+}

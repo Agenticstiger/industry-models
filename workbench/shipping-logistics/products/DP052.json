@@ -1,0 +1,351 @@
+{
+ "ref": "DP052",
+ "name": "ETA Prediction",
+ "layer": "gold",
+ "schema_name": "voyage_operations",
+ "table": "eta_prediction",
+ "domain": "Voyage Operations and Performance",
+ "domain_code": "voyage_operations",
+ "subdomain": "Positions, ETA, Speed and Routing",
+ "capability": "predicting each ship's arrival at port and berth for berth and speed planning",
+ "value_stream": "Fleet",
+ "owner_team": "sl-voyage",
+ "grain": "One row per port call per prediction issued: each re-estimate of a call's arrival at the pilot boarding place and the berth is a new row, keyed on eta_prediction_id with port_call_id and issued_at.",
+ "description": "The group's single vessel arrival estimate: one row per prediction issued for a port call, with predicted arrival at the pilot boarding place and at the berth (ITPCO PIM 3.01), horizon, band, model version and source, and the requested arrival with whether the ship will meet it (DCSA Port Call Standard 2.0.0). It holds derived times and distances only, never positions, as the AIS licence allows for derived products. Terminals, agents and the voyage desk plan on it; the error is added on arrival.",
+ "business_value": "Without one trusted ETA, berth plans rest on agents' estimates that are hours or days wrong, so ships race to wait at anchor, burning fuel and EU ETS allowances, while cranes and truck slots sit idle or are re-planned at short notice.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "hourly",
+ "consumers": [
+  "vessel-operators",
+  "terminal-planners",
+  "port-operations-managers",
+  "voyage-performance-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "ITPCO Port Information Manual 3.01",
+  "DCSA Port Call Standard 2.0.0",
+  "ITU-R M.1371-5"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, continuous Spark Structured Streaming) from AIS hours, port call timestamps, berth plans and voyage legs",
+ "taxonomy_lineage": "DP001, DP032, DP041, DP046, DP126, DP129, DP132 -> DP052 -> DP196 (later: DP053, DP054)",
+ "sectors": [
+  "liner-shipping",
+  "bulk-tanker-shipping",
+  "short-sea-roro"
+ ],
+ "derived": true,
+ "build_sql": "INSERT INTO sl_gold.voyage_operations.eta_prediction\nSELECT eta.* FROM STREAM(sl_silver.voyage_operations.ais_hourly_vessel_aggregate) AS h\n  JOIN sl_bronze.ports_terminals.port_call_register pc\n    ON pc.vessel_id = h.vessel_id AND pc.call_status_code = 'PLANNED' AND pc.change_type <> 'DELETE'\n  LEFT JOIN sl_bronze.voyage_operations.voyage_register v ON v.voyage_id = pc.voyage_id\n  LEFT JOIN sl_silver.voyage_operations.voyage_leg_register l ON l.to_port_call_id = pc.port_call_id,\n  LATERAL predict_eta(pc.port_call_id, h.ais_vessel_hour_id, h.last_latitude_deg, h.last_longitude_deg,\n                      h.mean_speed_over_ground_kn, h.coverage_flag, v.voyage_type, l.leg_departure_at,\n                      berth_window_as_of(pc.port_call_id, h.hour_start),\n                      call_timestamps_as_of(pc.port_call_id, h.hour_start)) AS eta",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks. Each new AIS hour of a ship with a PLANNED call (DP041, DP126), and each new timestamp for the call (DP132), issues a prediction from inputs known at that instant: last position, speed and coverage, the voyage and leg (DP032, DP046), the berth window in force (DP129) and the latest reported and requested times. A merge fills absolute_error_hours once DP126 records the actual arrival.",
+ "consumes": [
+  [
+   "DP041",
+   "Last AIS hour of the ship before issue: last position, mean speed over ground and coverage, the model's main live features."
+  ],
+  [
+   "DP132",
+   "Timestamps for the call: the latest estimate the ship, agent or terminal sent (feature and REPORTED fallback) and the requested arrival time."
+  ],
+  [
+   "DP129",
+   "Berth window in force at issue, the latest plan version set before issued_at, for the berthing prediction."
+  ],
+  [
+   "DP046",
+   "The leg sailing to the call: actual departure from the previous call, and past legs' sea hours and speed on the same port pair."
+  ],
+  [
+   "DP032",
+   "Voyage type and status of the call's voyage, so liner rotations, tramp voyages and ro-ro sailings use their own speed patterns."
+  ],
+  [
+   "DP126",
+   "Calls still PLANNED to predict, their port and terminal, and the actual arrival time ata_at, the observed outcome the error is measured on."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "eta_prediction_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group surrogate of one prediction for one port call: ETA, the year issued and a nine-digit sequence; minted when the prediction is written, never reused",
+   "bd": "Reference a terminal planner or the voyage desk quotes when an arrival plan is questioned, so the exact estimate, its model and its inputs can be traced.",
+   "example": "ETA-2026-000412771",
+   "syn": "prediction id; ETA estimate key",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^ETA-[0-9]{4}-[0-9]{9}$"
+  },
+  {
+   "name": "port_call_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Port Call Register (DP126) key of the call predicted; its port, terminal and actual arrival times are read from there",
+   "bd": "Joins the estimate to the berth plan, the port's timestamps and the call's actual arrival, so planners and the accuracy review work on one call.",
+   "example": "PC-2026-0004127",
+   "syn": "port call key; call id",
+   "fk": "DP126.port_call_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Vessel Register (DP001) key of the ship making the call, as on the port call; links the prediction to the ship's AIS hours",
+   "bd": "Lets the voyage desk see every live estimate for one ship and compare how well arrivals are predicted ship by ship and ship type by ship type.",
+   "example": "VSL-000412",
+   "syn": "ship key; vessel key",
+   "fk": "DP001.vessel_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "issued_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the prediction was issued; every input is taken as known at this instant, so no later position or timestamp is used",
+   "bd": "The as-of time: planners read the latest estimate per call before a moment, and the accuracy review groups estimates by how long before arrival they were made.",
+   "example": "2026-12-07T06:10:00Z",
+   "syn": "prediction time; forecast time; as-of time",
+   "tdim": true,
+   "granularity": "hour"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Name and version of the ETA model that produced the estimate; only the production version writes to this table, challengers are scored offline",
+   "bd": "Ties every estimate to the model in use when it was made, so accuracy is compared version by version and a release that worsens ETAs can be rolled back.",
+   "example": "ETAM-3.2",
+   "syn": "model release; model version"
+  },
+  {
+   "name": "prediction_source_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Source of the predicted times, set by the model service at issue: the model's own estimate, the latest reported estimate from DP132, or a blend of the two",
+   "bd": "MODEL: the group's model from AIS, leg history and the berth plan. REPORTED: the latest estimate the ship, agent or terminal sent, used as is when AIS is silent. BLENDED: both combined.",
+   "example": "MODEL",
+   "syn": "estimate source; ETA source",
+   "dim": true,
+   "enum": [
+    "MODEL",
+    "REPORTED",
+    "BLENDED"
+   ]
+  },
+  {
+   "name": "predicted_port_arrival_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Predicted arrival (UTC) at the port: the pilot boarding place, or the anchorage or port limits where no pilot boards; compared later with DP126 ata_at",
+   "bd": "The ETA the terminal and the agent plan pilots, tugs and the berth around; arrival at the pilot boarding place is the time a just-in-time arrival is agreed on.",
+   "example": "2026-12-08T04:30:00Z",
+   "syn": "ETA PBP; predicted arrival; ETA"
+  },
+  {
+   "name": "predicted_berth_arrival_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Predicted first line secured at the berth (UTC): port arrival plus expected waiting, pilotage and berthing for the window in force; null with no berth window yet",
+   "bd": "When the ship will be alongside, which drives crane gangs, truck appointments and cut-offs; a gap after port arrival is anchorage waiting the line can avoid by slowing down.",
+   "example": "2026-12-08T06:45:00Z",
+   "syn": "ETB; predicted berthing time; ETA berth"
+  },
+  {
+   "name": "lead_time_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Hours from issued_at to predicted_port_arrival_at, the prediction horizon; computed at issue and never updated",
+   "bd": "Groups estimates by how far ahead they were made: a 72-hour estimate sets the berth plan, a 12-hour one the pilot and tug orders, and accuracy is judged per horizon.",
+   "example": "22.33",
+   "syn": "prediction horizon; hours to arrival",
+   "range": ">= 0",
+   "range_msg": "A prediction is issued before the arrival it predicts"
+  },
+  {
+   "name": "confidence_band_hours",
+   "type": "DECIMAL(10,2)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Half-width in hours of the model's prediction interval around predicted_port_arrival_at, at the coverage its model version documents; null on REPORTED rows",
+   "bd": "Tells a planner how firm the estimate is: plus or minus 2 hours supports a just-in-time slot, plus or minus 12 hours means keeping a buffer in the berth plan.",
+   "example": "1.75",
+   "syn": "uncertainty band; ETA tolerance",
+   "range": ">= 0",
+   "range_msg": "A band width cannot be negative"
+  },
+  {
+   "name": "distance_to_go_nm",
+   "type": "DECIMAL(8,2)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Nautical miles from the ship's last AIS position before issue to the pilot boarding place, along the model's sea-route network; null when no position is held",
+   "bd": "A check a voyage operator can make by hand: with the ship's speed it shows whether the ETA is plausible and what speed would meet the requested arrival time.",
+   "example": "318.40",
+   "syn": "distance remaining; miles to go",
+   "range": ">= 0",
+   "range_msg": "Distance cannot be negative"
+  },
+  {
+   "name": "ais_vessel_hour_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "AIS Hourly Vessel Aggregate (DP041) row of the last clock hour before issue that the model read; null on REPORTED rows without AIS",
+   "bd": "Audit trail of the position the estimate rests on: a stale or silent AIS hour explains a poor ETA and proves the input was as known at issue.",
+   "example": "AVH-0041277104",
+   "syn": "AIS hour used; position input",
+   "fk": "DP041.ais_vessel_hour_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "berth_window_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Berth Plan (DP129) window of the call in force at issue, from the latest plan version set before issued_at; null before a berth is planned",
+   "bd": "Links the estimate to the berth slot it is measured against, so the terminal sees which windows an early or late ship will miss before re-planning the quay.",
+   "example": "BWN-000412771",
+   "syn": "berth window; berth slot",
+   "fk": "DP129.berth_window_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "requested_arrival_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Requested time of arrival (UTC) at the pilot boarding place: the latest REQ timestamp for the call in DP132 before issue, as the terminal, port or agent sent it",
+   "bd": "The just-in-time target: the arrival that lets the ship go straight to its berth; slowing to meet it saves fuel burnt at speed and hours spent waiting at anchor.",
+   "example": "2026-12-08T05:00:00Z",
+   "syn": "RTA; requested arrival; JIT arrival time"
+  },
+  {
+   "name": "jit_window_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "sens": "internal",
+   "desc": "True when predicted_port_arrival_at is inside the agreed tolerance around requested_arrival_at (a per-port build parameter); null with no requested time",
+   "bd": "False rows are the ships to act on: early ones are asked to slow down, late ones trigger a berth re-plan; the share true shows whether just-in-time arrival works.",
+   "example": "true",
+   "syn": "JIT window met; arrival within RTA window",
+   "dim": true
+  },
+  {
+   "name": "absolute_error_hours",
+   "type": "DECIMAL(10,2)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Absolute difference in hours between predicted_port_arrival_at and the actual arrival (DP126 ata_at), written once the ship arrives; the only column set after issue",
+   "bd": "The observed outcome the model is judged and retrained on: mean error per horizon shows whether estimates are good enough to plan berths and slow ships down.",
+   "example": "0.85",
+   "syn": "ETA error; absolute ETA error",
+   "range": ">= 0",
+   "range_msg": "An absolute error cannot be negative"
+  }
+ ],
+ "partition_by": [
+  "issued_at"
+ ],
+ "unique": [
+  "eta_prediction_id",
+  "port_call_id",
+  "issued_at"
+ ],
+ "measures": [
+  {
+   "name": "prediction_count",
+   "agg": "count_distinct",
+   "expr": "eta_prediction_id",
+   "desc": "Distinct predictions in the selection; a call has many, one per issue."
+  },
+  {
+   "name": "port_call_count",
+   "agg": "count_distinct",
+   "expr": "port_call_id",
+   "desc": "Distinct port calls with at least one prediction in the selection."
+  },
+  {
+   "name": "mean_absolute_error_hours",
+   "agg": "avg",
+   "expr": "absolute_error_hours",
+   "desc": "Mean absolute ETA error in hours over predictions whose call has arrived; never summed."
+  },
+  {
+   "name": "median_absolute_error_hours",
+   "agg": "median",
+   "expr": "absolute_error_hours",
+   "desc": "Median absolute ETA error in hours, robust to a few calls delayed by events no model sees."
+  },
+  {
+   "name": "mean_confidence_band_hours",
+   "agg": "avg",
+   "expr": "confidence_band_hours",
+   "desc": "Mean half-width of the prediction band in hours; compared with the error to check the band is honest."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "day_ahead_mean_absolute_error_hours",
+   "desc": "Mean absolute error in hours of estimates made 20 to 28 hours before predicted arrival; the day-ahead accuracy berth planners rely on.",
+   "type": "simple",
+   "measure": "mean_absolute_error_hours",
+   "filter": "lead_time_hours >= 20 AND lead_time_hours <= 28"
+  },
+  {
+   "name": "jit_window_predictions",
+   "desc": "Predictions whose port arrival falls inside the agreed tolerance around the requested arrival time.",
+   "type": "simple",
+   "measure": "prediction_count",
+   "filter": "jit_window_flag = true"
+  },
+  {
+   "name": "predictions_with_requested_arrival",
+   "desc": "Predictions for calls where the port or terminal sent a requested arrival time, the base of the just-in-time share.",
+   "type": "simple",
+   "measure": "prediction_count",
+   "filter": "requested_arrival_at IS NOT NULL"
+  },
+  {
+   "name": "jit_window_share",
+   "desc": "Share of predictions with a requested arrival time that fall inside its tolerance; a low share means ships will wait at anchor or miss their berth slot.",
+   "type": "ratio",
+   "numerator": "jit_window_predictions",
+   "denominator": "predictions_with_requested_arrival"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "eta_berth_after_port_and_horizon_consistent",
+   "type": "accuracy",
+   "selector": "issued_at,predicted_port_arrival_at,predicted_berth_arrival_at,lead_time_hours",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "error",
+   "description": "predicted_berth_arrival_at is on or after predicted_port_arrival_at when present, and lead_time_hours equals the hours from issued_at to predicted_port_arrival_at."
+  },
+  {
+   "id": "eta_day_ahead_error_drift",
+   "type": "drift_detection",
+   "selector": "absolute_error_hours",
+   "window": "P30D",
+   "severity": "warn",
+   "description": "Day-ahead mean absolute error moving more than 25 percent from the previous 30 days without a model_version change is reviewed before planners rely on the estimates."
+  }
+ ],
+ "ai_instructions": "Many rows per call: for planning take the latest issued_at per port_call_id; never average one call's estimates. Average error and band hours, never sum them, and compare accuracy within one lead-time band. REPORTED rows are the sender's estimate, not the model's. The product holds no positions; never add AIS positions to an answer shared outside the group.",
+ "ai_questions": "What is the latest predicted arrival and berthing time for each call due at the group's terminals in the next 48 hours? | Which ships with a requested arrival time are predicted outside their just-in-time window? | What was the mean absolute error of day-ahead estimates last month, by model version?",
+ "ai_synonyms": "ETA Forecast; Predicted Arrival Estimate; Port Call ETA Forecast; Vessel ETA; Arrival Prediction"
+}

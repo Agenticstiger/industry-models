@@ -1,0 +1,316 @@
+{
+  "ref": "DP060",
+  "name": "Working Time Ledger",
+  "layer": "silver",
+  "schema_name": "time_absence",
+  "table": "working_time_ledger",
+  "domain": "Time, Attendance and Absence",
+  "domain_code": "time-absence",
+  "subdomain": "Working Time Compliance",
+  "capability": "weekly working time, 48-hour average and rest compliance per worker and employer",
+  "value_stream": "Time Counted Once",
+  "owner_team": "hr-time-absence",
+  "product_kind": "core",
+  "industry_scope": "universal",
+  "grain": "One row per worker, employing legal entity and ISO week, across every engagement the worker holds with that employer.",
+  "description": "Working time for each worker with each employer, by ISO week, across every engagement the worker holds with that employer, including agency and contractor hours from DP111. It holds hours worked, overtime, night hours, the rolling 48-hour average, daily and weekly rest breaches, individual opt-outs, derogations and a compliance status. Directive 2003/88/EC requires working time to be measured, and the Court of Justice has held the record must be kept; works councils and labour inspectors test rota plans against it.",
+  "business_value": "Without it a worker can exceed the 48-hour average across two contracts with one employer, a missed weekly rest is found only after publication, and the employer cannot prove the limits to an inspector.",
+  "criticality": "high",
+  "classification": "restricted",
+  "ai_tier": "restricted",
+  "retention": "P10Y",
+  "refresh": "daily",
+  "consumers": [
+    "hr-operations",
+    "compliance-officers",
+    "rostering-teams",
+    "ai-agents"
+  ],
+  "pii_readers": [
+    "hr-operations",
+    "compliance-officers"
+  ],
+  "standards": [
+    "Directive 2003/88/EC (Working Time Directive)",
+    "CJEU C-55/18 (CCOO, employers must measure daily working time)",
+    "ISO 8601 (week dates)"
+  ],
+  "upstream_systems": "Time and attendance (daily time records), Contractor timesheets (VMS), Absence system (absence spells), Databricks lakehouse (derived)",
+  "taxonomy_lineage": "DP052, DP111, DP051, DP056, DP001 -> DP060 -> DP086",
+  "derived": true,
+  "build_schedule": "30 3 * * *",
+  "build_desc": "Daily dbt model on Databricks that rebuilds each worker's ISO weeks with each employer from confirmed daily time records (DP052) and agency and contractor timesheets (DP111), counts overtime, night and on-call time, applies the rolling reference period and the rest rules from the working time rule set (DP056), and marks a week complete only when every day is confirmed.",
+  "consumes": [
+    [
+      "DP052",
+      "Confirmed daily working time records: the hours, night time and rest from which each week is built."
+    ],
+    [
+      "DP111",
+      "Agency and contractor timesheet lines, so the weekly hours and rest of non-employees at the user site are tested."
+    ],
+    [
+      "DP051",
+      "Approved absence spells, which are paid leave or sickness and therefore neutral in the rolling average."
+    ],
+    [
+      "DP056",
+      "Working time and fatigue rule set: the reference period, the 48-hour limit and the rest thresholds applied."
+    ],
+    [
+      "DP001",
+      "Engagement register, so that every engagement with the same employer is summed into one weekly test."
+    ]
+  ],
+  "columns": [
+    {
+      "name": "working_time_week_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "pii",
+      "desc": "Surrogate key of one worker's ISO week with one employing legal entity",
+      "bd": "One line per worker, week and employer, so a breach is traced to the week it happened and each week's rest is tested once across all contracts.",
+      "example": "WTW-7F3A9C21-2026W47",
+      "syn": "working time week key; week key",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "worker_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP005.worker_id",
+      "sens": "pii",
+      "desc": "Worker Master key (DP005) of the person whose working time is tested across all engagements with the employer",
+      "bd": "Working time limits follow the person across contracts with one employer, so the test sums every engagement rather than each one alone.",
+      "example": "WRK-7F3A9C21",
+      "syn": "worker key; person id",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "legal_entity_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP145.legal_entity_id",
+      "sens": "internal",
+      "desc": "Employing legal entity whose working time limits apply, from the Legal Entity Anchor (DP145)",
+      "bd": "Limits and derogations are read per employer, so each entity's weeks are tested against its own rule set.",
+      "example": "LE-529900T8BM49AURSDO55",
+      "syn": "employing entity; employer",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "iso_week_start",
+      "type": "DATE",
+      "req": true,
+      "tdim": true,
+      "granularity": "week",
+      "sens": "internal",
+      "desc": "Monday of the ISO 8601 week the working time falls in",
+      "bd": "The week the 48-hour average and the weekly rest are tested over, and the weekly view inspectors and works councils ask for.",
+      "example": "2026-11-23",
+      "syn": "week start; ISO week"
+    },
+    {
+      "name": "hours_worked",
+      "type": "DECIMAL(9,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Working time in the ISO week across all engagements with the employer, net of unpaid breaks, in hours",
+      "bd": "The working time the law recognises: on-call time at the workplace counts in full, so this is the figure the average is built from.",
+      "example": "46.50",
+      "syn": "working hours; weekly hours"
+    },
+    {
+      "name": "overtime_hours",
+      "type": "DECIMAL(9,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Part of hours_worked beyond the contracted hours of all engagements with the employer, in hours",
+      "bd": "Shows where extra hours are being worked, the input to overtime pay and the first sign of a rota running over its limit.",
+      "example": "6.50",
+      "syn": "overtime; extra hours"
+    },
+    {
+      "name": "night_hours",
+      "type": "DECIMAL(9,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Hours worked inside the national night period in the week, in hours",
+      "bd": "Night work carries its own average limit and health assessment duty; this is the time those tests count.",
+      "example": "8.00",
+      "syn": "night hours; night working"
+    },
+    {
+      "name": "rolling_average_weekly_hours",
+      "type": "DECIMAL(9,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Average weekly working time over the reference period ending this week, with paid leave and sickness neutral, in hours",
+      "bd": "The 48-hour average the directive limits: it shows a worker is over the limit even when no single week is, and must never be added across weeks.",
+      "example": "41.20",
+      "syn": "rolling average; average weekly hours"
+    },
+    {
+      "name": "reference_period_weeks",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Number of weeks in the averaging period applied to this week, within the limit of the rule set",
+      "bd": "Shows which averaging period applies, so a longer period under a derogation is visible on the record rather than assumed.",
+      "example": "17",
+      "syn": "averaging weeks; reference period"
+    },
+    {
+      "name": "daily_rest_breach_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "pii",
+      "desc": "Number of 24-hour periods in the week with under 11 consecutive hours of rest and no equivalent compensatory rest",
+      "bd": "Each count is a rest failure to be explained or compensated; counting them, not only flagging the week, shows repeat breaches.",
+      "example": "1",
+      "syn": "daily rest breaches; rest failures"
+    },
+    {
+      "name": "weekly_rest_breach_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "pii",
+      "desc": "True when the week, or the fourteen-day period where the rule set allows it, lacks the minimum uninterrupted weekly rest",
+      "bd": "A missing weekly rest is a serious breach; the flag stops publication of the next roster until a rest period is restored.",
+      "example": "false",
+      "syn": "weekly rest breach; no weekly rest"
+    },
+    {
+      "name": "night_work_breach_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "pii",
+      "desc": "True when a night worker's average night working time exceeds eight hours in each 24-hour period under the rule set",
+      "bd": "Protects a night worker's health: the flag sends the rota to a health check, never to a performance review.",
+      "example": "false",
+      "syn": "night limit breach; night average breach"
+    },
+    {
+      "name": "opt_out_in_force_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "pii",
+      "desc": "True when the worker has an individual agreement to exceed the 48-hour average, in force on the opt-out register",
+      "bd": "Shows which workers rely on the individual opt-out, so the 48-hour limit is tested against everyone else and the opt-out is reviewed when it ends.",
+      "example": "false",
+      "syn": "opt-out; individual agreement"
+    },
+    {
+      "name": "rule_code",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "fk": "DP122.rule_code",
+      "desc": "Rule (DP122) of the derogation applied to the week, empty when none applies; the limits tested come from DP056",
+      "bd": "Records the lawful exception, so a longer reference period or a shorter rest can be checked against the rule itself.",
+      "example": "EU-2003-88-ART17-DEROGATION",
+      "syn": "derogation rule; exception rule",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "compliance_status_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "enum": [
+        "COMPLIANT",
+        "AT_RISK",
+        "BREACH",
+        "INCOMPLETE"
+      ],
+      "sens": "pii",
+      "desc": "Working time status of the week: COMPLIANT, AT_RISK, BREACH or INCOMPLETE while days remain unconfirmed",
+      "bd": "Drives the rota owner's action: AT_RISK leaves time to change the roster before a breach happens, and no pay or rating reads it.",
+      "example": "AT_RISK",
+      "syn": "working time status; compliance state"
+    },
+    {
+      "name": "week_complete_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "True once every day of the ISO week is confirmed from the daily time records",
+      "bd": "A week with open days cannot be called compliant, so reports show it as incomplete rather than clean.",
+      "example": "true",
+      "syn": "week closed; confirmed week"
+    }
+  ],
+  "partition_by": [
+    "iso_week_start"
+  ],
+  "measures": [
+    {
+      "name": "hours_worked",
+      "agg": "sum",
+      "expr": "hours_worked",
+      "desc": "Total working time across the selected worker weeks, in hours."
+    },
+    {
+      "name": "overtime_hours",
+      "agg": "sum",
+      "expr": "overtime_hours",
+      "desc": "Total hours beyond contracted hours across the selected worker weeks, in hours."
+    },
+    {
+      "name": "night_hours",
+      "agg": "sum",
+      "expr": "night_hours",
+      "desc": "Total night working time across the selected worker weeks, in hours."
+    },
+    {
+      "name": "daily_rest_breach_count",
+      "agg": "sum",
+      "expr": "daily_rest_breach_count",
+      "desc": "Total daily rest breaches across the selected worker weeks, each a 24-hour period without compensation."
+    },
+    {
+      "name": "worker_week_count",
+      "agg": "count_distinct",
+      "expr": "working_time_week_id",
+      "desc": "Distinct worker weeks in the selection, the unit that compliance is counted in."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "weeks_in_breach",
+      "type": "simple",
+      "measure": "worker_week_count",
+      "filter": "compliance_status_code = 'BREACH'",
+      "desc": "Worker weeks in breach of a working time limit: each needs an explanation or a roster change."
+    },
+    {
+      "name": "weeks_at_risk",
+      "type": "simple",
+      "measure": "worker_week_count",
+      "filter": "compliance_status_code = 'AT_RISK'",
+      "desc": "Worker weeks at risk of a breach, the early warning that lets the roster change before the limit is passed."
+    },
+    {
+      "name": "complete_weeks",
+      "type": "simple",
+      "measure": "worker_week_count",
+      "filter": "week_complete_flag = true",
+      "desc": "Worker weeks with every day confirmed: the only weeks a compliance rate may be built on."
+    },
+    {
+      "name": "breach_share_of_complete_weeks",
+      "type": "ratio",
+      "numerator": "weeks_in_breach",
+      "denominator": "complete_weeks",
+      "desc": "Share of confirmed worker weeks that were in breach of a working time limit."
+    }
+  ],
+  "ai_instructions": "One row per worker, employer and ISO week: test averages and breaches across rows, and never add rolling averages across weeks. Count worker weeks for compliance, not rows. Weeks marked INCOMPLETE are open and must not be reported as compliant. Use status and breach flags to plan rest and roster changes; never use working time to score a person's performance or pay.",
+  "ai_questions": "How many worker weeks ended in breach of a working time limit last month, by legal entity? | Which workers are at risk of exceeding the 48-hour average in the next reference period? | What share of confirmed weeks in each team breached a working time limit this quarter?",
+  "ai_synonyms": "Working Time Compliance Ledger; Weekly Working Time; 48-Hour Average Ledger; Working Time Week"
+}

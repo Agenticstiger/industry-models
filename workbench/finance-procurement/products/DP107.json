@@ -1,0 +1,397 @@
+{
+ "ref": "DP107",
+ "name": "Payment Integrity Alert",
+ "layer": "gold",
+ "schema_name": "payables",
+ "table": "payment_integrity_alert",
+ "domain": "Accounts Payable and Expenses",
+ "domain_code": "payables",
+ "subdomain": "Payment Integrity and Expenses",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "holding suspect supplier payments for a named reviewer before money leaves",
+ "value_stream": "Pay Right, On Time",
+ "owner_team": "fin-accounts-payable",
+ "grain": "One row per integrity alert raised before payment on a supplier invoice, a payment proposal line or a payment file release, merged to its latest payment outcome and human decision; a re-raise after a decision is a new alert.",
+ "description": "Every integrity alert raised before money leaves the group: a duplicate invoice, a payee under a screening block, an unverified, shared or recently changed bank account, an undecided payee-check warning, an edit after approval, a file released by someone who changed a payee's bank details, or an unusual amount. Each row names the invoice, proposal line or release, its evidence, the value held, the payment outcome and who decided. It holds payments for a person and proves duplicates and diversions stopped.",
+ "business_value": "Without it, duplicate invoices and diverted payments surface months later in recovery audits or not at all, and the group cannot show that every held supplier payment was decided by a named person before release.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "none",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "accounts-payable-teams",
+  "treasury-teams",
+  "internal-control-teams",
+  "internal-auditors",
+  "compliance-officers"
+ ],
+ "pii_readers": [
+  "internal-control-teams",
+  "internal-auditors"
+ ],
+ "restricted_readers": [
+  "accounts-payable-teams",
+  "treasury-teams",
+  "internal-control-teams",
+  "internal-auditors",
+  "compliance-officers"
+ ],
+ "standards": [
+  "Regulation (EU) 2024/886 (instant payments, verification of payee)",
+  "Council Regulation (EU) No 269/2014 (asset freeze)",
+  "COSO Internal Control - Integrated Framework (2013)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived continuously by Spark Structured Streaming from the payables, payment hub, supplier master, screening and GRC products); the payment hub reads open alerts to hold the items",
+ "taxonomy_lineage": "DP054, DP060, DP061, DP065, DP098, DP099, DP100, DP101, DP136, DP137, DP139, DP141, DP164, DP167, DP168 -> DP107 -> DP181; payables and treasury review queues",
+ "wide_reason": "17 business columns: an alert that holds a payment must name its subject at each of three stages (invoice, proposal line, release), the test and its evidence record, the rule set or model release, the value held and the payment outcome, and the D6 trail of AI log entry, preparer, decider and decision time; without any one the alert cannot be explained or audited.",
+ "derived": true,
+ "build_sql": "INSERT INTO fp_gold.payables.payment_integrity_alert\nSELECT r.*\nFROM (\n  SELECT 'SINV' AS subject_type, i.supplier_invoice_id AS subject_key, i.changed_at AS event_at\n  FROM STREAM(fp_bronze.payables.supplier_invoices) i\n  WHERE i.current_version_flag AND i.supplier_invoice_status_code NOT IN ('REJECTED', 'CANCELLED')\n  UNION ALL\n  SELECT 'PPL', l.payment_proposal_line_id, COALESCE(l.last_edited_at, l.approved_at, current_timestamp())\n  FROM STREAM(fp_bronze.payables.supplier_payment_proposal_lines) l\n  WHERE l.proposal_line_status_code IN ('PROPOSED', 'APPROVED', 'BLOCKED')\n  UNION ALL\n  SELECT 'REL', e.payment_release_id, e.released_at\n  FROM STREAM(fp_bronze.treasury.payment_release_event) e\n  UNION ALL\n  SELECT 'AIS', a.ai_suggestion_id, a.suggested_at\n  FROM STREAM(fp_bronze.controls_audit.finance_ai_suggestion_decision_log) a\n  WHERE a.suggestion_type_code = 'ANOMALY_FLAG' AND a.target_product_ref IN ('DP098', 'DP100')\n) s,\nLATERAL evaluate_payment_integrity(s.subject_type, s.subject_key, s.event_at, 'PIA-RULES-2.3') AS r",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks. Each invoice version, live proposal line, release and model anomaly flag is tested by the integrity rule set: duplicates (DP098, DP099), screening blocks (DP141), account status and changes (DP137, DP139, DP167, DP168), payee checks (DP101), edits after approval (DP100), and releasers against bank-detail changers and screening decisions (DP060, DP065). The payment hub holds the item; every alert sent for review is logged in DP164 as an ANOMALY_FLAG entry (rule-set release as model_version), whose decision, decider and time merge back with payment states by payment_alert_id.",
+ "consumes": [
+  [
+   "DP098",
+   "Invoice versions: supplier, entity, supplier's number, dates, amount and status, for duplicate tests, the value held and the payment outcome."
+  ],
+  [
+   "DP099",
+   "Invoice lines: item, contract and billing period, to find a recurring charge billed twice for an overlapping period."
+  ],
+  [
+   "DP100",
+   "Proposal lines: payee, account, amount, approval and last-edit times and state, for edit-after-approval tests, holds and outcomes."
+  ],
+  [
+   "DP060",
+   "Instructions in each released file: payee, supplier account and amount, to find payees whose bank details a releaser changed."
+  ],
+  [
+   "DP061",
+   "Releases and blocked attempts: preparer, approvers, file fingerprints and status, for release-stage tests."
+  ],
+  [
+   "DP065",
+   "Pre-release checks per instruction and their decision times, to find files released before a flagged check was decided."
+  ],
+  [
+   "DP101",
+   "Payee checks with a warning and no decision on the account to be paid."
+  ],
+  [
+   "DP137",
+   "Account status at approval, bank country and iban_hash, for unverified accounts, one account on two suppliers, or a bank abroad."
+  ],
+  [
+   "DP139",
+   "Bank-detail changes with requester, verifier, approver and decision time, for recent or unverified changes and the changer-release test."
+  ],
+  [
+   "DP141",
+   "Open screening blocks on the supplier, its owners, account holders or payee bank."
+  ],
+  [
+   "DP167",
+   "Approval steps on bank-detail and master data changes, so every approver of a change is tested against the releasers."
+  ],
+  [
+   "DP168",
+   "Committed changes to supplier bank accounts, for switch-and-switch-back patterns and changers who also release."
+  ],
+  [
+   "DP164",
+   "Model ANOMALY_FLAG suggestions on invoices and proposal lines, and the human decision on every alert logged for review."
+  ],
+  [
+   "DP054",
+   "Daily rates that translate instructions of released files in other currencies into EUR."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "payment_alert_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PIA-[0-9]{8}-[0-9]{8}$",
+   "desc": "Alert key minted by the integrity stream: PIA-, the raise date (yyyymmdd) and an eight-digit sequence of that day; it does not encode the test, and a re-raise gets a new key",
+   "bd": "The reference the reviewer, the payment hub hold and the AI suggestion log all cite, so every held payment traces to one alert and its decision.",
+   "example": "PIA-20261130-00004127",
+   "syn": "alert id; integrity alert key"
+  },
+  {
+   "name": "alert_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "restricted",
+   "enum": [
+    "DUPLICATE_INVOICE",
+    "SCREENING_HOLD",
+    "BANK_ACCOUNT_RISK",
+    "RECENT_ACCOUNT_CHANGE",
+    "PAYEE_CHECK_WARNING",
+    "EDITED_AFTER_APPROVAL",
+    "CHANGER_RELEASED",
+    "RELEASE_CONTROL_BREACH",
+    "AMOUNT_ANOMALY"
+   ],
+   "desc": "Integrity test that raised the alert, a list this product owns; RELEASE_CONTROL_BREACH is a blocked release or one sent before a flagged DP065 check was decided; restricted as fraud and screening detail",
+   "bd": "In order: earlier invoice matched; screening block open; account unverified, shared or abroad; account changed lately; payee check undecided; edit after approval; releaser changed payee account; release breach; odd sum.",
+   "example": "DUPLICATE_INVOICE",
+   "syn": "alert type; integrity test"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP184.legal_entity_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Legal Entity Anchor (DP184) key of the entity that owes and would pay the money: DP098's buying entity, or DP061's paying entity on release alerts",
+   "bd": "Routes the alert to the entity's payables and treasury teams and lets internal control report alert volumes and value held per company.",
+   "example": "LE-529900T8BM49AURSDO55",
+   "syn": "paying entity; company"
+  },
+  {
+   "name": "supplier_id",
+   "type": "STRING",
+   "fk": "DP136.supplier_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Master (DP136) key of the supplier or payee the alert concerns; null on a release alert that covers a whole file, such as a blocked release",
+   "bd": "Brings every open alert on one supplier together, so a diversion attempt spread over several invoices is reviewed as one case.",
+   "example": "SUP-0004127",
+   "syn": "supplier; payee"
+  },
+  {
+   "name": "supplier_invoice_id",
+   "type": "STRING",
+   "fk": "DP098.supplier_invoice_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Invoices (DP098) key of the invoice alerted, or of the invoice the alerted proposal line pays; null on release alerts",
+   "bd": "The document the alert holds: a confirmed duplicate is stopped by rejecting this invoice, and its value is counted on it once.",
+   "example": "SINV-DE01-2026-000412735",
+   "syn": "supplier invoice; payables document"
+  },
+  {
+   "name": "payment_proposal_line_id",
+   "type": "STRING",
+   "fk": "DP100.payment_proposal_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Payment Proposal Lines (DP100) key of the line alerted, which the payment hub then blocks with reason INTEGRITY_ALERT; null on invoice and release alerts",
+   "bd": "The last gate before a payment file: an alert here keeps the line out of the run until a named person clears or stops it.",
+   "example": "PPL-PR-DE01-20261130-01-000412",
+   "syn": "proposal line; payment proposal item"
+  },
+  {
+   "name": "payment_release_id",
+   "type": "STRING",
+   "fk": "DP061.payment_release_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Payment Release Event (DP061) key of the release or blocked release attempt alerted; null on invoice and proposal line alerts",
+   "bd": "Ties release-stage findings, such as a file released by someone who changed a payee's bank details, to the exact file for recall and review.",
+   "example": "REL-PR-DE01-20261130-01-01",
+   "syn": "payment release; file release"
+  },
+  {
+   "name": "evidence_record_ref",
+   "type": "STRING",
+   "sens": "restricted",
+   "desc": "Key of the record the test matched, in its own product: earlier invoice (DP098), screening (DP141), bank-detail change (DP139), master change (DP168), payee check (DP101) or check (DP065)",
+   "bd": "Opens the exact evidence in one step, such as the invoice a duplicate repeats or the change a releaser approved; null on model-raised alerts, whose evidence is the DP164 entry.",
+   "example": "SINV-DE01-2026-000398112",
+   "syn": "evidence key; matched record"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Release of the integrity rule set, or of the model behind an AMOUNT_ANOMALY flag, that raised the alert, as the stream recorded it at raise time",
+   "bd": "Explains an alert against the rules that produced it and lets controls compare false-positive rates before and after a threshold change.",
+   "example": "PIA-RULES-2.3",
+   "syn": "rule set release; model release"
+  },
+  {
+   "name": "amount_at_risk_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "The value held is never negative",
+   "desc": "EUR value the alert holds: the invoice's DP098 gross_amount_eur, a proposal line's amount at its invoice's rate, or a release's DP060 instructions to the payee at the DP054 rate of the day",
+   "bd": "The payment at stake: upheld alerts whose payment was stopped give the value of duplicates and diversions prevented; an invoice with two alerts counts in each.",
+   "example": "18240.00",
+   "syn": "value at risk; amount held"
+  },
+  {
+   "name": "raised_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Time (UTC) the stream raised the alert on the event that triggered the test: an invoice version, a proposal line change, a release or a model flag; the partition key",
+   "bd": "Starts the clock on the hold: alert age shows payments kept waiting and alerts left undecided past the run they were meant to stop.",
+   "example": "2026-11-30T08:44:05Z",
+   "syn": "raised time; alert time"
+  },
+  {
+   "name": "payment_outcome_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "HELD",
+    "RELEASED",
+    "STOPPED"
+   ],
+   "desc": "Latest payment state of the alerted item, a list this product owns, from DP098, DP100, DP060 and DP061 statuses",
+   "bd": "HELD: not paid yet; RELEASED: paid or sent to the bank; STOPPED: invoice rejected or cancelled, line cancelled or release blocked. An invoice or line released while undecided broke the hold.",
+   "example": "HELD",
+   "syn": "payment outcome; hold status"
+  },
+  {
+   "name": "human_decision_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACCEPTED",
+    "MODIFIED",
+    "OVERRIDDEN",
+    "REJECTED"
+   ],
+   "desc": "Reviewer's decision on the alert, from its DP164 entry, on the canon list: ACCEPTED, MODIFIED, OVERRIDDEN or REJECTED; null while open",
+   "bd": "ACCEPTED: alert upheld; MODIFIED: upheld in part, such as a partial duplicate; OVERRIDDEN: another outcome chosen, such as a fraud referral; REJECTED: a false positive, so the payment may go.",
+   "example": "ACCEPTED",
+   "syn": "disposition; review decision"
+  },
+  {
+   "name": "ai_suggestion_id",
+   "type": "STRING",
+   "fk": "DP164.ai_suggestion_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Finance AI Suggestion Decision Log (DP164) key of the ANOMALY_FLAG entry the reviewer decided: the model's flag, or the entry the alert workbench logs for a rule alert; null until logged",
+   "bd": "Proves that a named person, not an agent, decided the alert, with the model release and confidence behind model-raised alerts.",
+   "example": "AIS-20261130-00004127",
+   "syn": "AI suggestion; decision log entry"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "regex": "^WRK-[0-9A-F]{8}$",
+   "desc": "hr-workforce worker_id (pseudonymous) of the preparer of the alerted item: the invoice's clerk (DP098), the proposal line's preparer (DP100) or the release's preparer (DP061)",
+   "bd": "Lets internal control prove that nobody cleared an alert on an invoice, line or file they prepared themselves.",
+   "example": "WRK-7F3A9C21",
+   "syn": "preparer; item preparer"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "regex": "^WRK-[0-9A-F]{8}$",
+   "desc": "hr-workforce worker_id (pseudonymous) of the person who decided the alert (DP164 decided_by_worker_id); never the preparer and never an AI agent; null while open",
+   "bd": "The accountable reviewer: auditors sample decisions by person, and one person clearing many alerts on one supplier is itself a fraud signal.",
+   "example": "WRK-2B81E4D7",
+   "syn": "reviewer; decider"
+  },
+  {
+   "name": "decided_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the reviewer's decision was recorded (DP164 decided_at); null while the alert is open",
+   "bd": "Shows how long a payment was held for review and whether the decision came before the item was paid or released.",
+   "example": "2026-11-30T10:12:31Z",
+   "syn": "decision time; cleared at"
+  }
+ ],
+ "partition_by": [
+  "raised_at"
+ ],
+ "measures": [
+  {
+   "name": "alert_count",
+   "agg": "count_distinct",
+   "expr": "payment_alert_id",
+   "desc": "Count of distinct alerts in the selection."
+  },
+  {
+   "name": "alerted_invoice_count",
+   "agg": "count_distinct",
+   "expr": "supplier_invoice_id",
+   "desc": "Count of distinct supplier invoices with at least one alert in the selection."
+  },
+  {
+   "name": "amount_at_risk_total_eur",
+   "agg": "sum",
+   "expr": "amount_at_risk_eur",
+   "desc": "Value held by the selected alerts in EUR; an invoice with two alerts counts twice, so read one alert type at a time for value prevented."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "prevented_duplicate_payment_eur",
+   "desc": "Value of payments stopped on upheld duplicate-invoice alerts, in euro; the duplicate payment pool kept apart from diversions, which other use cases value.",
+   "type": "simple",
+   "measure": "amount_at_risk_total_eur",
+   "filter": "alert_type_code = 'DUPLICATE_INVOICE' AND human_decision_code IN ('ACCEPTED', 'MODIFIED') AND payment_outcome_code = 'STOPPED'"
+  },
+  {
+   "name": "released_while_open_count",
+   "type": "simple",
+   "measure": "alert_count",
+   "filter": "human_decision_code IS NULL AND payment_outcome_code = 'RELEASED' AND payment_release_id IS NULL",
+   "desc": "Invoice and proposal line alerts whose payment went out with no decision: breaches of the hold, target zero."
+  },
+  {
+   "name": "prevented_payment_eur",
+   "type": "simple",
+   "measure": "amount_at_risk_total_eur",
+   "filter": "human_decision_code IN ('ACCEPTED', 'MODIFIED') AND payment_outcome_code = 'STOPPED'",
+   "desc": "Value of payments stopped on upheld alerts: duplicates and diversions prevented, the use cases' proof of value."
+  },
+  {
+   "name": "false_positive_alert_count",
+   "type": "simple",
+   "measure": "alert_count",
+   "filter": "human_decision_code = 'REJECTED'",
+   "desc": "Alerts a reviewer rejected as false positives; over decided alerts it tunes the rule set."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "payment_alert_decider_not_preparer",
+   "type": "accuracy",
+   "selector": "human_decision_code,prepared_by_worker_id,approved_by_worker_id,decided_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every decided alert carries approved_by_worker_id and decided_at, and the decider differs from prepared_by_worker_id; nobody clears an alert on an item they prepared, and no AI agent decides one."
+  },
+  {
+   "id": "payment_alert_holds_until_decided",
+   "type": "accuracy",
+   "selector": "payment_outcome_code,human_decision_code,payment_release_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "No invoice or proposal line alert (payment_release_id null) is RELEASED while human_decision_code is null or ACCEPTED; an alert holds the payment until a named person decides, and an upheld alert stops it."
+  }
+ ],
+ "ai_instructions": "ai_tier none: no AI agent reads this product; an alert names a supplier, invoice or person under fraud or screening suspicion, and disclosure could tip off. Agents see a held item only as a DP100 line BLOCKED for INTEGRITY_ALERT. Named readers count distinct payment_alert_id; value prevented is amount_at_risk_eur of ACCEPTED or MODIFIED alerts STOPPED. A named person decides every alert.",
+ "ai_questions": "How many alerts are still holding a payment at each entity, and how long have they waited? | What value of supplier payments did upheld alerts stop in November 2026? | How many alerts decided last month were rejected as false positives?",
+ "ai_synonyms": "Payment Integrity Alerts; Duplicate Payment Alerts; Payment Fraud Alerts; Payment Hold Queue"
+}

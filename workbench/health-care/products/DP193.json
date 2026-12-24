@@ -1,0 +1,297 @@
+{
+ "ref": "DP193",
+ "name": "Imaging Reporting Backlog",
+ "layer": "gold",
+ "schema_name": "diagnostics",
+ "table": "imaging_reporting_backlog",
+ "domain": "Laboratory, Imaging and Pathology",
+ "domain_code": "diagnostics",
+ "subdomain": "Diagnostic Performance and Capacity",
+ "capability": "daily count and age of performed imaging examinations without a final report",
+ "value_stream": "Diagnose Fast and Right",
+ "owner_team": "hc-diagnostics",
+ "grain": "One row per performing site, modality, examination priority, patient source and daily snapshot date (local calendar day) of performed examinations without a final report.",
+ "description": "Daily snapshot of imaging examinations that were performed but have no final radiology report, by performing site, modality, priority and patient source, with how long each has waited since acquisition ended. An examination is unreported until a FINAL version is signed. The snapshot also counts the queue held by outsourced reporters and the urgent studies an AI triage tool flagged that no reader has yet signed. Built nightly from examinations, report versions, AI results, orders and encounters.",
+ "business_value": "Without a daily count of unreported scans, examinations age unseen past seven and twenty-eight days, outsourced reporting spend is not tied to the queue it clears, and urgent scans an AI tool flagged can sit unread for days.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "radiology-teams",
+  "capacity-planners",
+  "emergency-department-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "DICOM modality codes",
+  "HL7 FHIR R5 DiagnosticReport"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from imaging examinations, radiology report versions, AI imaging results, clinical orders, encounters and the organisation and location registers)",
+ "taxonomy_lineage": "DP182, DP183, DP174, DP170, DP028, DP001, DP006 -> DP193 -> imaging reporting backlog control and AI triage review",
+ "sectors": [
+  "diagnostics",
+  "hospitals",
+  "emergency"
+ ],
+ "derived": true,
+ "build_schedule": "30 6 * * *",
+ "build_desc": "Nightly dbt model on Databricks that takes each current DP182 examination in state COMPLETED, marks it unreported when no DP183 version is FINAL, ages it from examination_completed_at, and sets its patient source from the DP170 order's DP028 encounter class (with no encounter, PRIMARY_CARE when the requesting organisation is a primary care centre, else OTHER). It counts per performing site, modality, priority, source and day, and adds the outsourced reporter and urgent AI flags.",
+ "consumes": [
+  [
+   "DP182",
+   "Completed imaging examinations, with modality, vetted priority, performing site and acquisition end: the population and the age of each unreported study."
+  ],
+  [
+   "DP183",
+   "Current report versions: an examination with no FINAL version is unreported, and the latest version's reporting source marks outsourced work."
+  ],
+  [
+   "DP174",
+   "AI triage outputs per examination: the urgent flag on studies that are still unreported."
+  ],
+  [
+   "DP170",
+   "Orders with their encounter and requesting location: the encounter sets the patient source."
+  ],
+  [
+   "DP028",
+   "Encounter class (EMER, IMP, AMB and others): sets the patient source."
+  ],
+  [
+   "DP001",
+   "Requesting location, to find the organisation of a direct primary care request."
+  ],
+  [
+   "DP006",
+   "Organisation type of the requesting organisation, to recognise a primary care centre."
+  ]
+ ],
+ "unique": [
+  "reporting_backlog_snapshot_id",
+  "snapshot_date",
+  "performing_organisation_id",
+  "modality",
+  "examination_priority",
+  "patient_source"
+ ],
+ "partition_by": [
+  "snapshot_date"
+ ],
+ "columns": [
+  {
+   "name": "reporting_backlog_snapshot_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Key of one snapshot row, built from snapshot_date, performing_organisation_id, modality, examination_priority and patient_source; owned by this product",
+   "bd": "One reference per site, modality, priority, source and day, so a restated day replaces its own rows and every report quotes the same figures.",
+   "example": "BKL-20261123-ORG-000147-CT-URGENT-EMERGENCY_DEPARTMENT",
+   "syn": "backlog row id; snapshot key",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^BKL-[0-9]{8}-ORG-[0-9]{6}-[A-Z]{2,4}-(ROUTINE|URGENT|ASAP|STAT)-(EMERGENCY_DEPARTMENT|INPATIENT|OUTPATIENT|COMMUNITY|PRIMARY_CARE|OTHER)$"
+  },
+  {
+   "name": "snapshot_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Local calendar day of the end-of-day snapshot the counts describe, in the health system's time zone",
+   "bd": "Dates the queue the way the reporting teams review it: each morning's backlog is the count at the end of the previous day.",
+   "example": "2026-11-23",
+   "syn": "snapshot day; backlog date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "performing_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Organisation Register (DP006) key of the imaging site that performed the examinations (DP182 performing_organisation_id); an outside provider for outsourced scanning",
+   "bd": "Names the site whose reporting queue this is, so the system's own backlog is separated from outsourced scanning.",
+   "example": "ORG-000147",
+   "syn": "performing site; imaging site",
+   "fk": "DP006.organisation_id",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "dim": true
+  },
+  {
+   "name": "modality",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "DICOM Modality (0008,0060) of the examination (CT, MR, US, DX, MG, NM, PT, XA, RF and others), as the RIS holds it",
+   "bd": "Groups the queue by imaging type, so CT and MR backlogs, which carry different report targets, are read separately.",
+   "example": "CT",
+   "syn": "imaging modality; modality code",
+   "dim": true,
+   "regex": "^[A-Z]{2,4}$"
+  },
+  {
+   "name": "examination_priority",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Vetted priority of the examination (ROUTINE, URGENT, ASAP, STAT), as in DP182 examination_priority",
+   "bd": "Sets the reporting target each unreported study is aged against, so an urgent study is never hidden in the routine count.",
+   "example": "URGENT",
+   "syn": "vetted priority; urgency",
+   "dim": true,
+   "enum": [
+    "ROUTINE",
+    "URGENT",
+    "ASAP",
+    "STAT"
+   ]
+  },
+  {
+   "name": "patient_source",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "From the order's DP028 encounter class: EMER is EMERGENCY_DEPARTMENT; IMP, SS, OBSENC INPATIENT; AMB, VR, PRENC OUTPATIENT; HH COMMUNITY; FLD OTHER. No encounter: PRIMARY_CARE at a primary care centre, else OTHER",
+   "bd": "Separates the emergency department, whose decisions wait on the report, from wards, clinics and general practice, so each source sees its own backlog.",
+   "example": "EMERGENCY_DEPARTMENT",
+   "syn": "patient source; requesting setting",
+   "dim": true,
+   "enum": [
+    "EMERGENCY_DEPARTMENT",
+    "INPATIENT",
+    "OUTPATIENT",
+    "COMMUNITY",
+    "PRIMARY_CARE",
+    "OTHER"
+   ]
+  },
+  {
+   "name": "unreported_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Performed examinations on the snapshot day with no FINAL report version yet, as a count of examinations",
+   "bd": "The size of the queue: the number of studies whose images are acquired and whose answer has not reached the requester.",
+   "example": "34",
+   "syn": "unreported examinations; reporting queue"
+  },
+  {
+   "name": "aged_over_7d_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Unreported examinations whose acquisition ended more than seven days before the snapshot day",
+   "bd": "Shows queue ageing against the seven-day mark, the point where a report is treated as overdue for a routine study.",
+   "example": "9",
+   "syn": "over seven days; aged backlog"
+  },
+  {
+   "name": "aged_over_28d_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Unreported examinations whose acquisition ended more than 28 days before the snapshot day",
+   "bd": "The hidden risk: studies this old are the ones a clinician may have stopped waiting for, so they are reviewed by name in the backlog meeting.",
+   "example": "2",
+   "syn": "over 28 days; long-aged backlog"
+  },
+  {
+   "name": "oldest_unreported_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Age in whole days of the oldest unreported examination in the row on the snapshot day",
+   "bd": "Shows the worst case in a row, which a count hides; it is never added across rows.",
+   "example": "41",
+   "syn": "oldest study age; maximum wait"
+  },
+  {
+   "name": "outsourced_in_progress_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Unreported examinations whose latest report version is a PRELIMINARY or other non-final version from an OUTSOURCED reporter",
+   "bd": "Shows how much of the queue is already with an outside reporter, the part outsourcing spend is buying down.",
+   "example": "12",
+   "syn": "outsourced queue; outsourced reporting in progress"
+  },
+  {
+   "name": "ai_flagged_urgent_unreported_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Unreported examinations whose latest AI triage output flagged the study URGENT",
+   "bd": "Shows urgent studies an AI tool identified that no reader has signed; they should be read first.",
+   "example": "3",
+   "syn": "AI urgent unreported; AI-flagged backlog"
+  }
+ ],
+ "measures": [
+  {
+   "name": "unreported_examination_count",
+   "agg": "sum",
+   "expr": "unreported_count",
+   "non_additive": true,
+   "desc": "Unreported examinations in the selection on a snapshot day; a stock, so it is never added across days."
+  },
+  {
+   "name": "aged_over_28d_examination_count",
+   "agg": "sum",
+   "expr": "aged_over_28d_count",
+   "non_additive": true,
+   "desc": "Unreported examinations older than 28 days in the selection on a snapshot day."
+  },
+  {
+   "name": "outsourced_in_progress_examination_count",
+   "agg": "sum",
+   "expr": "outsourced_in_progress_count",
+   "non_additive": true,
+   "desc": "Unreported examinations already with an outsourced reporter in the selection on a snapshot day."
+  },
+  {
+   "name": "worst_oldest_unreported_days",
+   "agg": "max",
+   "expr": "oldest_unreported_days",
+   "desc": "Highest oldest-study age in the selection; ages are never added or averaged."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "aged_over_28d_share",
+   "type": "ratio",
+   "numerator": "aged_over_28d_examination_count",
+   "denominator": "unreported_examination_count",
+   "desc": "Share of the unreported queue older than 28 days, by site, modality and day; the ageing mix the backlog meeting reads."
+  },
+  {
+   "name": "urgent_unreported_backlog",
+   "type": "simple",
+   "measure": "unreported_examination_count",
+   "filter": "examination_priority IN ('URGENT', 'ASAP', 'STAT')",
+   "desc": "Unreported urgent, ASAP and STAT examinations on the snapshot day; the queue that must clear first."
+  },
+  {
+   "name": "outsourced_backlog_share",
+   "type": "ratio",
+   "numerator": "outsourced_in_progress_examination_count",
+   "denominator": "unreported_examination_count",
+   "desc": "Share of the unreported queue already with an outsourced reporter; the measure outsourcing contracts are sized against."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "imaging_reporting_backlog_age_order",
+   "type": "accuracy",
+   "selector": "unreported_count,aged_over_7d_count,aged_over_28d_count,ai_flagged_urgent_unreported_count,outsourced_in_progress_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Within each row aged_over_28d_count <= aged_over_7d_count <= unreported_count, and the AI-flagged and outsourced counts never exceed unreported_count, so ageing never overstates the queue."
+  }
+ ],
+ "ai_instructions": "Daily snapshot, one row per site, modality, priority, patient source and snapshot_date. Use the row for the day you need; never add unreported counts across dates, because a backlog is a stock. Read aged_over_28d_share for the ageing mix. Rows count examinations, not patients, and hold no person.",
+ "ai_questions": "How many CT and MR examinations at each site had no final report on 15 November 2026, and how many were older than 28 days? | How many urgent, ASAP or STAT examinations were unreported at the end of 20 November 2026, by performing site? | How many unreported examinations were with an outsourced reporter on 1 November 2026?",
+ "ai_synonyms": "Reporting Backlog; Unreported Scans; Radiology Reporting Queue"
+}

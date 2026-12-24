@@ -1,0 +1,889 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP050 | Voyage Operations and Performance
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.voyage_operations.voyage_days_ledger (Delta)
+# Lineage   : Voyage management and fleet ship reporting, DP032, DP035, DP044, DP046, DP048, DP069, DP126 -> DP050 -> voyage results (DP047), port waiting and voyage margin reviews; also read by DP055
+# Grain     : One row per activity period of one voyage: a continuous stretch of time in one activity (sea passage, manoeuvring, at anchor, drifting, alongside, ship-to-ship, canal waiting or transit, bunkering or other non-cargo call), split again where the laden state or off-hire changes
+# Standards : ITPCO Port Information Manual 3.01; IMO DCS, MARPOL Annex VI reg. 27 (MEPC.385(81))
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_voyage_operations.voyage_days_ledger_v1
+name: Voyage Days Ledger
+description: 'The time ledger of each voyage: its span cut into consecutive, non-overlapping periods of one activity,
+  from commencement to completion, each with start, end and hours, laden or ballast state, the leg, port call, canal
+  transit or off-hire period it belongs to, and the fuel burnt in it. Built from ship reports and port call timestamps,
+  it gives voyage results, port waiting reviews and off-hire checks one agreed split of sea, port and waiting time.'
+domain: Voyage Operations and Performance
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- voyage-operations
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp050
+  taxonomy-domain: voyage_operations
+  industry: shipping-logistics
+  layer: silver
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-voyage
+  business-value: Without one split of each voyage's time, voyage results, off-hire checks and port waiting reviews
+    each cut sea, port and waiting days their own way, so time at anchor is never priced and the time-charter equivalent
+    per day cannot be trusted.
+  grain: 'One row per activity period of one voyage: a continuous stretch of time in one activity (sea passage,
+    manoeuvring, at anchor, drifting, alongside, ship-to-ship, canal waiting or transit, bunkering or other non-cargo
+    call), split again where the laden...'
+  consumers: vessel-operators, voyage-performance-analysts, post-fixture-operators, finance-controllers, ai-agents
+  generated-by: industry-models
+  standards: ITPCO Port Information Manual 3.01; IMO DCS, MARPOL Annex VI reg. 27 (MEPC.385(81))
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-voyage
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-voyage'
+    oncall: sl-voyage-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Voyage Operations and Performance
+    subdomain: Voyage Master and Legs
+    businessCapability: one agreed split of each voyage's time into sea, port, waiting and off-hire
+    valueStream: Fleet
+exposes:
+- exposeId: voyage_days_ledger
+  title: Voyage Days Ledger
+  description: 'Without one split of each voyage''s time, voyage results, off-hire checks and port waiting reviews
+    each cut sea, port and waiting days their own way, so time at anchor is never priced and the time-charter equivalent
+    per day cannot be trusted. Grain: One row per activity period of one voyage: a continuous stretch of time in
+    one activity (sea passage, manoeuvring, at anchor, drifting, alongside, ship-to-ship, canal waiting or transit,
+    bunkering or other non-cargo call), split again where the laden state or off-hire changes'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - voyage-operations
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: internal
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: voyage_operations
+      table: voyage_days_ledger
+      region: eu-central-1
+      partitionBy:
+      - period_start_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: days_ledger_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one activity period of one voyage, minted by the build and kept while
+        the period's start and activity stay the same; format VDL plus eight digits
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Days Ledger ID
+      businessDefinition: The reference a voyage result, an off-hire check or a waiting review cites for a stretch
+        of time, so no hour is counted in two activities.
+      validationRules:
+      - type: regex
+        constraint: ^VDL-[0-9]{8}$
+        message: Value must match pattern ^VDL-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: VDL-00412771
+        synonyms: ledger period id; activity period key
+    - name: voyage_id
+      type: STRING
+      required: true
+      description: Voyage Register (DP032) key of the voyage the period belongs to
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Voyage ID
+      businessDefinition: Every hour of the voyage sits in exactly one period, so the ledger's hours add up to the
+        voyage's span from commencement to completion.
+      tags:
+      - foreign-key
+      labels:
+        example: VOY-0004127
+        synonyms: voyage key
+        references: bronze.sl_voyage_operations.voyage_register_v1.voyage_id
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Vessel Register (DP001) key of the ship whose time the period records
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: Keeps each ship's time its own, so waiting and off-hire hours add up per ship across voyages
+        and a ship is never in two activities at once.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: ship id; vessel key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: leg_id
+      type: STRING
+      required: false
+      description: Voyage Leg Register (DP046) key of the leg a period at sea lies on (SEA_PASSAGE, or DRIFTING
+        with no call); null for periods attached to a port call
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Leg ID
+      businessDefinition: Ties sea time to the leg's distance, cargo and EU scope, so speed and emissions per leg
+        use the same hours as the voyage result.
+      tags:
+      - foreign-key
+      labels:
+        example: VLG-0004127-01
+        synonyms: leg key
+        references: silver.sl_voyage_operations.voyage_leg_register_v1.leg_id
+    - name: port_call_id
+      type: STRING
+      required: false
+      description: 'Port Call Register (DP126) key of the call the period belongs to: waiting for, manoeuvring in
+        or alongside at that port, or a canal call; null at sea between calls'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Port Call ID
+      businessDefinition: Gives each call its waiting, manoeuvring and berth hours, the split that port waiting
+        reviews and laytime checks start from.
+      tags:
+      - foreign-key
+      labels:
+        example: PC-2026-0004127
+        synonyms: port call key; call id
+        references: bronze.sl_ports_terminals.port_call_register_v1.port_call_id
+    - name: transit_id
+      type: STRING
+      required: false
+      description: Route and Transit Record (DP048) key of the canal transit a CANAL_WAITING or CANAL_TRANSIT period
+        belongs to, or of the area passage a sea period falls in; null otherwise
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Transit ID
+      businessDefinition: Lets canal waiting and the hours spent inside a war-risk area be read per passage, the
+        base for convoy planning and per-day security costs.
+      tags:
+      - foreign-key
+      labels:
+        example: ATR-00412771
+        synonyms: transit key; passage id
+        references: silver.sl_voyage_operations.route_and_transit_record_v1.transit_id
+    - name: off_hire_id
+      type: STRING
+      required: false
+      description: Off-Hire Event Register (DP069) key of the off-hire period this period falls in; periods are
+        split at off-hire start and end; null while on hire
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Off Hire ID
+      businessDefinition: Off-hire time keeps its physical activity, so a breakdown at anchor counts both as waiting
+        and as hire deducted, and hire statements can be checked hour by hour.
+      tags:
+      - foreign-key
+      labels:
+        example: OFH-2026-000412771
+        synonyms: off-hire key; off-hire period
+        references: silver.sl_chartering_commercial.off_hire_event_register_v1.off_hire_id
+    - name: voyage_activity_code
+      type: STRING
+      required: true
+      description: What the ship did in the period, a list this product owns, set from report types, call times
+        and call purpose; a whole bunkering-only or crew, repair or shelter call takes its call class
+      sensitivity: none
+      businessName: Voyage Activity Code
+      businessDefinition: SEA_PASSAGE full away; MANOEUVRING pilotage and shifting; AT_ANCHOR, DRIFTING waiting;
+        AT_BERTH alongside; SHIP_TO_SHIP transfer; CANAL_WAITING; CANAL_TRANSIT; BUNKERING_CALL; OTHER_NON_CARGO_CALL.
+      validationRules:
+      - type: enum
+        constraint: SEA_PASSAGE,MANOEUVRING,AT_ANCHOR,DRIFTING,AT_BERTH,SHIP_TO_SHIP,CANAL_WAITING,CANAL_TRANSIT,BUNKERING_CALL,OTHER_NON_CARGO_CALL
+        message: 'Value must be one of: SEA_PASSAGE, MANOEUVRING, AT_ANCHOR, DRIFTING, AT_BERTH, SHIP_TO_SHIP, CANAL_WAITING,
+          CANAL_TRANSIT, BUNKERING_CALL, OTHER_NON_CARGO_CALL'
+      tags:
+      - dimension
+      labels:
+        example: AT_ANCHOR
+        synonyms: activity; voyage activity
+    - name: period_start_at
+      type: TIMESTAMP
+      required: true
+      description: 'Start (UTC) of the period: the time of the boundary event that opened it, a ship report, a call
+        timestamp, a canal or area entry or exit, or an off-hire start or end'
+      sensitivity: internal
+      businessName: Period Start At
+      businessDefinition: Orders the periods of a voyage; each period starts when the previous one ends, so the
+        ledger has no gaps and no overlaps.
+      labels:
+        example: '2026-11-29T23:40:00Z'
+        synonyms: period start; from time
+    - name: period_end_at
+      type: TIMESTAMP
+      required: false
+      description: End (UTC) of the period, equal to the start of the voyage's next period or to its completion;
+        null for the period in progress
+      sensitivity: internal
+      businessName: Period End At
+      businessDefinition: Closes the period; an open period is the ship's current activity, which operators read
+        to see who is waiting at anchor now.
+      labels:
+        example: '2026-11-30T05:50:00Z'
+        synonyms: period end; to time
+    - name: period_start_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of period_start_at, the business as-of date of the period and its partition
+        key
+      sensitivity: none
+      businessName: Period Start Date
+      businessDefinition: Places each period in the day, month and reporting year it starts in, for monthly waiting
+        reviews and annual hours under way.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-29'
+        synonyms: period date; activity date
+    - name: period_hours
+      type: DECIMAL(10,2)
+      required: false
+      description: Length of the period in hours, period_end_at minus period_start_at; null while the period is
+        open
+      sensitivity: internal
+      businessName: Period Hours
+      businessDefinition: Summed by activity it gives sea, port and waiting time per voyage, port or ship; divided
+        by 24 it gives the voyage days a time-charter equivalent is spread over.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A period cannot have negative length
+      labels:
+        example: '6.17'
+        synonyms: hours; period length
+    - name: laden_flag
+      type: BOOLEAN
+      required: true
+      description: True when the ship had cargo on board in the period, from the leg (DP046) at sea and the ship
+        reports' cargo on board in port; false in ballast
+      sensitivity: internal
+      businessName: Laden Flag
+      businessDefinition: Splits laden from ballast time, which charter speed warranties, ballast legs in voyage
+        estimates and the voyage's earning days all treat apart.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: laden; laden or ballast
+    - name: fuel_consumed_t
+      type: DECIMAL(12,2)
+      required: false
+      description: Tonnes of fuel burnt in the period, all fuel types and consumers, from the ship report fuel lines
+        (DP044) of the reports inside it; null where no report bounds the period
+      sensitivity: internal
+      businessName: Fuel Consumed T
+      businessDefinition: 'Prices the time: fuel burnt at anchor or drifting is what a just-in-time arrival would
+        save, and fuel burnt off-hire is settled as the charter''s off-hire clause says.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Consumption cannot be negative
+      labels:
+        example: '4.80'
+        synonyms: fuel burnt; period fuel
+    - name: period_source_code
+      type: STRING
+      required: true
+      description: Source of the boundary event that opened the period, a list this product owns
+      sensitivity: none
+      businessName: Period Source Code
+      businessDefinition: SHIP_REPORT a report from the ship (DP035); PORT_TIMESTAMP a call time (DP126); TRANSIT_RECORD
+        a canal or area entry or exit (DP048); OFF_HIRE_RECORD an off-hire start or end (DP069).
+      validationRules:
+      - type: enum
+        constraint: SHIP_REPORT,PORT_TIMESTAMP,TRANSIT_RECORD,OFF_HIRE_RECORD
+        message: 'Value must be one of: SHIP_REPORT, PORT_TIMESTAMP, TRANSIT_RECORD, OFF_HIRE_RECORD'
+      tags:
+      - dimension
+      labels:
+        example: SHIP_REPORT
+        synonyms: boundary source; period source
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: voyage_days_ledger_key_unique
+        type: uniqueness
+        selector: days_ledger_id,vessel_id,period_start_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (days_ledger_id, vessel_id, period_start_at) must be unique per record.
+      - id: voyage_days_ledger_required_complete
+        type: completeness
+        selector: voyage_id,vessel_id,voyage_activity_code,period_start_at,period_start_date,laden_flag,period_source_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: voyage_days_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: voyage_days_ledger_days_ledger_id_valid
+        type: valid_values
+        selector: days_ledger_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VDL-[0-9]{8}$.
+      - id: voyage_days_ledger_voyage_activity_code_valid
+        type: valid_values
+        selector: voyage_activity_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SEA_PASSAGE, MANOEUVRING, AT_ANCHOR, DRIFTING, AT_BERTH, SHIP_TO_SHIP,
+          CANAL_WAITING, CANAL_TRANSIT, BUNKERING_CALL, OTHER_NON_CARGO_CALL.'
+      - id: voyage_days_ledger_period_source_code_valid
+        type: valid_values
+        selector: period_source_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SHIP_REPORT, PORT_TIMESTAMP, TRANSIT_RECORD, OFF_HIRE_RECORD.'
+      - id: voyage_days_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: voyage_days_ledger_voyage_id_ref
+        type: valid_values
+        selector: voyage_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null voyage_id must exist in Voyage Register (DP032).
+      - id: voyage_days_ledger_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      - id: voyage_days_ledger_leg_id_ref
+        type: valid_values
+        selector: leg_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null leg_id must exist in Voyage Leg Register (DP046).
+      - id: voyage_days_ledger_port_call_id_ref
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null port_call_id must exist in Port Call Register (DP126).
+      - id: voyage_days_ledger_transit_id_ref
+        type: valid_values
+        selector: transit_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null transit_id must exist in Route and Transit Record (DP048).
+      - id: voyage_days_ledger_off_hire_id_ref
+        type: valid_values
+        selector: off_hire_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null off_hire_id must exist in Off-Hire Event Register (DP069).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-voyage
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-vessel-operators
+      - group:sl-voyage-performance-analysts
+      - group:sl-post-fixture-operators
+      - group:sl-finance-controllers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-voyage_operations-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: One agreed split of each voyage's time into sea, port, waiting and off-hire within the
+        Voyage Operations and Performance domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: voyage_days_ledger_semantic_model
+    description: 'Business semantics of Voyage Days Ledger (DP050) for analysts, BI tools and AI agents. Grain:
+      One row per activity period of one voyage: a continuous stretch of time in one activity (sea passage, manoeuvring,
+      at anchor, drifting, alongside, ship-to-ship, canal waiting or transit, bunkering or other non-cargo call),
+      split again where the laden state or off-hire changes Exports to an Open Semantic Interchange (Apache Ossie
+      0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: period_start_date
+    entities:
+    - name: days_ledger_id
+      type: primary
+      expr: days_ledger_id
+      description: 'Primary key. One row per activity period of one voyage: a continuous stretch of time in one
+        activity (sea passage, manoeuvring, at anchor, drifting, alongside, ship-to-ship, canal waiting or transit,
+        bunkering or other non-cargo call), split again where the laden state or off-hire changes'
+    - name: voyage_id
+      type: foreign
+      expr: voyage_id
+      description: References Voyage Register (DP032); joins to its primary entity of the same name. Voyage Register
+        (DP032) key of the voyage the period belongs to
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Vessel Register
+        (DP001) key of the ship whose time the period records
+    - name: leg_id
+      type: foreign
+      expr: leg_id
+      description: References Voyage Leg Register (DP046); joins to its primary entity of the same name. Voyage
+        Leg Register (DP046) key of the leg a period at sea lies on (SEA_PASSAGE, or DRIFTING with no call); null
+        for periods attached to a port call
+    - name: port_call_id
+      type: foreign
+      expr: port_call_id
+      description: 'References Port Call Register (DP126); joins to its primary entity of the same name. Port Call
+        Register (DP126) key of the call the period belongs to: waiting for, manoeuvring in or alongside at that
+        port, or a canal call; null at sea between calls'
+    - name: transit_id
+      type: foreign
+      expr: transit_id
+      description: References Route and Transit Record (DP048); joins to its primary entity of the same name. Route
+        and Transit Record (DP048) key of the canal transit a CANAL_WAITING or CANAL_TRANSIT period belongs to,
+        or of the area passage a sea period falls in; null otherwise
+    - name: off_hire_id
+      type: foreign
+      expr: off_hire_id
+      description: References Off-Hire Event Register (DP069); joins to its primary entity of the same name. Off-Hire
+        Event Register (DP069) key of the off-hire period this period falls in; periods are split at off-hire start
+        and end; null while on hire
+    dimensions:
+    - name: voyage_activity_code
+      type: categorical
+      expr: voyage_activity_code
+      description: What the ship did in the period, a list this product owns, set from report types, call times
+        and call purpose; a whole bunkering-only or crew, repair or shelter call takes its call class
+    - name: period_start_date
+      type: time
+      expr: period_start_date
+      description: Calendar date (UTC) of period_start_at, the business as-of date of the period and its partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: laden_flag
+      type: categorical
+      expr: laden_flag
+      description: True when the ship had cargo on board in the period, from the leg (DP046) at sea and the ship
+        reports' cargo on board in port; false in ballast
+    - name: period_source_code
+      type: categorical
+      expr: period_source_code
+      description: Source of the boundary event that opened the period, a list this product owns
+    measures:
+    - name: ledger_period_count
+      description: Count of distinct activity periods in the selection.
+      agg: count_distinct
+      expr: days_ledger_id
+      createMetric: false
+      aggTimeDimension: period_start_date
+    - name: activity_hours
+      description: Total hours of the selected closed periods; periods never overlap, so the sum is real time.
+      agg: sum
+      expr: period_hours
+      createMetric: false
+      aggTimeDimension: period_start_date
+    - name: activity_fuel_t
+      description: Total tonnes of fuel burnt in the selected periods, all fuel types and consumers.
+      agg: sum
+      expr: fuel_consumed_t
+      createMetric: false
+      aggTimeDimension: period_start_date
+    metrics:
+    - name: port_waiting_hours
+      description: Hours ships spent at anchor or drifting while waiting for a port call; the time a just-in-time
+        arrival or a slower approach would turn into fuel saved.
+      type: simple
+      measure: activity_hours
+      filter: voyage_activity_code IN ('AT_ANCHOR', 'DRIFTING') AND port_call_id IS NOT NULL
+      owner: sl-voyage
+    - name: port_waiting_fuel_t
+      description: Tonnes of fuel burnt at anchor or drifting while waiting for a port call, the fuel the port waiting
+        use case values.
+      type: simple
+      measure: activity_fuel_t
+      filter: voyage_activity_code IN ('AT_ANCHOR', 'DRIFTING') AND port_call_id IS NOT NULL
+      owner: sl-voyage
+    - name: port_waiting_share
+      description: Share of voyage time spent waiting for port calls; a rising share on a trade is the case for
+        berth-window agreements and speed changes.
+      type: ratio
+      numerator: port_waiting_hours
+      denominator: activity_hours
+      owner: sl-voyage
+    - name: off_hire_hours
+      description: Hours that fall in an off-hire period, by activity; they must agree with the deductible hours
+        on the hire statement.
+      type: simple
+      measure: activity_hours
+      filter: off_hire_id IS NOT NULL
+      owner: sl-voyage
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per activity period of one voyage: a continuous stretch of time in one activity (sea passage,
+        manoeuvring, at anchor, drifting, alongside, ship-to-ship, canal waiting or transit, bunkering or other
+        non-cargo call), split again where the laden state or off-hire changes'
+      ai-instructions: 'Periods of a voyage are consecutive and never overlap, so period_hours sums to voyage time;
+        divide by 24 for days. Port waiting is AT_ANCHOR or DRIFTING with a port_call_id. Off-hire periods keep
+        their physical activity: filter on off_hire_id to count them. The open period has no end or hours. fuel_consumed_t
+        is null where reports do not bound a period, so state coverage.'
+      ai-example-questions: How many hours did voyage VOY-0004127 spend waiting at anchor for its calls, and how
+        much fuel did it burn there? | What share of voyage time did each ship spend waiting at anchor or drifting
+        in November 2026? | How many off-hire hours fell on ballast periods last quarter, by ship?
+      ai-synonyms: Voyage Time Ledger; Voyage Activity Log; Sea and Port Days; Voyage Time Split
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp050_voyage_days_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: bronze.sl_voyage_operations.ship_report_register_v1
+  exposeId: ship_report_register
+  versionConstraint: ^1.0.0
+  purpose: Ship report times and types (begin and end of sea passage, anchoring, drifting, arrival, departure) that
+    open and close periods, and cargo on board in port.
+  tags:
+  - derivation-input
+- productId: silver.sl_voyage_operations.ship_report_fuel_and_rob_line_v1
+  exposeId: ship_report_fuel_and_rob_line
+  versionConstraint: ^1.0.0
+  purpose: Ship report fuel lines, summed into the fuel burnt in each period.
+  tags:
+  - derivation-input
+- productId: bronze.sl_ports_terminals.port_call_register_v1
+  exposeId: port_call_register
+  versionConstraint: ^1.0.0
+  purpose: Call arrival, berthing and unberthing times and the call purpose that classes bunkering-only and other
+    non-cargo calls.
+  tags:
+  - derivation-input
+- productId: silver.sl_voyage_operations.voyage_leg_register_v1
+  exposeId: voyage_leg_register
+  versionConstraint: ^1.0.0
+  purpose: Voyage legs, to attach sea periods to their leg and take the laden or ballast state.
+  tags:
+  - derivation-input
+- productId: silver.sl_voyage_operations.route_and_transit_record_v1
+  exposeId: route_and_transit_record
+  versionConstraint: ^1.0.0
+  purpose: Canal transits and area passages, whose entry and exit times split canal waiting, canal transit and sea
+    time inside an area.
+  tags:
+  - derivation-input
+- productId: silver.sl_chartering_commercial.off_hire_event_register_v1
+  exposeId: off_hire_event_register
+  versionConstraint: ^1.0.0
+  purpose: Off-hire periods, whose start and end split the activity periods so off-hire hours are exact.
+  tags:
+  - derivation-input
+- productId: bronze.sl_voyage_operations.voyage_register_v1
+  exposeId: voyage_register
+  versionConstraint: ^1.0.0
+  purpose: Column voyage_id is a foreign key into DP032, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_fleet_technical.vessel_register_v1
+  exposeId: vessel_register
+  versionConstraint: ^1.0.0
+  purpose: Column vessel_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_voyage_operations.voyage_result_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_voyage_operations.vessel_operating_profile_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_voyage_operations.ship_report_register_v1
+    exposeId: ship_report_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_voyage_operations.ship_report_fuel_and_rob_line_v1
+    exposeId: ship_report_fuel_and_rob_line
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_ports_terminals.port_call_register_v1
+    exposeId: port_call_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_voyage_operations.voyage_leg_register_v1
+    exposeId: voyage_leg_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_voyage_operations.route_and_transit_record_v1
+    exposeId: route_and_transit_record
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_chartering_commercial.off_hire_event_register_v1
+    exposeId: off_hire_event_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_voyage_operations.voyage_register_v1
+    exposeId: voyage_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_fleet_technical.vessel_register_v1
+    exposeId: vessel_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived from the ship reports (DP035, DP044), the port call times (DP126), the voyage legs
+      (DP046), canal and area passages (DP048) and off-hire periods (DP069), within each voyage's span (DP032)
+    taxonomy-lineage: Voyage management and fleet ship reporting, DP032, DP035, DP044, DP046, DP048, DP069, DP126
+      -> DP050 -> voyage results (DP047), port waiting and voyage margin reviews; also read by DP055
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-voyage
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp050_voyage_days_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp050_voyage_days_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-vessel-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-voyage-performance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-post-fixture-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-voyage_operations-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: voyage_days_ledger
+    rules:
+    - id: voyage_days_no_gap_no_overlap
+      type: accuracy
+      selector: vessel_id,voyage_id,period_start_at,period_end_at
+      threshold: 0.999
+      operator: '>='
+      severity: error
+      description: Periods of one vessel never overlap, and within a voyage each period starts at the previous period's
+        end, so period_hours sums to the voyage's span.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: vessel_id (STRING), voyage_id (STRING),
+        period_start_at (TIMESTAMP), period_end_at (TIMESTAMP)'
+    - id: voyage_days_hours_match_times
+      type: accuracy
+      selector: period_start_at,period_end_at,period_hours
+      threshold: 0.999
+      operator: '>='
+      severity: warn
+      description: period_hours equals period_end_at minus period_start_at in hours to within 0.01; closed periods
+        have both, the open period has neither end nor hours.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: period_start_at (TIMESTAMP), period_end_at
+        (TIMESTAMP)'

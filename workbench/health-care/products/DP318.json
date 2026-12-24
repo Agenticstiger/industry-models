@@ -1,0 +1,327 @@
+{
+ "ref": "DP318",
+ "name": "Cross-Border Patient Income Tracker",
+ "layer": "gold",
+ "schema_name": "revenue",
+ "table": "cross_border_patient_income_tracker",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Funder Contracts and International Income",
+ "capability": "track income from foreign-funded and self-paying episodes to its claim deadline",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per episode of care funded by another member state's institution, a private insurer or the patient, with its income route.",
+ "description": "Each episode of care for a patient funded by another member state's institution, a private insurer or the patient themselves, with the route that funds it, the entitlement document captured at registration, the invoice raised and the claim status. It shows whether the document was complete and when each claim lapses. It holds no document number or holder identifier: the entitlement is reached through its capture key, and the payer's responses through the claim submission.",
+ "business_value": "Without it, EHIC and S2 claims lapse unclaimed after 12 months because incomplete documents were never chased, and self-paid and foreign-funded care goes unrecovered.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-cycle-teams",
+  "finance-teams",
+  "patient-administration",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "revenue-cycle-teams",
+  "patient-administration"
+ ],
+ "standards": [
+  "Regulation (EC) No 883/2004 Social Security Coordination",
+  "Regulation (EC) No 987/2009 Article 67",
+  "Directive 2011/24/EU"
+ ],
+ "upstream_systems": "Foreign patient entitlement capture (DP297), the patient and payer invoice register (DP311) and the payer claim submission and response register (DP314), joined to episodes of care (DP029)",
+ "taxonomy_lineage": "DP029, DP297, DP010, DP006, DP311, DP314 -> DP318 -> (no written reader yet)",
+ "consumes": [
+  [
+   "DP297",
+   "Entitlement capture behind each episode's funding route: its document type, issuing country and completeness at registration."
+  ],
+  [
+   "DP311",
+   "Invoice raised for each episode and its net invoiced amount, the value the income item carries."
+  ],
+  [
+   "DP314",
+   "Claim submission for the invoice and the payer's response: the claim status and the accepted amount."
+  ]
+ ],
+ "sectors": [
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that takes each episode of care with a non-domestic funding route, joins its latest entitlement capture (DP297) and invoice (DP311), joins the claim in DP314 that is not superseded (superseded_flag false), sets the completeness flag and missing items from the capture, maps the payer response to international_claim_status, and derives the filing deadline from the half-year in which the episode was recorded.",
+ "partition_by": [
+  "recorded_date"
+ ],
+ "columns": [
+  {
+   "name": "international_income_item_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IIT-[0-9]{10}$",
+   "desc": "Key of one cross-border income item, one per episode of care funded from outside the domestic statutory scheme, minted at the first registration and never reused",
+   "bd": "A claim, a payment and a rejection all point at one income item, so the audit of each foreign-funded episode runs from one key.",
+   "example": "IIT-0000418772",
+   "syn": "international income item; cross-border claim item"
+  },
+  {
+   "name": "episode_of_care_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP029.episode_of_care_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EOC-[0-9]{10}$",
+   "desc": "Episode of Care Register (DP029) key of the episode funded from outside the domestic scheme",
+   "bd": "Ties the income item to the episode of care that was treated, so the claim matches the care delivered.",
+   "example": "EOC-0000531872",
+   "syn": "episode of care; care episode"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient who received the episode",
+   "bd": "Lets the revenue team follow one patient's foreign claim; it identifies a person, so agents never see it.",
+   "example": "PT-0004823117",
+   "syn": "patient; patient number"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital that provided the episode and raises the claim",
+   "bd": "Shows which hospital's foreign income is at risk, since claims and their deadlines are managed per provider.",
+   "example": "ORG-000147",
+   "syn": "providing hospital; billing hospital"
+  },
+  {
+   "name": "entitlement_capture_id",
+   "type": "STRING",
+   "fk": "DP297.entitlement_capture_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ECP-[0-9]{10}$",
+   "desc": "Foreign Patient Entitlement Document Capture (DP297) key of the entitlement document used at registration; null for self-paid episodes with no document",
+   "bd": "Reaches the document that justifies the funding route without copying its number or holder details, so the claim stays with the entitlement it relies on.",
+   "example": "ECP-0000412087",
+   "syn": "entitlement capture; document capture"
+  },
+  {
+   "name": "international_funding_route",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "EHIC_UNPLANNED",
+    "S2_PLANNED",
+    "S1_RESIDENT",
+    "DIRECTIVE_SELF_PAY",
+    "PRIVATE_INSURER",
+    "SELF_PAY"
+   ],
+   "desc": "How the episode is funded: EHIC_UNPLANNED for care under an EHIC, S2_PLANNED for care under a prior S2 authorisation, S1_RESIDENT for a pensioner resident in another state, DIRECTIVE_SELF_PAY for care paid by the patient and reclaimed under Directive 2011/24/EU, PRIVATE_INSURER for a private foreign insurer, SELF_PAY for a patient who pays",
+   "bd": "Sets whether a claim to another state's institution is due, how it is filed and whether the patient must pay upfront, so each route has its own deadline and rules.",
+   "example": "EHIC_UNPLANNED",
+   "syn": "funding route; funding type"
+  },
+  {
+   "name": "competent_country_code",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "country_code",
+   "regex": "^[A-Z]{2}$",
+   "desc": "ISO 3166-1 alpha-2 code of the competent state that funds the episode; null for SELF_PAY rows",
+   "bd": "Tells the revenue team which state's institution to claim from and which form and deadline rules apply.",
+   "example": "DE",
+   "syn": "competent state; funding country"
+  },
+  {
+   "name": "document_complete_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when every field the claim needs is present in the entitlement capture; false when any is missing; null when no document was captured",
+   "bd": "An incomplete document is the commonest reason a foreign claim is rejected, so false rows are chased before the claim is filed.",
+   "example": "false",
+   "syn": "document complete; claim-ready flag"
+  },
+  {
+   "name": "missing_data_items",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Semicolon-separated names of the claim fields missing from the entitlement capture, such as EHIC number or validity end date; null when the document is complete",
+   "bd": "Names exactly what to ask the patient or the other state for, so a rejected claim is corrected without a second search.",
+   "example": "EHIC number; validity end date",
+   "syn": "missing fields; missing items"
+  },
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "fk": "DP311.invoice_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IVC-[0-9]{10}$",
+   "desc": "Patient and Payer Invoice Register (DP311) key of the invoice raised for the episode; null until the episode is invoiced",
+   "bd": "Ties the income item to its bill, so the amount claimed can be proven against the invoice.",
+   "example": "IVC-0003418772",
+   "syn": "invoice; bill"
+  },
+  {
+   "name": "invoiced_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An invoiced amount cannot be negative",
+   "desc": "Net invoiced amount in euro, from DP311 total_net_eur of the invoice; null until the episode is invoiced",
+   "bd": "The value of the income at stake. Summed over unclaimed items it is the income the health system has not yet asked for.",
+   "example": "2480.00",
+   "syn": "invoiced amount; claim value"
+  },
+  {
+   "name": "claim_submission_id",
+   "type": "STRING",
+   "fk": "DP314.claim_submission_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CLS-[0-9]{10}$",
+   "desc": "Payer Claim Submission and Response Register (DP314) key of the claim sent for the invoice; null when no claim has been submitted",
+   "bd": "Links the income item to the claim the other state received, so its response and any resubmission are traced.",
+   "example": "CLS-0000418772",
+   "syn": "claim submission; claim"
+  },
+  {
+   "name": "international_claim_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NOT_CLAIMED",
+    "CLAIMED",
+    "PARTIALLY_ACCEPTED",
+    "ACCEPTED",
+    "REJECTED"
+   ],
+   "desc": "Where the claim stands: NOT_CLAIMED until a claim is submitted; CLAIMED while the payer has the claim or has paused it (AWAITING_RESPONSE, PENDED, AUDIT_OPENED in DP314); PARTIALLY_ACCEPTED or ACCEPTED on the payer's answer; REJECTED on a rejection or technical rejection",
+   "bd": "NOT_CLAIMED items past their filing deadline are income the health system will not recover, so they are the first list to clear.",
+   "example": "NOT_CLAIMED",
+   "syn": "claim state; claim outcome"
+  },
+  {
+   "name": "recorded_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day the episode was recorded as foreign-funded, which sets the half-year used for the filing deadline; the partition key",
+   "bd": "Income is counted and its deadlines run from the day the episode was recorded, so late capture shows as lost time, not hidden time.",
+   "example": "2026-11-04",
+   "syn": "recorded date; funding recorded date"
+  },
+  {
+   "name": "filing_deadline_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Last day the claim can still be introduced under Regulation (EC) No 987/2009 Article 67: twelve months after the end of the half-year in which the episode was recorded",
+   "bd": "After this date a claim is not considered, so it sets the deadline the revenue team works to. Items past it with no claim are written off, not chased.",
+   "example": "2027-12-31",
+   "syn": "filing deadline; claim lapse date"
+  },
+  {
+   "name": "accepted_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An accepted amount cannot be negative",
+   "desc": "Amount in euro the other state accepted in its response in DP314 accepted_amount_eur; null until a response is received",
+   "bd": "What the other state has agreed to pay. It is accepted, not cash received: payment is reconciled from the remittance, not from this field.",
+   "example": "2480.00",
+   "syn": "accepted amount; agreed amount"
+  }
+ ],
+ "measures": [
+  {
+   "name": "income_item_count",
+   "agg": "count_distinct",
+   "expr": "international_income_item_id",
+   "desc": "Count of distinct cross-border income items, one per foreign-funded or self-paid episode."
+  },
+  {
+   "name": "invoiced_total_eur",
+   "agg": "sum",
+   "expr": "invoiced_amount_eur",
+   "desc": "Net invoiced amount in euro over the income items selected; invoiced items only."
+  },
+  {
+   "name": "accepted_total_eur",
+   "agg": "sum",
+   "expr": "accepted_amount_eur",
+   "desc": "Amount accepted by the other states in euro over the income items selected."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unclaimed_item_count",
+   "type": "simple",
+   "measure": "income_item_count",
+   "filter": "international_claim_status = 'NOT_CLAIMED'",
+   "desc": "Income items not yet claimed, by recorded month and funding route: the claim work queue."
+  },
+  {
+   "name": "unclaimed_invoiced_eur",
+   "type": "simple",
+   "measure": "invoiced_total_eur",
+   "filter": "international_claim_status = 'NOT_CLAIMED'",
+   "desc": "Net invoiced value in euro of items not yet claimed, the income at risk of lapsing."
+  },
+  {
+   "name": "incomplete_document_count",
+   "type": "simple",
+   "measure": "income_item_count",
+   "filter": "document_complete_flag = false",
+   "desc": "Income items whose entitlement document is missing a field the claim needs, by funding route."
+  },
+  {
+   "name": "accepted_to_invoiced_ratio",
+   "type": "ratio",
+   "numerator": "accepted_total_eur",
+   "denominator": "invoiced_total_eur",
+   "desc": "Share of invoiced value the other states have accepted; read per period as a ratio of sums, never averaged across periods."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "cross_border_route_carries_entitlement",
+   "type": "accuracy",
+   "selector": "international_funding_route,entitlement_capture_id,competent_country_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Rows with international_funding_route EHIC_UNPLANNED, S2_PLANNED or S1_RESIDENT carry entitlement_capture_id and competent_country_code, and SELF_PAY rows carry neither, so every claim to another state traces to the document that justifies it."
+  }
+ ],
+ "ai_instructions": "Count income items with count distinct international_income_item_id. Filing deadlines fall twelve months after the half-year of recording, so test filing_deadline_date against the report date. Invoiced and accepted amounts are euro, not cash, so never present accepted value as paid. Patient, episode and entitlement keys are denied: answer by international_funding_route, competent_country_code, international_claim_status and recorded month.",
+ "ai_questions": "How many EHIC-funded episodes recorded in the last six months have no claim submitted yet, by funding route? | What invoiced value of cross-border income is still NOT_CLAIMED and past its filing deadline? | Which competent states had the most rejected claims this year, and what share of their invoiced value was accepted?",
+ "ai_synonyms": "Cross-Border Income Tracker; International Income Register; Foreign Patient Claims Tracker"
+}

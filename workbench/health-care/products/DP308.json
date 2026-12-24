@@ -1,0 +1,337 @@
+{
+ "ref": "DP308",
+ "name": "Income Accrual and Receivables Position",
+ "layer": "silver",
+ "schema_name": "revenue",
+ "table": "income_accrual_and_receivables_position",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Charging, Billing and Claims",
+ "capability": "closing monthly income, billing and receivables against recognised activity",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per income item per month-end date: an invoice, a coded episode or an encounter with income recognised, billed, received, adjusted, written off and debtor ageing, as at the month end.",
+ "description": "The revenue cycle's month-end book of record for every income item the health system has earned: an invoice it issued, a coded episode it can bill, or an encounter whose activity is not yet coded. Each row holds the income recognised to the month end, the amounts billed, received, adjusted and written off, and the open receivable with its debtor age band. Revenue-cycle and finance teams close the month on it. Its horizontal equivalent is finance-procurement DP109 Receivable Open Item Ledger.",
+ "business_value": "Without one month-end position, income is read from invoices alone, so income recognised but not yet billed goes missing, old debts are not chased, and the close cannot show what each payer and patient owes.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "revenue-cycle-teams",
+  "finance-controllers",
+  "finance-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Invoice",
+  "HL7 FHIR R5 PaymentReconciliation"
+ ],
+ "upstream_systems": "Patient accounting and billing engine: invoices and credit notes (DP311), payer remittances (DP300) and denial cases (DP302), conformed to coded episodes (DP305), contract positions (DP307) and outpatient activity (DP310), closed at each month end",
+ "taxonomy_lineage": "DP300, DP302, DP305, DP307, DP310, DP311 -> DP308 -> (no written reader yet); also read by DP404",
+ "consumes": [
+  [
+   "DP311",
+   "Invoices and credit notes per invoice_id: billed amount and the debtor type that sets recipient_type."
+  ],
+  [
+   "DP305",
+   "Coded episodes per coded_episode_id: the income recognised for a case, and the encounter it bills."
+  ],
+  [
+   "DP300",
+   "Remittance lines received by month end: the amounts received and adjusted against each invoice."
+  ],
+  [
+   "DP302",
+   "Denials open or closed by month end: the amount written off when rework failed."
+  ],
+  [
+   "DP307",
+   "Funder contract positions by month end: the contract income recognised for activity not yet billed."
+  ],
+  [
+   "DP310",
+   "Outpatient activity by month end: the encounter-level income recognised for outpatient attendances."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "outpatient"
+ ],
+ "derived": true,
+ "build_schedule": "0 7 8 * *",
+ "build_desc": "Monthly dbt model on Databricks, run on the 8th for the month just ended: takes each income item's status at the month-end date from DP311, DP305 and DP028, adds receipts and adjustments from DP300 and write-offs from DP302, derives open_receivable_eur and debtor_age_band, and writes one row per income item per month-end date.",
+ "partition_by": [
+  "month_end_date"
+ ],
+ "columns": [
+  {
+   "name": "income_position_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^INP-[0-9]{12}$",
+   "desc": "Surrogate key built from the month-end date and the income item: 'INP-', the month-end year and month, then a six-digit sequence per item",
+   "bd": "Identifies one income item's position at one month end, so its recognition, billing and receipts can be traced month by month.",
+   "example": "INP-202611041772",
+   "syn": "income position key; income accrual id; position id"
+  },
+  {
+   "name": "month_end_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Last calendar day of the month the position is taken at, on the health system's local calendar; the time dimension and partition key",
+   "bd": "Dates each position at the month close, so monthly income and receivables are read at the same cut for every item.",
+   "example": "2026-11-30",
+   "syn": "month end; position date; as-at month end"
+  },
+  {
+   "name": "income_item_type",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "INVOICE",
+    "CODED_EPISODE",
+    "ENCOUNTER"
+   ],
+   "desc": "Kind of income item this row holds: INVOICE for an issued invoice (invoice_id set), CODED_EPISODE for a billable coded episode not yet invoiced (coded_episode_id set), ENCOUNTER for activity with no coded episode yet (encounter_id set)",
+   "bd": "Tells the close which typed key identifies the income, so an invoice and an unbilled episode are never counted twice for the same activity.",
+   "example": "INVOICE",
+   "syn": "income type; item type; income item kind"
+  },
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IVC-[0-9]{10}$",
+   "fk": "DP311.invoice_id",
+   "desc": "Patient and Payer Invoice Register (DP311) key of the invoice this income item is; null unless income_item_type is INVOICE",
+   "bd": "Joins the income position to the invoice, its recipient and its credit notes, which is where billed and open amounts are checked.",
+   "example": "IVC-0003418772",
+   "syn": "invoice key; invoice number; bill id"
+  },
+  {
+   "name": "coded_episode_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CE-[0-9]{10}$",
+   "fk": "DP305.coded_episode_id",
+   "desc": "Coded Episode and DRG Register (DP305) key of the billable episode this income item is; null unless income_item_type is CODED_EPISODE",
+   "bd": "Links income recognised for a case to its coding, so coding corrections that change the case value move the position with them.",
+   "example": "CE-0004418721",
+   "syn": "coded episode; DRG episode; case id"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "fk": "DP028.encounter_id",
+   "desc": "Encounter Register (DP028) key of the encounter this income item is; set on ENCOUNTER rows and on INVOICE and CODED_EPISODE rows that bill one encounter",
+   "bd": "Ties unbilled activity back to the encounter that delivered it, which is what the coding team needs to code it before it can be invoiced.",
+   "example": "EN-20261030417",
+   "syn": "encounter key; visit id; stay id"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "sens": "internal",
+   "dim": true,
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "fk": "DP006.organisation_id",
+   "desc": "Organisation Register (DP006) key of the health system organisation that issued the income, such as the hospital or outpatient clinic",
+   "bd": "Splits income by hospital and clinic so each site's month-end position can be reviewed by its own manager.",
+   "example": "ORG-000147",
+   "syn": "issuing organisation; provider organisation; income site"
+  },
+  {
+   "name": "recipient_type",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "STATUTORY_PAYER",
+    "PRIVATE_INSURER",
+    "FOREIGN_INSTITUTION",
+    "PATIENT",
+    "OTHER_DEBTOR"
+   ],
+   "desc": "Debtor that owes the income, from the invoice register's list: STATUTORY_PAYER, PRIVATE_INSURER, FOREIGN_INSTITUTION, PATIENT or OTHER_DEBTOR",
+   "bd": "Separates what the statutory payer, private insurers, foreign institutions, patients and other debtors owe, since each is chased and aged differently.",
+   "example": "STATUTORY_PAYER",
+   "syn": "debtor type; payer type; debtor category"
+  },
+  {
+   "name": "recognised_income_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "EUR income recognised for the item up to the month end, from the coded case value, the contract rate or the outpatient tariff",
+   "bd": "The income the health system has earned at the month end, the figure the month-end close and contract income checks rely on.",
+   "example": "4862.37",
+   "syn": "recognised income; earned income; income to date"
+  },
+  {
+   "name": "billed_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "EUR net amount invoiced for the item up to the month end, after credit notes, from DP311",
+   "bd": "What the health system has asked to be paid. Recognised income not yet billed shows as the gap between this and recognised_income_eur.",
+   "example": "4862.37",
+   "syn": "billed amount; invoiced amount; billed value"
+  },
+  {
+   "name": "received_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "EUR cash received against the item up to the month end, from remittances and patient payments",
+   "bd": "Money in the bank against the item, the basis of the cash collection ratio and the first check on whether a debt is being paid.",
+   "example": "3986.40",
+   "syn": "cash received; amount received; receipts"
+  },
+  {
+   "name": "adjusted_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "EUR adjustments the payer made against the item up to the month end, from the remittance adjustment amounts",
+   "bd": "Shows value taken off the bill by the payer, such as contractual deductions, which the close must reconcile before the debt is chased.",
+   "example": "0.00",
+   "syn": "adjustment; payer adjustment; deduction"
+  },
+  {
+   "name": "written_off_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "EUR written off against the item up to the month end, from closed denials in DP302 where rework failed",
+   "bd": "Income permanently lost. Finance posts it against receivables, so it must match the denial register.",
+   "example": "0.00",
+   "syn": "written-off amount; bad debt written off; write-off"
+  },
+  {
+   "name": "open_receivable_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "EUR balance still owed at the month end: billed_amount_eur minus received_amount_eur, adjusted_amount_eur and written_off_amount_eur; negative where the item is overpaid",
+   "bd": "The debt the health system is still owed, the figure chased and aged. A negative balance is a credit owed back to the payer or patient.",
+   "example": "874.47",
+   "syn": "open receivable; outstanding debt; debtor balance"
+  },
+  {
+   "name": "debtor_age_band",
+   "type": "STRING",
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "CURRENT",
+    "DAYS_1_30",
+    "DAYS_31_60",
+    "DAYS_61_90",
+    "DAYS_OVER_90"
+   ],
+   "desc": "Age of the open receivable at the month end from the invoice due date: CURRENT, DAYS_1_30, DAYS_31_60, DAYS_61_90 or DAYS_OVER_90; null when nothing is open",
+   "bd": "Sets the collection priority: debts over 90 days are escalated, and their share of the book shows how well debts are being chased.",
+   "example": "DAYS_31_60",
+   "syn": "debtor age; ageing band; days outstanding"
+  }
+ ],
+ "measures": [
+  {
+   "name": "income_item_count",
+   "agg": "count_distinct",
+   "expr": "income_position_id",
+   "desc": "Count of distinct income item positions in the selection."
+  },
+  {
+   "name": "recognised_income_total_eur",
+   "agg": "sum",
+   "expr": "recognised_income_eur",
+   "desc": "Income in EUR recognised up to the month end, on the selected rows; cumulative to the month end, so read one month_end_date at a time and never add month ends.",
+   "non_additive": true
+  },
+  {
+   "name": "billed_total_eur",
+   "agg": "sum",
+   "expr": "billed_amount_eur",
+   "desc": "Amount in EUR invoiced up to the month end, on the selected rows; cumulative to the month end, so read one month_end_date at a time and never add month ends.",
+   "non_additive": true
+  },
+  {
+   "name": "received_total_eur",
+   "agg": "sum",
+   "expr": "received_amount_eur",
+   "desc": "Cash in EUR received up to the month end, on the selected rows; cumulative to the month end, so read one month_end_date at a time and never add month ends.",
+   "non_additive": true
+  },
+  {
+   "name": "open_receivable_total_eur",
+   "agg": "sum",
+   "expr": "open_receivable_eur",
+   "non_additive": true,
+   "desc": "Balance in EUR still owed at the month end, on the selected rows; a stock, so read one month end at a time and never add month ends."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "recognised_income_eur",
+   "type": "simple",
+   "measure": "recognised_income_total_eur",
+   "desc": "Income in EUR recognised to the month end across the selected items, the month-end close figure."
+  },
+  {
+   "name": "cash_collection_ratio",
+   "type": "ratio",
+   "numerator": "received_total_eur",
+   "denominator": "billed_total_eur",
+   "desc": "Share of the amount billed that has been received by the month end, as a ratio; it matures, so compare like-aged month ends."
+  },
+  {
+   "name": "open_receivable_over_90_eur",
+   "type": "simple",
+   "measure": "open_receivable_total_eur",
+   "filter": "debtor_age_band = 'DAYS_OVER_90'",
+   "desc": "Balance in EUR owed for more than 90 days at the month end: the debts most at risk of write-off."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "income_accrual_and_receivables_position_natural_key_unique",
+   "type": "uniqueness",
+   "selector": "month_end_date,income_item_type,invoice_id,coded_episode_id,encounter_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each income item appears once per month-end date: the typed reference set by income_item_type is unique within a month end."
+  },
+  {
+   "id": "income_accrual_and_receivables_position_open_balance_reconciles",
+   "type": "accuracy",
+   "selector": "billed_amount_eur,received_amount_eur,adjusted_amount_eur,written_off_amount_eur,open_receivable_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "open_receivable_eur equals billed_amount_eur minus received_amount_eur, adjusted_amount_eur and written_off_amount_eur on every row, so the receivable is never double counted."
+  }
+ ],
+ "ai_instructions": "One row per income item per month-end date; every amount is cumulative to that month end, so read one month_end_date at a time and never add month ends (the movement in a month is the difference between two month ends). Count items with income_item_count. Money is EUR; a negative open receivable is a credit. Never sum cash_collection_ratio. Answer by debtor type, site and age band; never identify a patient.",
+ "ai_questions": "How much income was recognised but not yet billed at the end of October 2026, by organisation? | What was the cash collection ratio for debtors billed in the first half of 2026? | How much of the open receivable was more than 90 days old at the latest month end, by debtor type?",
+ "ai_synonyms": "Income Accrual Position; Receivables Position; Month-End Income Book; Debtor Position"
+}

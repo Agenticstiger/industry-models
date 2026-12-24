@@ -1,0 +1,307 @@
+{
+ "ref": "DP296",
+ "name": "Train Composition Record",
+ "layer": "silver",
+ "schema_name": "rail_intermodal",
+ "table": "train_composition_record",
+ "domain": "Rail, Intermodal and Inland Waterways",
+ "domain_code": "rail_intermodal",
+ "subdomain": "Rolling Stock",
+ "capability": "train compositions: every vehicle of each train as sent to the manager",
+ "value_stream": "Operations",
+ "owner_team": "sl-intermodal",
+ "grain": "One row per vehicle position (locomotive or wagon) in one composition version of one train run",
+ "description": "Record of the train compositions the group's rail undertaking sends to infrastructure managers: one row per vehicle position in each composition version of a train run, with the path, departure date, vehicle kind, EVN and wagon, loading units carried, gross mass and braked weight, a RID dangerous-goods flag, when the version was sent and how far ahead of departure, and whether the wagon was in service. The TEL TSI milestone for train composition data is 9 December 2029; wrong or late data holds trains.",
+ "business_value": "Without composition records a train held for missing brake data or a withdrawn wagon is explained after the event, late composition messages go unmeasured, and questions from managers and terminals about which wagons ran are answered from paper.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "rail-and-intermodal-planners",
+  "dangerous-goods-specialists",
+  "terminal-planners",
+  "control-tower-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "Implementing Regulation (EU) 2026/253 (TEL TSI)",
+  "Directive 2008/68/EC (RID)"
+ ],
+ "topic": "sl.rail-production.train-composition.v1",
+ "acquisition_mode": "incremental_merge",
+ "consumes": [
+  [
+   "DP266",
+   "RID entries whose transport_unit_reference is the wagon's number on the run's rail leg, to confirm dangerous_goods_flag on each wagon line."
+  ],
+  [
+   "DP288",
+   "Unit bookings with status LOADED per train path and departure date, to reconcile the units on the final composition with the units booked."
+  ]
+ ],
+ "upstream_systems": "Railway undertaking production system (train composition messages per version, merged per vehicle line over Redpanda), joined to the train path, wagon, land dangerous goods and intermodal booking records",
+ "taxonomy_lineage": "Railway undertaking production system, DP266, DP278, DP288, DP289 -> DP296 -> train composition and brake data quality, wagon availability and ECM maintenance use cases",
+ "sectors": [
+  "rail-intermodal"
+ ],
+ "columns": [
+  {
+   "name": "train_composition_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^TCN-[0-9]{10}$",
+   "desc": "Group surrogate of one vehicle line in one composition version (TCN- plus 10 digits), minted when the version is loaded and never reused",
+   "bd": "The handle a composition query cites, so a wagon's line in one version is read without mixing it with the same wagon in later versions.",
+   "example": "TCN-0041277101",
+   "syn": "composition line id; vehicle line"
+  },
+  {
+   "name": "train_composition_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "regex": "^TCV-[0-9]{8}-[0-9]{2}$",
+   "desc": "Group key of one composition version of one train run (path plus departure date): TCV-, an eight-digit run sequence the merge assigns and a two-digit version that rises with each re-sent composition",
+   "bd": "Groups the vehicle lines of one version and counts trains: with current_version_flag, one key is one train run as it finally left.",
+   "example": "TCV-00412771-03",
+   "syn": "composition version; composition id; consist id"
+  },
+  {
+   "name": "train_path_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP289.train_path_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^TPA-[0-9]{4}-[0-9]{8}$",
+   "desc": "Rail Train Path Register (DP289) key of the path version the train runs on",
+   "bd": "Ties the composition to the slot and its allocated departure, so lateness and train length are checked against the path held.",
+   "example": "TPA-2026-00412771",
+   "syn": "train path; path id"
+  },
+  {
+   "name": "departure_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date (UTC) of the train's planned departure from its origin, the same date the unit bookings carry; the as-of date and the partition key",
+   "bd": "With the path it names the train run, so the composition is matched to that day's bookings, departure and delays.",
+   "example": "2026-12-09",
+   "syn": "departure date; run date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True on the lines of the latest composition version of the train run; set false by the merge when a newer version arrives",
+   "bd": "Reads each train as it finally ran, while earlier versions stay to show how often the composition was changed before departure.",
+   "example": "true",
+   "syn": "latest version; final composition"
+  },
+  {
+   "name": "vehicle_position",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "positions start at 1",
+   "desc": "Position of the vehicle in the train counted from the front, 1 for the leading vehicle, as the composition message gives it",
+   "bd": "Orders the vehicles as they run, which places brake and dangerous-goods wagons in the train and finds the wagon at a coupling failure.",
+   "example": "7",
+   "syn": "position; vehicle order"
+  },
+  {
+   "name": "vehicle_kind_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "TRACTION",
+    "WAGON"
+   ],
+   "desc": "Whether the vehicle is a traction unit (locomotive) or a wagon, as the composition message states it; a list this product defines",
+   "bd": "TRACTION rows are locomotives, held by EVN only, as no locomotive register is built; WAGON rows join the wagon register. Wagon counts and loads read WAGON rows only.",
+   "example": "WAGON",
+   "syn": "vehicle kind; vehicle type"
+  },
+  {
+   "name": "evn",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "regex": "^[0-9]{12}$",
+   "desc": "12-digit European Vehicle Number of the vehicle, wagon or locomotive, as the composition message gives it",
+   "bd": "The identity the manager and the terminals see, kept even for vehicles the group's registers do not hold, such as another keeper's wagon.",
+   "example": "989004127012",
+   "syn": "European Vehicle Number; EVN; vehicle number"
+  },
+  {
+   "name": "wagon_id",
+   "type": "STRING",
+   "fk": "DP278.wagon_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WGN-[0-9]{6}$",
+   "desc": "Rail Wagon Register (DP278) key of the wagon, resolved from evn at landing; null on TRACTION lines and for wagons not in the register",
+   "bd": "Joins the line to the wagon's type, length, maintenance entity and status, so trains are checked against what each wagon may carry.",
+   "example": "WGN-004127",
+   "syn": "wagon; rail wagon"
+  },
+  {
+   "name": "loaded_unit_count",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "unit count cannot be negative",
+   "desc": "Loading units (containers, swap bodies, semi-trailers) on the wagon as the composition message lists them; 0 for an empty wagon, null on TRACTION lines",
+   "bd": "Summed over a train's final version it must equal the units booked as LOADED, so a unit missing from the train is seen before departure.",
+   "example": "2",
+   "syn": "units on wagon; loaded units"
+  },
+  {
+   "name": "vehicle_gross_mass_t",
+   "type": "DECIMAL(7,2)",
+   "sens": "internal",
+   "range": "> 0",
+   "range_msg": "gross mass must be positive",
+   "desc": "Gross mass of the vehicle with its load in tonnes, as the composition message gives it",
+   "bd": "Summed per train it is the train mass the path and the brake calculation rest on; above the wagon's tare plus payload it is a loading error.",
+   "example": "68.40",
+   "syn": "gross mass; vehicle weight"
+  },
+  {
+   "name": "braked_weight_t",
+   "type": "DECIMAL(7,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "braked weight cannot be negative",
+   "desc": "Braked weight of the vehicle in tonnes for the brake setting used, as the composition message gives it; null when not sent",
+   "bd": "The braking capacity the train's brake calculation adds up; a missing or implausible value is why a train is held at departure.",
+   "example": "58.00",
+   "syn": "braked weight; brake weight"
+  },
+  {
+   "name": "dangerous_goods_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the vehicle carries RID dangerous goods, from the composition message and confirmed against DP266 RID entries for the wagon; the substance detail stays in DP266",
+   "bd": "Places dangerous-goods wagons in the train for the manager and terminals without exposing substances; a flag that disagrees with DP266 is a data error.",
+   "example": "false",
+   "syn": "dangerous goods; RID wagon"
+  },
+  {
+   "name": "composition_sent_to_im_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) this composition version was sent to the infrastructure manager, from the production system's message log; null if it was never sent",
+   "bd": "Proves when the manager had the train's data; versions sent after the planned departure are the late messages the composition use case counts.",
+   "example": "2026-12-09T19:05:00Z",
+   "syn": "sent to IM; composition sent time"
+  },
+  {
+   "name": "composition_lead_min",
+   "type": "DECIMAL(10,2)",
+   "sens": "internal",
+   "desc": "Minutes from composition_sent_to_im_at to the path's allocated departure (DP289 allocated_departure_at); negative when the version was sent after the planned departure",
+   "bd": "How far ahead the manager got the data; negative or short leads are where trains wait at departure for composition checks.",
+   "example": "70.00",
+   "syn": "composition lead time; minutes before departure"
+  },
+  {
+   "name": "wagon_not_in_service_flag",
+   "type": "BOOLEAN",
+   "sens": "internal",
+   "desc": "True on a WAGON line whose EVN is not in DP278 or whose DP278 wagon_status is not IN_SERVICE when the line is built; null on TRACTION lines",
+   "bd": "A wagon in maintenance, withdrawn or unknown in a train is a safety and data error; flagged before departure it avoids a held or stopped train.",
+   "example": "false",
+   "syn": "wagon not in service; unregistered wagon"
+  }
+ ],
+ "partition_by": [
+  "departure_date"
+ ],
+ "measures": [
+  {
+   "name": "vehicle_line_count",
+   "agg": "count_distinct",
+   "expr": "train_composition_line_id",
+   "desc": "Count of distinct vehicle lines; filter current_version_flag = true and vehicle_kind_code to count wagons as they ran."
+  },
+  {
+   "name": "composition_count",
+   "agg": "count_distinct",
+   "expr": "train_composition_id",
+   "desc": "Count of distinct composition versions; with current_version_flag = true it counts train runs."
+  },
+  {
+   "name": "loaded_unit_total",
+   "agg": "sum",
+   "expr": "loaded_unit_count",
+   "desc": "Loading units carried over the selected wagon lines; filter current_version_flag = true, never add across versions."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "composed_train_count",
+   "type": "simple",
+   "measure": "composition_count",
+   "filter": "current_version_flag = true",
+   "desc": "Train runs with a composition on record, each counted once by its final version."
+  },
+  {
+   "name": "late_composition_train_count",
+   "type": "simple",
+   "measure": "composition_count",
+   "filter": "current_version_flag = true AND composition_lead_min < 0",
+   "desc": "Train runs whose final composition reached the infrastructure manager after the planned departure."
+  },
+  {
+   "name": "late_composition_train_share",
+   "type": "ratio",
+   "numerator": "late_composition_train_count",
+   "denominator": "composed_train_count",
+   "desc": "Share of train runs whose final composition was sent after the planned departure, the data delay behind held departures."
+  },
+  {
+   "name": "wagon_data_defect_count",
+   "type": "simple",
+   "measure": "vehicle_line_count",
+   "filter": "current_version_flag = true AND vehicle_kind_code = 'WAGON' AND (wagon_not_in_service_flag = true OR braked_weight_t IS NULL)",
+   "desc": "Wagons in final compositions that were not in service, not registered or had no braked weight: the data errors that stop trains."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "composition_units_match_bookings",
+   "type": "accuracy",
+   "selector": "train_path_id,departure_date,current_version_flag,loaded_unit_count",
+   "threshold": 0.98,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "On the current version, loaded_unit_count summed per train_path_id and departure_date equals the DP288 bookings with status LOADED for that path and date; a gap is a unit loaded without a booking or a booked unit left off the train."
+  },
+  {
+   "id": "composition_one_current_version",
+   "type": "accuracy",
+   "selector": "train_path_id,departure_date,train_composition_id,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Exactly one train_composition_id per train_path_id and departure_date carries current_version_flag = true; two current versions double count trains and wagons."
+  }
+ ],
+ "ai_instructions": "One row per vehicle per composition version. For trains as they ran, filter current_version_flag = true and count trains with count_distinct train_composition_id. Wagon counts use vehicle_kind_code = 'WAGON'. Never add mass or units across versions. dangerous_goods_flag is a flag only; substances stay in DP266. Locomotives carry only an EVN.",
+ "ai_questions": "What share of train runs departing in November 2026 had their final composition sent after the planned departure? | Which wagons on train path TPA-2026-00412771 on 9 December 2026 were not in service or had no braked weight? | How many loading units did the final compositions carry per train last week?",
+ "ai_synonyms": "Train Consist Record; Train Composition Messages; Consist List; Train Formation Record"
+}

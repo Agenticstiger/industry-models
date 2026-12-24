@@ -1,0 +1,376 @@
+{
+ "ref": "DP078",
+ "name": "Fleet Employment Schedule",
+ "layer": "gold",
+ "schema_name": "chartering_commercial",
+ "table": "fleet_employment_schedule",
+ "domain": "Chartering and Bulk Commercial",
+ "domain_code": "chartering_commercial",
+ "subdomain": "Fleet Employment and Pools",
+ "capability": "tracking daily employment, open dates and positions of the controlled fleet",
+ "value_stream": "Commercial",
+ "owner_team": "sl-chartering",
+ "grain": "One row per controlled bulk or tanker ship (owned, bareboat or time chartered in) per UTC calendar day, past days as they happened and forward days as planned (open dates and positions); natural key (vessel_id, employment_date)",
+ "description": "Day-by-day employment of the bulk and tanker ships the group controls, owned and chartered in: for each ship and day, past and forward, its status, the charter and voyage employing it, the head charter, the next fixture, where and when it opens, and realised TCE and head hire in EUR. The chartering desk's single position list and double-fixing check, built daily from the charter, voyage, hire, off-hire and dry-dock records; BIMCO forms by name only.",
+ "business_value": "Without it open dates and positions sit in desk files, so a ship is fixed twice or past its head owner's redelivery date, or waits unfixed at the wrong port; two idle days fewer per ship a year is about EUR 1.3m (assumption).",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "chartering-managers",
+  "post-fixture-operators",
+  "vessel-operators",
+  "finance-controllers",
+  "ai-agents"
+ ],
+ "standards": [
+  "BIMCO charter party forms (names only)",
+  "ISO 4217",
+  "UN/LOCODE"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived daily by dbt from the chartering, voyage management, hire account and dry-docking records)",
+ "taxonomy_lineage": "Chartering, voyage, hire and dry-dock records -> DP001, DP020, DP032, DP047, DP062, DP065, DP069, DP399, DP407 -> DP078 -> fleet employment and positioning (position list, idle days, TCE per day)",
+ "sectors": [
+  "bulk-tanker-shipping"
+ ],
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that lays one row per controlled ship per UTC day over the past and a forward horizon set as a build parameter; sets the status from the Vessel Register, dry-dockings, off-hire periods, pool participation, charter parties and voyages (first match wins), takes the open date and position from the current charter or a planned ballast voyage, allocates net hire, voyage margin and pool distributions to days in EUR at the ECB rate, raises the fixing conflict flag and counts plan changes.",
+ "consumes": [
+  [
+   "DP001",
+   "Controlled fleet (owned, bareboat and time chartered in) and laid-up status of each ship."
+  ],
+  [
+   "DP062",
+   "Charters in and out with type, direction, status, laycan, expected redelivery and redelivery place: employment, head charter, next fixture and open position."
+  ],
+  [
+   "DP032",
+   "Voyages with commencement and completion times, including planned ballast positioning voyages and their end port."
+  ],
+  [
+   "DP047",
+   "Closed voyage results whose margin per voyage day is the TCE of the voyage's days."
+  ],
+  [
+   "DP065",
+   "Hire statements issued and received, whose net hire per period becomes daily TCE on time-charter days and daily head hire on chartered-in days."
+  ],
+  [
+   "DP069",
+   "Off-hire periods that set off-hire hours and whole off-hire days on time-charter employment."
+  ],
+  [
+   "DP020",
+   "Planned and actual dry-dockings with the yard location and the planned or actual dock-out date, which take a ship out of service and set its open date and position."
+  ],
+  [
+   "DP407",
+   "ECB euro foreign exchange reference rates for converting hire in the charter currency to EUR."
+  ],
+  [
+   "DP076",
+   "Commercial pool participation periods that set IN_POOL days, and the entry charter a pooled ship is employed under."
+  ],
+  [
+   "DP082",
+   "Final or provisional pool distribution lines of pools the group manages, whose net distribution per earning day is the TCE of IN_POOL days."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "employment_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^EMD-[0-9]{6}-[0-9]{8}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate key of one ship-day: EMD, the six digits of the ship's vessel_id and the date as YYYYMMDD, so a rebuild keeps the same key",
+   "bd": "Lets the desk, finance and claims point at exactly one ship on one day, so a day is never counted twice when the forward plan is rebuilt.",
+   "example": "EMD-000412-20261120",
+   "syn": "employment day id; ship-day key"
+  },
+  {
+   "name": "employment_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "tdim": true,
+   "granularity": "day",
+   "desc": "UTC calendar day the row describes, from the day the ship joined the controlled fleet to the end of the forward horizon; the partition key",
+   "bd": "Days before today record what happened; today and later are the plan the desk fixes against, so one column serves the position list and the results.",
+   "example": "2026-11-20",
+   "syn": "date; employment day; calendar day"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.vessel_id",
+   "sens": "internal",
+   "regex": "^VSL-[0-9]{6}$",
+   "semanticType": "identifier",
+   "desc": "Vessel Register (DP001) key of the ship, which holds its IMO number, MARPOL ship type and deadweight",
+   "bd": "Identifies the ship the day belongs to; one row per ship per day is what makes a second fixture on the same dates visible.",
+   "example": "VSL-000412",
+   "syn": "ship; vessel; vessel key"
+  },
+  {
+   "name": "group_relationship_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "OWNED",
+    "BAREBOAT_IN",
+    "TIME_CHARTER_IN"
+   ],
+   "desc": "Relationship of the ship to the group on the day, from the Vessel Register and the CHARTERED_IN charter party covering the day (trip charters in count as TIME_CHARTER_IN)",
+   "bd": "OWNED ships carry capital cost; BAREBOAT_IN and TIME_CHARTER_IN ships cost hire every day, so the desk fixes idle chartered-in tonnage first.",
+   "example": "TIME_CHARTER_IN",
+   "syn": "control basis; owned or chartered in"
+  },
+  {
+   "name": "employment_status_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "OPEN",
+    "BALLAST_TO_FIXTURE",
+    "ON_TIME_CHARTER",
+    "ON_VOYAGE",
+    "IN_POOL",
+    "OFF_HIRE",
+    "IN_DRY_DOCK",
+    "LAID_UP"
+   ],
+   "desc": "Status on the day, first match wins: LAID_UP, OFF_HIRE (whole day), IN_DRY_DOCK, IN_POOL (DP076), ON_TIME_CHARTER (charter out on hire), ON_VOYAGE (voyage charter or COA lift), BALLAST_TO_FIXTURE, OPEN",
+   "bd": "OPEN unfixed and available, the idle day the desk works to remove; BALLAST_TO_FIXTURE fixed, not yet delivered or loading; IN_POOL employed by a commercial pool; the others employed or out of service.",
+   "example": "ON_TIME_CHARTER",
+   "syn": "employment status; position status"
+  },
+  {
+   "name": "charter_party_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP062.charter_party_id",
+   "sens": "internal",
+   "regex": "^CP-[0-9]{4}-[0-9]{5}$",
+   "semanticType": "identifier",
+   "desc": "Charter Party Register (DP062) key of the charter out or voyage charter employing the ship on the day, or on IN_POOL days its pool entry charter; null when open, in dock or laid up",
+   "bd": "Ties each employed day to its contract, so hire, laytime and off-hire on that day are read against the right terms.",
+   "example": "CP-2026-00041",
+   "syn": "employing charter; current fixture"
+  },
+  {
+   "name": "head_charter_party_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP062.charter_party_id",
+   "sens": "internal",
+   "regex": "^CP-[0-9]{4}-[0-9]{5}$",
+   "semanticType": "identifier",
+   "desc": "Charter Party Register key of the CHARTERED_IN charter (time, trip or bareboat) under which the group controls the ship on the day; null for owned ships",
+   "bd": "Points at the head owner's terms: the hire the group pays each day and the redelivery date the desk must not fix beyond.",
+   "example": "CP-2025-00187",
+   "syn": "head charter; charter-in"
+  },
+  {
+   "name": "voyage_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP032.voyage_id",
+   "sens": "internal",
+   "regex": "^VOY-[0-9]{7}$",
+   "semanticType": "identifier",
+   "desc": "Voyage Register (DP032) key of the voyage the ship performs on the day, time-charter employment and ballast positioning voyages included; null when none",
+   "bd": "Links the day to its voyage result, so the realised TCE of a day can be traced to one voyage's revenue and costs.",
+   "example": "VOY-0004127",
+   "syn": "voyage; current voyage"
+  },
+  {
+   "name": "open_location_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP399.location_id",
+   "sens": "internal",
+   "regex": "^LOC-[0-9]{6}$",
+   "semanticType": "identifier",
+   "desc": "Location Register (DP399) key of where the ship opens: the current charter's redelivery place or last discharge port, a planned ballast voyage's end port, the dry-dock yard (DP020) while in dock",
+   "bd": "The open position on the desk's position list: with open_date it says which cargoes the ship can reach; null only while laid up or when no source names a place.",
+   "example": "LOC-000588",
+   "syn": "open position; open port; planned position"
+  },
+  {
+   "name": "open_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Date the ship is next open: expected redelivery or end of final discharge of the current charter, the planned dock-out date (DP020) in dock, or on an OPEN day the start of the open spell",
+   "bd": "The open date the desk offers against laycans; on an OPEN row the days since it measure how long the ship has waited unfixed.",
+   "example": "2027-04-20",
+   "syn": "open date; prompt date; next open"
+  },
+  {
+   "name": "next_charter_party_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP062.charter_party_id",
+   "sens": "internal",
+   "regex": "^CP-[0-9]{4}-[0-9]{5}$",
+   "semanticType": "identifier",
+   "desc": "Charter Party Register key of the next charter out already fixed after the current employment (status FIXED, laycan after the day); null when none",
+   "bd": "Shows forward cover: a ship with a next fixture is off the position list, and the gap from open_date to that laycan is planned ballast or idle time.",
+   "example": "CP-2026-00057",
+   "syn": "next fixture; forward fixture"
+  },
+  {
+   "name": "tce_earnings_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "Realised earnings of the day in EUR: net hire per on-hire day (DP065) at the ECB rate (DP407), voyage margin per voyage day (DP047), or pool net distribution per earning day (DP082); null forward and until closed",
+   "bd": "Time-charter equivalent per ship-day, the desk's yardstick for employment choices; zero on idle, dock and laid-up days, so idle days show what they cost.",
+   "example": "16921.37",
+   "syn": "TCE; daily earnings; time charter equivalent"
+  },
+  {
+   "name": "hire_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Hire paid for a day cannot be negative",
+   "desc": "Hire the group pays the head owner for the day in EUR, from hire statements received under the head charter (DP065) at the ECB rate (DP407); null for owned ships and forward days",
+   "bd": "Daily cost of chartered-in tonnage: TCE earned less this hire is what a chartered-in ship makes or loses each day.",
+   "example": "14967.22",
+   "syn": "head hire; charter-in hire cost"
+  },
+  {
+   "name": "off_hire_hours",
+   "type": "DECIMAL(10,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Off-hire hours in one day lie between 0 and 24",
+   "desc": "Hours of the UTC day inside an off-hire period on the employing charter (Off-Hire Event Register start to end); null when the ship is not on time charter",
+   "bd": "Part-day breakdowns that cut hire; a ship with off-hire hours on many days needs a technical review before it is offered for period business.",
+   "example": "6.50",
+   "syn": "off-hire hours; hours off hire"
+  },
+  {
+   "name": "plan_version",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "plan version counts up from 1",
+   "desc": "Version of the day's row: 1 when the day first enters the schedule, plus one each time a build changes its status, charter or open position; frozen once the day has passed",
+   "bd": "A forward day whose version keeps rising is a plan that keeps moving: the desk confirms it before fixing against that open date.",
+   "example": "4",
+   "syn": "plan version; revision"
+  },
+  {
+   "name": "fixing_conflict_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "desc": "True when the ship is committed on the day to two overlapping charters out, or a chartered-in ship's employment or next fixture runs past its head charter's expected redelivery date",
+   "bd": "The double-fixing alarm: the desk clears every true forward day before fixing again, so no cargo is promised a ship that is not free.",
+   "example": "false",
+   "syn": "double fixing flag; fixing conflict"
+  }
+ ],
+ "partition_by": [
+  "employment_date"
+ ],
+ "unique": [
+  "employment_day_id",
+  "vessel_id",
+  "employment_date"
+ ],
+ "measures": [
+  {
+   "name": "vessel_day_count",
+   "agg": "count_distinct",
+   "expr": "employment_day_id",
+   "desc": "Ship-days in the selection, one per ship per day; filter by date and status for idle or employed days."
+  },
+  {
+   "name": "fleet_vessel_count",
+   "agg": "count_distinct",
+   "expr": "vessel_id",
+   "desc": "Distinct controlled ships in the selection; on one date, the size of the controlled fleet."
+  },
+  {
+   "name": "tce_earnings_eur",
+   "agg": "sum",
+   "expr": "tce_earnings_eur",
+   "desc": "Realised TCE earnings in EUR across the selected ship-days; meaningful over past, closed days only."
+  },
+  {
+   "name": "hire_cost_eur",
+   "agg": "sum",
+   "expr": "hire_cost_eur",
+   "desc": "Head hire paid in EUR across the selected chartered-in ship-days."
+  },
+  {
+   "name": "off_hire_hours",
+   "agg": "sum",
+   "expr": "off_hire_hours",
+   "desc": "Off-hire hours across the selected ship-days on time-charter employment."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "available_vessel_day_count",
+   "type": "simple",
+   "measure": "vessel_day_count",
+   "filter": "employment_date < current_date AND employment_status_code NOT IN ('LAID_UP', 'IN_DRY_DOCK')",
+   "desc": "Past ship-days the controlled fleet was available to trade (not laid up or in dock); the denominator of idle share and TCE per day."
+  },
+  {
+   "name": "idle_vessel_day_count",
+   "type": "simple",
+   "measure": "vessel_day_count",
+   "filter": "employment_date < current_date AND employment_status_code = 'OPEN'",
+   "desc": "Past ship-days spent open and unfixed, idle or ballasting without a fixture; the days the use case aims to cut by two per ship a year."
+  },
+  {
+   "name": "idle_day_share",
+   "type": "ratio",
+   "numerator": "idle_vessel_day_count",
+   "denominator": "available_vessel_day_count",
+   "desc": "Share of available past ship-days spent open and unfixed, by ship, control basis and month; a ratio of counts, never an average of shares."
+  },
+  {
+   "name": "tce_eur_per_available_day",
+   "type": "ratio",
+   "numerator": "tce_earnings_eur",
+   "denominator": "available_vessel_day_count",
+   "desc": "Realised TCE in EUR per available ship-day, idle days counted at zero; read it over closed months, since open voyages carry no TCE yet."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "no_fixing_conflict_on_forward_days",
+   "type": "accuracy",
+   "selector": "fixing_conflict_flag,employment_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "No day after today carries fixing_conflict_flag true; a breach means a ship is committed to two charters at once or beyond its head owner's redelivery date, and the desk must clear it before fixing again."
+  }
+ ],
+ "ai_instructions": "One row per ship per UTC day: days before today are actuals, today and later the plan, rebuilt daily (plan_version counts changes). For the position list read each ship's row for today. Count days by distinct key; add tce_earnings_eur and hire_cost_eur only over past days (null forward and on open voyages). Hire and earnings are confidential: chartering and finance roles only.",
+ "ai_questions": "Which ships open in the next 30 days, and when and where does each open? | How many idle vessel days did each controlled ship have last quarter, and what TCE per available day did the fleet earn? | Which forward days carry a fixing conflict, and under which charter parties?",
+ "ai_synonyms": "Position List; Open Tonnage List; Fleet Employment Plan; Vessel Positioning Plan; Employment Schedule"
+}

@@ -1,0 +1,237 @@
+name: validate-contracts
+
+# Every contract in this repository is validated by the Forge Engine (`fluid validate <file>`): a push or pull request
+# validates the packs it changes (all of them when the validator itself changes), and a weekly run validates every pack.
+# The `packs` job picks them; see .github/scripts/pick_packs.py for the rules and why skipping an unchanged pack is safe.
+# A second job enforces the governance policy every contract must carry; a third validates the OSI (Apache Ossie) semantic model;
+# a fourth checks the industry packs: every use case must be well formed and true to the data products it names.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # The weekly backstop: every pack, whatever changed.
+  schedule:
+    - cron: '30 4 * * 0'
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run; on main every run finishes, so each commit gets a verdict.
+concurrency:
+  group: validate-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Picks the packs to validate. One pack is about 8 runner-minutes of `fluid validate`; all eleven, about 90.
+  packs:
+    name: Packs to validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      any: ${{ steps.pick.outputs.any }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pick
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: python3 .github/scripts/pick_packs.py
+
+  fluid-validate:
+    name: Forge Engine - validate ${{ matrix.pack }}
+    needs: packs
+    if: needs.packs.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45   # strict 0.50.3 validation, its cache warm-up and the ODCS/ODPS export of the largest pack
+    strategy:
+      fail-fast: false
+      # The packs, and the Forge Engine release each one pins, live in .github/scripts/pick_packs.py.
+      matrix: ${{ fromJSON(needs.packs.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements/forge-${{ matrix.forge-version }}.txt
+      - name: Install the Forge Engine (hash-pinned; requirements/forge-<version>.txt per pick_packs.py)
+        run: pip install --require-hashes -r "requirements/forge-${{ matrix.forge-version }}.txt"
+      - name: fluid --version
+        run: fluid --version
+      # The script builds the CLI's composition index once and prints each result as it lands
+      # (see .github/scripts/forge_index/build_composition_index.py for why).
+      - name: fluid validate <file> for every contract of the pack
+        env:
+          FLUID_VALIDATE_STRICT: ${{ matrix.strict }}
+        run: bash .github/scripts/validate_contracts.sh "${{ matrix.pack }}"
+      # Every contract exports to the Bitol standards with the engine's own exporters: ODCS 3.1.0 per expose and ODPS 1.0.0
+      # per product, each checked against the official JSON Schema the engine bundles (tools/export_standards.py).
+      - name: Export to ODCS and ODPS and check each document against its schema
+        env:
+          PACK: ${{ matrix.pack }}
+        run: |
+          source .github/scripts/validation_env.sh
+          python tools/export_standards.py "$PACK"
+
+  governance-policy:
+    name: Governance policy gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - name: Check naming, layers and mandatory governance blocks
+        run: python .github/scripts/check_repo.py
+
+  semantic-model:
+    name: Semantic model (OSI / Apache Ossie)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - name: Semantic integrity of every contract (entities, dimensions, measures, metrics)
+        run: python tools/check_semantics.py
+      - name: Export to Ossie, validate with the official validator, and check the committed model is current
+        run: python tools/export_ossie.py --fetch --check --per-contract
+
+  use-case-packs:
+    name: Industry packs (use cases)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - name: Every use case is well formed, names real products and real metrics, and its value formula is sound
+        run: python tools/check_packs.py
+      - name: The committed pack index is current
+        run: python tools/build_index.py --check
+      - name: Pack tooling tests
+        run: python -m pytest tests -q
+      - name: Industry-model quality review (informational; skills/industry-model-builder/reference/10-post-run-review.md)
+        run: python skills/industry-model-builder/scripts/post_run_review.py --repo . --ci
+        continue-on-error: true
+
+  lineage-and-identity:
+    name: Lineage ports and identity audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - name: Every consumes[] edge resolves to a real output port (0 errors)
+        run: python workbench/tools/trace_lineage.py . --json "$RUNNER_TEMP/trace.json"
+      - name: Every shared identifier points at its book of record
+        run: |
+          for p in financial-services tower-management telecom health-care energy-utilities shipping-logistics \
+                   finance-procurement cyber-resilience cvm-marketing contact-centre hr-workforce; do
+            python skills/industry-model-builder/scripts/repoint_audit.py . --pack "$p"
+          done
+
+  readme-table:
+    name: README pack table is current
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - run: python tools/readme_table.py --check
+
+  # The ten generator-built packs are generated files: regenerating each from its source in workbench/<pack>/ must
+  # reproduce every committed file byte for byte, so a hand edit to a contract (or a generator change without its
+  # regenerated output) fails here.
+  generators:
+    name: Generators reproduce the packs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - name: Regenerate every generator-built pack and compare with the committed files
+        run: |
+          # A generator-built pack is a workbench/<pack>/ folder with products.py (workbench/tools/ holds other tools).
+          for defs in workbench/*/products.py; do
+            gen="$(dirname "$defs")/generate.py"
+            echo "::group::$gen"
+            python "$gen"
+            echo "::endgroup::"
+          done
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain | head -50
+            echo "::error::regenerating the packs changed committed files: run the generators and commit their output"
+            exit 1
+          fi
+
+  # One check that always reports, so branch protection can require contract validation: the matrix above runs only the
+  # packs a change touches, and its check names carry the pack name.
+  validate-result:
+    name: Contract validation result
+    needs: [packs, fluid-validate]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The picked packs passed (or none was picked)
+        env:
+          PACKS_RESULT: ${{ needs.packs.result }}
+          VALIDATE_RESULT: ${{ needs.fluid-validate.result }}
+        run: |
+          echo "packs: $PACKS_RESULT, fluid-validate: $VALIDATE_RESULT"
+          [ "$PACKS_RESULT" = "success" ] || exit 1
+          case "$VALIDATE_RESULT" in success|skipped) ;; *) exit 1 ;; esac
+
+  # After every check above passed, for a push to main only: hand the compiled site files to the website
+  # (.github/workflows/site-export.yml, environment site-handover). No other event reaches it, and it never runs for a fork.
+  site-handover:
+    name: Hand the site files to the website
+    needs: [packs, fluid-validate, governance-policy, semantic-model, use-case-packs, lineage-and-identity, readme-table, generators, validate-result]
+    # always-style condition because fluid-validate is skipped when no pack is picked; every needed result must still be a success.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.packs.result == 'success' && (needs.fluid-validate.result == 'success' || needs.fluid-validate.result == 'skipped') &&
+      needs.governance-policy.result == 'success' && needs.semantic-model.result == 'success' &&
+      needs.use-case-packs.result == 'success' && needs.lineage-and-identity.result == 'success' &&
+      needs.readme-table.result == 'success' && needs.generators.result == 'success' &&
+      needs.validate-result.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/site-export.yml
+    with:
+      handover: true
+    secrets: inherit

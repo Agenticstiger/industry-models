@@ -1,0 +1,367 @@
+{
+ "ref": "DP084",
+ "name": "ED Occupancy Snapshots",
+ "layer": "silver",
+ "schema_name": "emergency",
+ "table": "ed_occupancy_snapshots",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Emergency Department Operations",
+ "capability": "quarter-hourly crowding position of every emergency department",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per emergency department or urgent treatment centre (location_id) per 15-minute snapshot (snapshot_ts, on the quarter hour, UTC): the department's position as its systems showed it at that instant, never restated.",
+ "description": "Crowding position of each emergency department and urgent treatment centre every quarter hour: patients present, awaiting triage and a clinician, boarding after a decision to admit, in corridors, over 12 hours, the longest stay, ambulances waiting to hand over and the longest wait, and treatment spaces open and occupied. Built from ED tracking events, boarding episodes, handovers and the location register; site escalation, ambulance control and major incident command read it. It holds counts, no patient.",
+ "business_value": "Without a timed crowding record, sites see crowding only once corridors are full, escalation levels are declared on phone calls nobody can evidence, and forecasts have no history of ambulances waiting or 12-hour stays to learn from.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "emergency-department-teams",
+  "bed-managers",
+  "ambulance-control",
+  "emergency-planners",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 MeasureReport",
+  "Regulation (EU) 2022/2371 Article 7 (preparedness and response planning reports)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from ED tracking events, boarding episodes, ambulance handovers and the location register)",
+ "taxonomy_lineage": "DP076, DP082, DP083, DP001, DP006 -> DP084 -> site escalation, ambulance control and major incident command; also read by DP093",
+ "derived": true,
+ "build_schedule": "1,16,31,46 * * * *",
+ "build_desc": "dbt model on Databricks run one minute after each quarter hour, appending one row per department: patients present (DP076 ARRIVAL with no DEPARTURE or LEFT_BEFORE_SEEN by snapshot_ts, corrections applied), awaiting triage and clinician, in corridor spaces and over 12 hours; open DP083 episodes; open DP082 handovers; ACTIVE treatment spaces under the department in DP001 and those holding a patient. Rows already written are never restated.",
+ "consumes": [
+  [
+   "DP076",
+   "Arrival, triage, first clinician, zone move, departure and correction stamps that place each patient in the department at the snapshot."
+  ],
+  [
+   "DP083",
+   "Boarding episodes open at the snapshot, for patients boarding."
+  ],
+  [
+   "DP082",
+   "Handovers open at the snapshot, for ambulances waiting and the longest wait."
+  ],
+  [
+   "DP001",
+   "ACTIVE designated treatment spaces under each department and the zone hierarchy that maps DP076 spaces to their department."
+  ]
+ ],
+ "unique": [
+  "ed_occupancy_snapshot_id",
+  "location_id",
+  "snapshot_ts"
+ ],
+ "sectors": [
+  "emergency",
+  "hospitals"
+ ],
+ "partition_by": [
+  "snapshot_date"
+ ],
+ "columns": [
+  {
+   "name": "ed_occupancy_snapshot_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EDO-[0-9]{7}-[0-9]{12}$",
+   "desc": "Key derived from the natural key: EDO-, the seven digits of the department's location_id and snapshot_ts as yyyyMMddHHmm (UTC)",
+   "bd": "One key per department and quarter hour, rebuilt identically from the department and time, so a rerun of the build cannot add a second position for the same moment.",
+   "example": "EDO-0021388-202611180215",
+   "syn": "snapshot id; occupancy snapshot key"
+  },
+  {
+   "name": "snapshot_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Health system's local calendar day of snapshot_ts; the business date of the snapshot and the partition key",
+   "bd": "Groups a local day's positions per department (96, or 92 and 100 on clock-change days), for daily peaks, means and the hours spent over escalation triggers.",
+   "example": "2026-11-18",
+   "syn": "snapshot date; as of date"
+  },
+  {
+   "name": "snapshot_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC instant on the quarter hour at which the position is taken; with location_id the natural key of the row",
+   "bd": "The moment the counts describe; escalation assessments read the latest snapshot before their assessment time, and totals across departments are read at one instant.",
+   "example": "2026-11-18T02:15:00Z",
+   "syn": "snapshot time; as of time; position time"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the emergency department or urgent treatment centre: the ward-level unit above the zones and spaces DP076 records",
+   "bd": "The department the crowding position describes; a site with an adult and a children's department, or an ED and an urgent treatment centre, has one row for each.",
+   "example": "LOC-0021388",
+   "syn": "emergency department; ED unit; department"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the emergency department's organisation, as DP076 records it on the tracking events",
+   "bd": "Joins the snapshot to the department's attendances, boarders and handovers, which are keyed by organisation, and to the site's escalation assessment.",
+   "example": "ORG-000147",
+   "syn": "hospital; provider; site"
+  },
+  {
+   "name": "patients_in_department",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "patients_in_department cannot be negative",
+   "desc": "Patients present at snapshot_ts: an ARRIVAL in DP076 with no DEPARTURE or LEFT_BEFORE_SEEN by then, corrections and cancellations applied",
+   "bd": "The headline crowding count, read against the department's treatment spaces; a stock at one instant, never added across snapshots.",
+   "example": "87",
+   "syn": "patients in ED; census; occupancy"
+  },
+  {
+   "name": "patients_awaiting_triage",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "patients_awaiting_triage cannot be negative",
+   "desc": "Patients present with no TRIAGE_START stamp in DP076 by snapshot_ts (patients being triaged are neither awaiting triage nor a clinician)",
+   "bd": "Patients whose urgency is still unknown; a rising queue here is the first safety signal of crowding at the front door.",
+   "example": "9",
+   "syn": "triage queue; awaiting triage"
+  },
+  {
+   "name": "patients_awaiting_clinician",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "patients_awaiting_clinician cannot be negative",
+   "desc": "Patients present who have been triaged (TRIAGE_END) but have no CLINICIAN_SEEN stamp by snapshot_ts",
+   "bd": "The queue to be seen by a decision-making clinician; with the triage queue it tells whether to call in extra doctors or open a streaming area.",
+   "example": "31",
+   "syn": "waiting to be seen; awaiting doctor"
+  },
+  {
+   "name": "patients_boarding",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "patients_boarding cannot be negative",
+   "desc": "Boarding episodes in DP083 open at snapshot_ts: started on or before it, with no departure by then",
+   "bd": "Patients decided for admission who still occupy ED spaces; the bed capacity the hospital owes the department, and the main driver of corridor care.",
+   "example": "23",
+   "syn": "boarders; admitted patients waiting; DTA waits"
+  },
+  {
+   "name": "patients_in_corridor_spaces",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "patients_in_corridor_spaces cannot be negative",
+   "desc": "Patients present whose latest space at snapshot_ts is flagged in DP076 as a corridor or other non-designated space",
+   "bd": "Patients being cared for where care was not designed to be given; the corridor-care position boards, inspectors and escalation plans watch.",
+   "example": "14",
+   "syn": "corridor patients; corridor care; non-designated space patients"
+  },
+  {
+   "name": "patients_over_12h",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "patients_over_12h cannot be negative",
+   "desc": "Patients present whose DP076 ARRIVAL is more than 12 hours before snapshot_ts",
+   "bd": "Patients past 12 hours from arrival, the waits national data link to higher 30-day mortality; each should already be on the harm review list.",
+   "example": "11",
+   "syn": "12 hour waits; over 12 hours in department"
+  },
+  {
+   "name": "longest_stay_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "longest_stay_minutes cannot be negative",
+   "desc": "Minutes from the earliest ARRIVAL among patients present to snapshot_ts; null when the department is empty",
+   "bd": "The longest current stay, which escalation calls and site managers ask for first; a single figure, so it is read as a maximum, never added.",
+   "example": "1418",
+   "syn": "longest wait; longest time in department"
+  },
+  {
+   "name": "ambulances_awaiting_handover",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "ambulances_awaiting_handover cannot be negative",
+   "desc": "Distinct conveying units (ems_dispatch_id) with a DP082 handover at this department started by snapshot_ts and not released by then",
+   "bd": "Ambulances held at the door instead of answering calls; ambulance control reads it to divert, request release or send a cohorting team.",
+   "example": "6",
+   "syn": "ambulances waiting; ambulance queue; held ambulances"
+  },
+  {
+   "name": "longest_handover_wait_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "longest_handover_wait_minutes cannot be negative",
+   "desc": "Minutes from the earliest clock start among handovers open at snapshot_ts to snapshot_ts; null when no ambulance is waiting",
+   "bd": "Tells control and the site when a crew is nearing an hour at the door, the point beyond which patients are put forward for harm review.",
+   "example": "74",
+   "syn": "longest handover wait; longest ambulance wait"
+  },
+  {
+   "name": "treatment_spaces_open",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "treatment_spaces_open cannot be negative",
+   "desc": "Designated treatment spaces (cubicles, trolley bays, resuscitation and other rooms or beds) under the department that are ACTIVE in DP001 at snapshot_ts",
+   "bd": "The department's usable capacity at that moment, net of spaces closed for refurbishment or outbreak; the denominator of space occupancy.",
+   "example": "64",
+   "syn": "open spaces; ED capacity; cubicles open"
+  },
+  {
+   "name": "treatment_spaces_occupied",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "treatment_spaces_occupied cannot be negative",
+   "desc": "Designated treatment spaces holding at least one patient present at snapshot_ts, from each patient's latest space in DP076",
+   "bd": "With spaces open it gives occupancy; patients beyond the occupied spaces are in corridors, chairs or waiting areas, the overflow escalation responds to.",
+   "example": "64",
+   "syn": "occupied spaces; cubicles in use"
+  }
+ ],
+ "measures": [
+  {
+   "name": "snapshot_count",
+   "agg": "count_distinct",
+   "expr": "ed_occupancy_snapshot_id",
+   "desc": "Count of distinct department snapshots; 96 per department per complete local day (92 or 100 when the clocks change)."
+  },
+  {
+   "name": "max_patients_in_department",
+   "agg": "max",
+   "expr": "patients_in_department",
+   "desc": "Highest number of patients present at any snapshot in the selection."
+  },
+  {
+   "name": "mean_patients_in_department",
+   "agg": "avg",
+   "expr": "patients_in_department",
+   "desc": "Mean patients present per department snapshot; the base of the 12-hour share."
+  },
+  {
+   "name": "mean_patients_over_12h",
+   "agg": "avg",
+   "expr": "patients_over_12h",
+   "desc": "Mean patients present over 12 hours per department snapshot."
+  },
+  {
+   "name": "max_patients_boarding",
+   "agg": "max",
+   "expr": "patients_boarding",
+   "desc": "Highest number of patients boarding at any snapshot in the selection."
+  },
+  {
+   "name": "max_patients_in_corridor_spaces",
+   "agg": "max",
+   "expr": "patients_in_corridor_spaces",
+   "desc": "Highest number of patients in corridor or non-designated spaces at any snapshot."
+  },
+  {
+   "name": "max_ambulances_awaiting_handover",
+   "agg": "max",
+   "expr": "ambulances_awaiting_handover",
+   "desc": "Highest number of ambulances waiting to hand over at any snapshot."
+  },
+  {
+   "name": "mean_treatment_spaces_occupied",
+   "agg": "avg",
+   "expr": "treatment_spaces_occupied",
+   "desc": "Mean occupied treatment spaces per department snapshot."
+  },
+  {
+   "name": "mean_treatment_spaces_open",
+   "agg": "avg",
+   "expr": "treatment_spaces_open",
+   "desc": "Mean open treatment spaces per department snapshot."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "treatment_space_occupancy_share",
+   "type": "ratio",
+   "numerator": "mean_treatment_spaces_occupied",
+   "denominator": "mean_treatment_spaces_open",
+   "desc": "Occupied over open treatment spaces, weighted across the selected snapshots; at one snapshot the department's occupancy, over a day the time-weighted occupancy."
+  },
+  {
+   "name": "over_12h_patient_share",
+   "type": "ratio",
+   "numerator": "mean_patients_over_12h",
+   "denominator": "mean_patients_in_department",
+   "desc": "Share of patients present who have been in the department over 12 hours; an escalation parameter, read at the latest snapshot or weighted over a period."
+  },
+  {
+   "name": "peak_boarding_patients",
+   "type": "simple",
+   "measure": "max_patients_boarding",
+   "desc": "Peak number of patients boarding in a department over the period; the bed gap the site had to close."
+  },
+  {
+   "name": "peak_ambulances_waiting",
+   "type": "simple",
+   "measure": "max_ambulances_awaiting_handover",
+   "desc": "Peak number of ambulances waiting to hand over at a department over the period; the unit hours held at its door at the worst moment."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "ed_occupancy_natural_key_unique",
+   "type": "uniqueness",
+   "selector": "location_id,snapshot_ts",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "One row per department per quarter hour: location_id and snapshot_ts are unique together; a duplicate doubles every peak and mean read for that moment and breaks the derived key."
+  },
+  {
+   "id": "ed_occupancy_components_within_census",
+   "type": "accuracy",
+   "selector": "patients_in_department,patients_awaiting_triage,patients_awaiting_clinician,patients_boarding,patients_in_corridor_spaces,patients_over_12h",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "patients_awaiting_triage + patients_awaiting_clinician, patients_boarding, patients_in_corridor_spaces and patients_over_12h each never exceed patients_in_department; a component above the census means the stamps behind the snapshot disagree."
+  }
+ ],
+ "ai_instructions": "One row per department per quarter hour; every count is a stock at snapshot_ts. Never sum counts across snapshots or days: for a regional total filter one snapshot_ts and sum across departments; over a period use the peak (max) and mean (avg) measures. Occupancy and 12-hour shares are ratios of means. Snapshots are never restated: late stamps land in DP083 and DP085. No personal data.",
+ "ai_questions": "What was the peak number of patients boarding in each emergency department on 18 November 2026? | What was the treatment space occupancy share at each department between 08:00 and 20:00 UTC on 18 November 2026? | At how many quarter-hour snapshots in November 2026 did each department have an ambulance waiting over 60 minutes to hand over?",
+ "ai_synonyms": "ED Crowding Snapshots; Department Census; ED Occupancy Position; Emergency Department Dashboard Feed"
+}

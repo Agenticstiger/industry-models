@@ -1,0 +1,62 @@
+{
+  "ref": "DP187",
+  "name": "Shipment Equipment Assignment",
+  "layer": "silver",
+  "schema_name": "shipments_visibility",
+  "table": "shipment_equipment_assignment",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Shipment Master",
+  "capability": "which box, trailer or ULD carries each shipment leg",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per piece of transport equipment (container, trailer, swap body, ULD or wagon) per shipment leg, current version",
+  "description": "Links each piece of transport equipment to the shipment and leg it carries, for any carrier: a container number for a box or a unit reference for a trailer, swap body, ULD or wagon, with its equipment type, the group line's booking, the transport document, declared cargo gross mass, the shipper-owned flag and stuffing and stripping times. One FCL shipment has many boxes and an LCL box carries many shipments, so this link lets milestones and holds reach the shipment. DCSA Bill of Lading 3.0.",
+  "business_value": "Without this link a terminal or customs hold cannot be traced to the shipment it stops, and customers are told about their cargo by box number they never gave us.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P7Y",
+  "refresh": "hourly",
+  "consumers": ["control-tower-analysts", "terminal-planners", "forwarding-operators", "equipment-controllers"],
+  "standards": ["DCSA Bill of Lading 3.0"],
+  "derived": true,
+  "build_schedule": "0 * * * *",
+  "build_desc": "dbt model run hourly: reads the transport management platform's container and unit assignment feed (landing zone; its bronze product is an R2 backlog item) and the group line's booking lines (DP090), keeps one row per equipment unit per shipment leg in its current version, sets booking_id and transport_document_id from DP091 and DP190, takes shipper_owned_flag from the booking line (group line) or the carrier's booking confirmation (other carriers), and marks group boxes by matching container_number to DP084 equipment_reference.",
+  "upstream_systems": "Transport management platform container and unit assignment feed (landing zone), the group line's booking lines and the container equipment register, joined in dbt hourly",
+  "taxonomy_lineage": "TMS unit assignment feed, DP084, DP090, DP091, DP179, DP180, DP190, DP400 -> DP187 -> DP189, DP195",
+  "sectors": ["forwarding-customs", "liner-shipping", "cross-industry"],
+  "consumes": [
+    ["DP084", "Equipment register of the group's own, leased and managed boxes: a container_number found there is a group box (CANON B012: container_number plain, matched to equipment_reference for own boxes)"],
+    ["DP090", "Booking lines of the group line's bookings: the shipper-owned (SOC) indicator the shipper declared for the box"]
+  ],
+  "columns": [
+    {"name": "shipment_equipment_id", "type": "STRING", "req": true, "pk": true, "sens": "internal", "desc": "Surrogate key of one piece of equipment on one shipment leg, current version", "bd": "The handle for one box or unit on one leg; the same box on a second leg is a second row, so leg-level charges and holds are counted once each.", "example": "SEA-000412771", "regex": "^SEA-[0-9]{9}$", "syn": "equipment assignment key; unit key"},
+    {"name": "shipment_id", "type": "STRING", "req": true, "fk": "DP179.shipment_id", "sens": "internal", "desc": "Shipment Master (DP179) key of the shipment the equipment carries", "bd": "Lets a box, trailer or ULD be read against the customer's job, so holds and detention reach the right order.", "example": "SHP-00412771", "regex": "^SHP-[0-9]{8}$", "syn": "shipment; job; house job"},
+    {"name": "shipment_leg_id", "type": "STRING", "req": false, "fk": "DP180.shipment_leg_id", "sens": "internal", "desc": "Shipment Leg Register (DP180) key of the leg the equipment moves on; empty where the unit is not yet assigned to a leg", "bd": "Says which leg of the journey the box is on, so the leg's milestones and delays apply to the right unit.", "example": "LEG-00412771-02", "syn": "leg; journey leg"},
+    {"name": "container_number", "type": "STRING", "req": false, "sens": "internal", "regex": "^[A-Z]{3}U[0-9]{7}$", "desc": "ISO 6346 container number of the box, for any line's container; empty for non-container units", "bd": "Lets a terminal, customs or demurrage event be followed to the shipment for any box, including boxes of other carriers.", "example": "SLGU1234563", "syn": "container number; box number"},
+    {"name": "transport_unit_reference", "type": "STRING", "req": false, "sens": "internal", "desc": "Reference of a trailer, swap body, ULD or wagon when the unit is not an ISO 6346 box: the ILU code, ULD identifier or wagon number as its owner marks it; never a vehicle registration plate", "bd": "Identifies road, air and rail loading units, which carry the cargo for the legs that are not containers.", "example": "SLGA0412779", "syn": "unit reference; trailer number; ULD number"},
+    {"name": "equipment_type_code", "type": "STRING", "req": false, "fk": "DP400.equipment_type_code", "sens": "none", "desc": "Equipment Type Code List (DP400) key: ISO 6346 size-type code (for example 45R1) or the group code for a swap body or semi-trailer; null for ULDs and rail wagons, which DP400 does not list", "bd": "Gives the length, height, reefer status and TEU factor of the unit, so capacity and reefer plugs are planned on the right basis.", "example": "45R1", "syn": "equipment type; size type; unit type"},
+    {"name": "booking_id", "type": "STRING", "req": false, "fk": "DP091.booking_id", "sens": "internal", "regex": "^BKG-[0-9]{8}$", "desc": "Booking Register (DP091) key of the group line's own booking the box travels under; null for boxes on other carriers' bookings and for road, rail and air units", "bd": "Links a box to the group line's booking, so slots, VGM, free time and the box's moves reconcile; a null marks a box whose carrier data the group does not hold.", "example": "BKG-00412771", "syn": "booking; sea booking"},
+    {"name": "transport_document_id", "type": "STRING", "req": false, "fk": "DP190.transport_document_id", "sens": "internal", "regex": "^TD-[0-9]{10}$", "desc": "Transport Document Register (DP190) key of the master or house bill the unit moves under", "bd": "Ties the box to the bill that gives title to the cargo, so release and delivery checks start from the right document.", "example": "TD-0000412771", "syn": "bill of lading; document; waybill"},
+    {"name": "cargo_gross_weight_kg", "type": "DECIMAL(12,2)", "req": false, "sens": "confidential", "range": ">= 0 AND <= 100000", "range_msg": "Cargo gross weight per unit is between 0 and 100 tonnes", "desc": "Gross mass of the cargo in the unit, in kilograms, as declared for the verified gross mass (VGM) or the booking", "bd": "Feeds weight limits, freight charges and emissions reporting per shipment; it is a declared figure until the weighbridge confirms it.", "example": "18450.00", "syn": "cargo weight; gross mass; cargo mass"},
+    {"name": "shipper_owned_flag", "type": "BOOLEAN", "req": false, "dim": true, "sens": "internal", "desc": "True where the box is shipper-owned (SOC) as the booking states it: the group line's booking line (DP090) or the carrier's booking confirmation; null when not stated", "bd": "Separates shipper-owned boxes from carrier boxes, which decides who pays for repair, detention and the box's return; a box missing from the group's register is not by itself shipper-owned.", "example": "true", "syn": "shipper owned; customer-owned box"},
+    {"name": "stuffed_at", "type": "TIMESTAMP", "req": false, "sens": "internal", "desc": "Time (UTC) the cargo was loaded into the unit, when reported", "bd": "Starts the cargo's time in the unit for claims about packing and for the cut-off checks on the shipment.", "example": "2026-12-01T14:20:00Z", "syn": "stuffing time; packed at"},
+    {"name": "stripped_at", "type": "TIMESTAMP", "req": false, "sens": "internal", "desc": "Time (UTC) the cargo was unloaded from the unit, when reported", "bd": "Ends the cargo's time in the unit, so cargo damage and short-landing claims are placed in the right window.", "example": "2026-12-06T08:05:00Z", "syn": "stripping time; unpacked at"},
+    {"name": "record_date", "type": "DATE", "req": true, "tdim": true, "granularity": "day", "sens": "none", "desc": "Calendar date (UTC) of the last change to the assignment; the as-of date and the partition key", "bd": "Shows how recently an assignment was confirmed. Boxes unchanged for weeks on open jobs are the first ones to check.", "example": "2026-12-04", "syn": "as of date; change date"}
+  ],
+  "partition_by": ["record_date"],
+  "measures": [
+    {"name": "assignment_count", "agg": "count_distinct", "expr": "shipment_equipment_id", "desc": "Count of distinct equipment assignments (one per unit per leg) in the selection."},
+    {"name": "container_count", "agg": "count_distinct", "expr": "container_number", "desc": "Count of distinct container numbers in the selection; a box on two legs counts once."},
+    {"name": "cargo_kg_total", "agg": "sum", "expr": "cargo_gross_weight_kg", "desc": "Sum of declared cargo gross mass in kilograms across the selected units; declared, not verified."}
+  ],
+  "metrics": [
+    {"name": "shipper_owned_container_count", "type": "simple", "measure": "container_count", "filter": "shipper_owned_flag = true", "desc": "Distinct containers owned by the shipper and carried on the group's legs."},
+    {"name": "shipper_owned_container_share", "type": "ratio", "numerator": "shipper_owned_container_count", "denominator": "container_count", "desc": "Share of distinct containers on the group's legs that the shipper owns."},
+    {"name": "non_container_unit_count", "type": "simple", "measure": "assignment_count", "filter": "container_number IS NULL", "desc": "Assignments of trailers, swap bodies, ULDs or wagons, which are not ISO 6346 boxes."}
+  ],
+  "ai_instructions": "One row per unit per shipment leg, current version. Count containers with container_count, never by summing assignments: a box on two legs is two assignments. Join to shipments on shipment_id and to legs on shipment_leg_id. cargo_gross_weight_kg is declared, not verified. Equipment and booking data is commercial: answer only within the asking customer's own shipments.",
+  "ai_questions": "How many containers are on open shipments this week, by equipment type? | Which containers on shipment SHP-00412771 are shipper-owned, and what are their gross masses? | Which transport document carries container SLGU1234563 on leg LEG-00412771-02?",
+  "ai_synonyms": "Equipment Assignment; Box-to-Shipment Link; Unit Assignment Register; Shipment Equipment Register"
+}

@@ -1,0 +1,338 @@
+{
+ "ref": "DP054",
+ "name": "Ward Stay",
+ "layer": "silver",
+ "schema_name": "access",
+ "table": "ward_stay",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Encounters and Hospital Stays",
+ "capability": "conformed ward and bed segments of every hospital stay across the PAS",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per segment of an inpatient, day-case or observation encounter spent in one ward and bed, from arrival to departure; a ward or bed move closes the segment and opens the next, and an open segment is a patient in that bed now.",
+ "description": "Every period a patient spends in one ward and bed (FHIR Encounter.location, OMOP VISIT_DETAIL), conformed from the hospitals' ADT events: encounter, patient, hospital, ward and bed, order in the stay, arrival, departure and hours, encounter class, ward and responsible specialty, attending consultant and an outlier flag. Re-derived every 15 minutes for encounters with new events, so cancelled and back-entered moves correct history. Stays, the ward census, flow snapshots, infection and costing products read it.",
+ "business_value": "Without one conformed segment per move, each PAS counts bed days, outliers and ward length of stay its own way, census and infection rates lack a shared denominator, and the command centre cannot see who is in which bed.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "bed-managers",
+  "nursing-teams",
+  "infection-prevention-teams",
+  "capacity-planners",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "bed-managers",
+  "nursing-teams",
+  "infection-prevention-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Encounter (location)",
+  "HL7 FHIR R5 EncounterHistory",
+  "OMOP CDM v5.5 VISIT_DETAIL",
+  "HL7 v2 ADT"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived every 15 minutes from the ADT Event Stream of the hospitals' PAS, joined to the encounter, location and specialty masters)",
+ "taxonomy_lineage": "DP001, DP006, DP008, DP010, DP028, DP033, DP361 -> DP054 -> DP025, DP045, DP067, DP083, DP158, DP219, DP229, DP233; also read by DP166, DP312",
+ "derived": true,
+ "build_schedule": "*/15 * * * *",
+ "build_desc": "Incremental dbt model on Databricks, run every 15 minutes: for each encounter with a new DP033 event it replays the encounter's events in event_occurred_at order, drops CANCEL_ events with the moves they undo, opens a segment at each ADMIT, CHANGE_TO_INPATIENT or move to another ward or bed, closes it at the next move, DISCHARGE or CHANGE_TO_OUTPATIENT, keeps it open over LEAVE_ pairs (the bed is held), and takes the ward's specialty from the DP001 version valid at arrival. Segment keys are held in a key map.",
+ "consumes": [
+  [
+   "DP033",
+   "Admit, transfer, discharge, class change and leave events and their cancellations, with occurrence times, locations, responsible specialty and attending clinician, which open and close each segment."
+  ],
+  [
+   "DP001",
+   "The WARD ancestor of each bed and the ward's designated specialty in the version valid at arrival, for ward_location_id, ward_specialty_id and the outlier flag."
+  ],
+  [
+   "DP008",
+   "The specialty hierarchy, so the outlier flag compares ward and responsible specialty at SPECIALTY level, not at service level."
+  ],
+  [
+   "DP028",
+   "Encounter status, so segments of cancelled or entered-in-error encounters are dropped and a discharged encounter keeps no open segment."
+  ]
+ ],
+ "sectors": [
+  "hospitals"
+ ],
+ "partition_by": [
+  "start_date"
+ ],
+ "columns": [
+  {
+   "name": "ward_stay_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WS-[0-9]{12}$",
+   "desc": "Segment identifier minted by the build's key map from the encounter and the ADT event that opened the segment, so re-deriving after a cancel keeps untouched segments' keys",
+   "bd": "Gives each ward and bed period one key that census rows, infection cases and cost lines can cite, so a bed day is counted once however often the stay is rebuilt.",
+   "example": "WS-000418722031",
+   "syn": "ward segment id; visit detail id"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the inpatient, day-case or observation encounter the segment belongs to (HL7 v2 PV1-19 visit number, through DP033)",
+   "bd": "Groups the segments of one stay, so DP047 counts ward moves and critical care time and costing charges each ward's hours to the right stay.",
+   "example": "EN-20261030417",
+   "syn": "inpatient encounter; visit number"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient, resolved to the surviving identity after merges",
+   "bd": "Ties bed occupancy to a person for infection contact tracing and handover; personal, so agents count segments and encounters, never named patients.",
+   "example": "PT-0004823117",
+   "syn": "patient number; EMPI id"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital whose PAS recorded the stay (the DP033 sending facility)",
+   "bd": "First cut of every bed count: the command centre balances the six hospitals on it, and each hospital answers for its own outliers and moves.",
+   "example": "ORG-000147",
+   "syn": "hospital; site"
+  },
+  {
+   "name": "ward_location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the ward (location_type WARD) the patient is on: the WARD ancestor of the DP033 to_location_id",
+   "bd": "The unit of the census, staffing and infection rates; a place, not a clinical fact: agents may count by ward with counts below 10 suppressed, and DP022 labels govern restricted-category rows.",
+   "example": "LOC-0021301",
+   "syn": "ward; unit"
+  },
+  {
+   "name": "bed_location_id",
+   "type": "STRING",
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the bed (location_type BED) the patient occupies; null when placed on the ward without a bed, as on a trolley or chair",
+   "bd": "Shows which bed is taken now and who lay in it before, which bed boards and contact tracing after an infection need; a bed move opens a new segment.",
+   "example": "LOC-0021457",
+   "syn": "bed; bed space"
+  },
+  {
+   "name": "sequence_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Segments are numbered from 1",
+   "desc": "Order of the segment within the encounter by start_at, 1 for the admitting ward and bed",
+   "bd": "Tells the admitting ward from later moves: segments after the first are moves the patient made, which DP045 and DP047 count as transfers and ward moves.",
+   "example": "2",
+   "syn": "segment number; move order"
+  },
+  {
+   "name": "start_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the patient arrived in the ward and bed: event_occurred_at of the opening ADT event, never the time it was keyed",
+   "bd": "Start of the patient's time on the ward: occupancy at any moment, moves at night and time to a specialty bed are measured from it.",
+   "example": "2026-11-04T10:52:00Z",
+   "syn": "arrival time; segment start"
+  },
+  {
+   "name": "end_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the patient left the ward or bed, from the next move, discharge or class change event; null while open; a leave of absence does not end it",
+   "bd": "An open segment is a patient in that bed now (leave included, as the bed is held); a closed one gives the hours the ward and bed were used.",
+   "example": "2026-11-07T15:20:00Z",
+   "syn": "departure time; segment end"
+  },
+  {
+   "name": "start_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of start_at in the hospital's local time zone; the as-of date and the partition key",
+   "bd": "Day an arrival counts in for moves and ward admissions; occupancy on a date is read from start_at and end_at overlapping it, as the midnight census in DP045 does.",
+   "example": "2026-11-04",
+   "syn": "arrival date; segment date; as of date"
+  },
+  {
+   "name": "duration_hours",
+   "type": "DECIMAL(9,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A segment cannot last a negative time",
+   "desc": "Hours from start_at to end_at, to two decimals; null while the segment is open",
+   "bd": "Bed hours the ward and bed were used: summed per ward for occupied bed days and costing and per stay for length of stay; never counted for an open segment.",
+   "example": "76.47",
+   "syn": "segment hours; bed hours"
+  },
+  {
+   "name": "encounter_class",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "IMP",
+    "SS",
+    "OBSENC"
+   ],
+   "desc": "FHIR Encounter.class of the encounter at segment start, from DP033 (HL7 v2 PV1-2): IMP inpatient, SS short stay or day case, OBSENC observation",
+   "bd": "IMP inpatients fill overnight beds, SS day cases go home the same day and OBSENC patients are observed before an admission decision; bed-day denominators choose which to count.",
+   "example": "IMP",
+   "syn": "patient class; encounter class"
+  },
+  {
+   "name": "ward_specialty_id",
+   "type": "STRING",
+   "fk": "DP008.specialty_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty the ward is designated for, in the DP001 version valid at start_at",
+   "bd": "What the ward is staffed and equipped for; set beside the responsible specialty it shows outliers, and on a patient's row it hints at the condition, so it is health data.",
+   "example": "SPC-0300",
+   "syn": "ward specialty; ward designation"
+  },
+  {
+   "name": "responsible_specialty_id",
+   "type": "STRING",
+   "fk": "DP008.specialty_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty responsible for the patient in the segment, the latest HL7 v2 PV1-10 hospital service DP033 sent within it",
+   "bd": "Who answers for the patient's care on this ward: costing, consultant activity and outlier reviews read it; it reveals the kind of care received, so it is health data.",
+   "example": "SPC-0110",
+   "syn": "treating specialty; responsible specialty"
+  },
+  {
+   "name": "attending_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the consultant attending the patient in the segment, the latest HL7 v2 PV1-7 DP033 sent within it; null when the PAS sends none",
+   "bd": "Names who was responsible for the patient on this ward, for outlier review, incident investigation and care-relationship checks on record access (DP025); staff identity, never shown to agents.",
+   "example": "PR-00031477",
+   "syn": "attending clinician; consultant"
+  },
+  {
+   "name": "outlier_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when ward_specialty_id and responsible_specialty_id roll up to different SPECIALTY rows of DP008; false when they match or the ward has no designated specialty",
+   "bd": "Marks patients placed on another specialty's ward because their own was full: outliers stay longer, move more and are reviewed later, so bed managers bring them back first.",
+   "example": "true",
+   "syn": "outlier; boarder; sleep-out"
+  }
+ ],
+ "measures": [
+  {
+   "name": "ward_stay_count",
+   "agg": "count_distinct",
+   "expr": "ward_stay_id",
+   "desc": "Count of distinct ward and bed segments; one row per segment, so no version filter applies."
+  },
+  {
+   "name": "stay_encounter_count",
+   "agg": "count_distinct",
+   "expr": "encounter_id",
+   "desc": "Count of distinct encounters with a segment in the filter; one stay has several segments, so never add it across wards."
+  },
+  {
+   "name": "bed_hours_total",
+   "agg": "sum",
+   "expr": "duration_hours",
+   "desc": "Hours spent in the selected closed segments, the base of occupied bed days (divide by 24) and ward costing."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "occupied_segment_count",
+   "type": "simple",
+   "measure": "ward_stay_count",
+   "filter": "end_at IS NULL",
+   "desc": "Open segments at the last build: patients in a ward or bed now, patients on leave included, per hospital and class."
+  },
+  {
+   "name": "outlier_occupied_count",
+   "type": "simple",
+   "measure": "ward_stay_count",
+   "filter": "end_at IS NULL AND outlier_flag = true",
+   "desc": "Open segments of patients on another specialty's ward: the outliers bed managers aim to bring back now."
+  },
+  {
+   "name": "outlier_occupied_share",
+   "type": "ratio",
+   "numerator": "outlier_occupied_count",
+   "denominator": "occupied_segment_count",
+   "desc": "Share of occupied beds taken by outlier patients at the last build, read per hospital and encounter class."
+  },
+  {
+   "name": "in_stay_move_count",
+   "type": "simple",
+   "measure": "ward_stay_count",
+   "filter": "sequence_number > 1",
+   "desc": "Segments after the first of their encounter, dated by start_date: every move between wards or beds patients made."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "ward_stay_segments_contiguous",
+   "type": "accuracy",
+   "selector": "encounter_id,sequence_number,start_at,end_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Within an encounter sequence_number runs 1 to n in start_at order, segments do not overlap and each end_at equals the next segment's start_at; otherwise bed days double count or vanish between moves."
+  },
+  {
+   "id": "ward_stay_single_open_segment",
+   "type": "accuracy",
+   "selector": "encounter_id,start_at,end_at,duration_hours",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each encounter has at most one open segment, and every closed one has duration_hours equal to end_at minus start_at; otherwise a discharged patient still fills a bed in the census."
+  }
+ ],
+ "ai_instructions": "One row per ward and bed segment, re-derived every 15 minutes; end_at null means the patient is in that bed now, leave included. Count segments for moves and encounters for stays; sum duration_hours over closed segments only. Specialties, patient and consultant are denied: answer by hospital, ward, encounter class, time and outlier flag, counts below 10 suppressed; never per patient.",
+ "ai_questions": "How many patients are in a bed right now on each ward, and how many of them are outliers? | How many moves between wards or beds started between 22:00 and 07:00 last week at each hospital? | How many bed hours did closed inpatient segments account for at each hospital in October 2026?",
+ "ai_synonyms": "Ward Segments; Bed Stay Segments; Ward Movement History; Visit Detail; Encounter Location History"
+}

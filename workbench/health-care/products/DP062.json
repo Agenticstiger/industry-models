@@ -1,0 +1,319 @@
+{
+ "ref": "DP062",
+ "name": "Missed Appointment Risk Scores",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "missed_appointment_risk_scores",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Booking and Clinic Scheduling",
+ "capability": "a per-appointment non-attendance score that targets reminders and backfill",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per upcoming appointment per scoring run, scored on the local calendar day of the run.",
+ "description": "Non-attendance score for each upcoming appointment, one row per appointment per scoring run, built each morning ahead of the reminder run. It holds the predicted probability of non-attendance, its risk band and main factors, the booking action recommended, the model that scored it, the attributes withheld from it, and what then happened: any change to the booking and the attendance. Patient administration uses it to target reminders and offers of another time; capacity planners use it to size backfill.",
+ "business_value": "Without targeted scores every patient gets the same reminder and clinics lose slots that could have been predicted and backfilled, and nobody can show whether an offer of another time or a video slot was taken up.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "patient-administration",
+  "capacity-planners",
+  "ai-governance",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration"
+ ],
+ "standards": [
+  "Regulation (EU) 2016/679 (GDPR) Article 22",
+  "Regulation (EU) 2024/1689 (AI Act)",
+  "HL7 FHIR R5 Appointment"
+ ],
+ "upstream_systems": "Databricks lakehouse (daily scored batch) from the appointment register and its version history, scored by the model registered in the AI system inventory",
+ "taxonomy_lineage": "DP007, DP010, DP026, DP035, DP036, DP383 -> DP062 -> reminder and backfill worklists; also read by DP055, DP401",
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks at 05:30 local time: takes each DP026 appointment still BOOKED for a future start; builds features as at the run time from DP026 versions, DP035 change events and DP036 reminder replies committed before it (booking lead time, reschedules and cancellations, the patient's earlier NOSHOW count, reminder delivery and reply); scores them with the registered model; sets the risk band and the recommended booking action; and writes one row per appointment. Later DP026 versions set post_score_booking_change and attended_flag once the start has passed.",
+ "consumes": [
+  [
+   "DP026",
+   "Appointment version history before the run (lead time, reschedules, earlier NOSHOW count as features) and after it (booking changes, and the FULFILLED or NOSHOW status that sets attended_flag)."
+  ],
+  [
+   "DP035",
+   "Change events before the run (reschedules, cancellations and the patient's earlier NOSHOW events with their notice hours) as features, and changes after it for post_score_booking_change."
+  ],
+  [
+   "DP036",
+   "Reminder delivery and replies before the run (delivered or failed reminders, confirmations, cancel requests) as features, so an undelivered reminder is not read as a likely no-show."
+  ]
+ ],
+ "sectors": [
+  "outpatient",
+  "hospitals"
+ ],
+ "partition_by": [
+  "scoring_date"
+ ],
+ "columns": [
+  {
+   "name": "dna_risk_score_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one score: one row per appointment per scoring run, minted when the run writes it and never reused",
+   "bd": "The key a reminder, an offer of another time and a backfill decision cite, so each action traces to the score behind it.",
+   "example": "DRS-0000418772",
+   "syn": "non-attendance score; DNA score id; risk score id",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^DRS-[0-9]{10}$"
+  },
+  {
+   "name": "appointment_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Appointment Register (DP026) key of the upcoming appointment scored; an appointment can carry one score per scoring run",
+   "bd": "Joins the score to the booking, so the outcome that proves or disproves it can be read from the same appointment.",
+   "example": "AP-20261130882",
+   "syn": "appointment scored; booking id",
+   "fk": "DP026.appointment_id",
+   "semanticType": "identifier",
+   "regex": "^AP-[0-9]{11}$"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Master Patient Index (DP010) key of the patient booked, following merges to the survivor; a key for reminders only, never a model feature",
+   "bd": "Identifies whom a reminder or an offer of another time goes to, so the team acts on a score without opening the record.",
+   "example": "PT-0004823117",
+   "syn": "patient; booked patient",
+   "fk": "DP010.patient_id",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$"
+  },
+  {
+   "name": "geo_area_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Public Health Geography and Deprivation Reference (DP007) key of the patient's small area, for subgroup monitoring only and never a model feature",
+   "bd": "Shows whether reminders reach deprived areas as well as others; it is a monitoring cut, never a reason to score a person differently.",
+   "example": "GEO-104233",
+   "syn": "small area; deprivation area",
+   "fk": "DP007.geo_area_id",
+   "semanticType": "identifier",
+   "regex": "^GEO-[0-9]{6}$"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "AI System Inventory (DP383) key of the scoring system that produced the score",
+   "bd": "Ties every score to its registered AI system, so the governance office can audit the model that set reminder priorities.",
+   "example": "AI-0042",
+   "syn": "scoring system; AI system",
+   "fk": "DP383.ai_system_id",
+   "semanticType": "identifier",
+   "regex": "^AI-[0-9]{4}$"
+  },
+  {
+   "name": "ai_model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Release of the model that scored the appointment, as deployed in the model registry; the ai_model_version DP401 monitors per release",
+   "bd": "Lets monitoring compare accuracy across releases and say which model set a patient's reminder priority; a new release starts a new performance baseline.",
+   "example": "dna-gbm-2.3.1",
+   "syn": "model version; model release"
+  },
+  {
+   "name": "scoring_run_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the scoring run produced the score; every feature is taken as known at this time",
+   "bd": "Fixes the moment the prediction was made, so the score is judged only against what was known then.",
+   "example": "2026-11-30T05:31:12Z",
+   "syn": "scoring time; run time"
+  },
+  {
+   "name": "scoring_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Local calendar date of the scoring run; the as-of date of the score and the partition key",
+   "bd": "Counts scores and risk bands by day, to see how many upcoming appointments the reminder run covers ahead of each clinic day.",
+   "example": "2026-11-30",
+   "syn": "scoring day; as of date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "dna_probability",
+   "type": "DECIMAL(5,4)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Predicted probability, from 0 to 1, that the patient does not attend the appointment, from the scoring model",
+   "bd": "The number behind the risk band; read it as a probability, never as a percentage, and never add it across appointments.",
+   "example": "0.3125",
+   "syn": "non-attendance probability; DNA probability",
+   "range": ">= 0 AND <= 1",
+   "range_msg": "a probability runs from 0 to 1"
+  },
+  {
+   "name": "risk_band",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Risk band the probability falls in at the thresholds in force: LOW, MEDIUM or HIGH",
+   "bd": "HIGH drives the extra reminder or backfill plan; LOW appointments get the standard reminder only.",
+   "example": "HIGH",
+   "syn": "risk band; risk level",
+   "dim": true,
+   "enum": [
+    "LOW",
+    "MEDIUM",
+    "HIGH"
+   ]
+  },
+  {
+   "name": "top_factors",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Main drivers of the score as a short list of factor names, such as lead time, prior non-attendance or slot time",
+   "bd": "Tells the team why the appointment is at risk, so a reminder can address the lead time or a missed earlier visit.",
+   "example": "lead time; prior non-attendance",
+   "syn": "score drivers; reasons"
+  },
+  {
+   "name": "recommended_booking_action",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Booking action the score recommends: EXTRA_REMINDER, OFFER_OTHER_TIME, OFFER_VIRTUAL (a video or telephone consultation), BACKFILL (offer the slot to the waiting list) or NO_ACTION",
+   "bd": "The decision the score drives; each action costs staff time, so the team sees what the score asks it to spend.",
+   "example": "EXTRA_REMINDER",
+   "syn": "recommended action; suggested intervention; next best action",
+   "dim": true,
+   "enum": [
+    "EXTRA_REMINDER",
+    "OFFER_OTHER_TIME",
+    "OFFER_VIRTUAL",
+    "BACKFILL",
+    "NO_ACTION"
+   ]
+  },
+  {
+   "name": "post_score_booking_change",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NONE",
+    "RESCHEDULED",
+    "SWITCHED_TO_REMOTE",
+    "CANCELLED"
+   ],
+   "desc": "Change to the booking between the scoring run and the appointment start, from later DP026 versions: RESCHEDULED (start moved), SWITCHED_TO_REMOTE (medium made remote), CANCELLED or NONE; null until the start",
+   "bd": "Shows whether an offer of another time or a remote consultation was taken up and which slots were freed for backfill, so the score's advice is judged against what happened to the booking.",
+   "example": "RESCHEDULED",
+   "syn": "booking change after score; post-score change; offer taken up"
+  },
+  {
+   "name": "excluded_features",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Protected attributes and proxies withheld from the model, listed by name, so the scoring can be audited for bias",
+   "bd": "Shows the fairness boundary of the model: which attributes never fed a score, for the governance review.",
+   "example": "sex; ethnicity; area deprivation; language",
+   "syn": "withheld features; excluded attributes"
+  },
+  {
+   "name": "attended_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "sens": "internal",
+   "desc": "Observed outcome: true when the appointment was fulfilled, false when it was missed (NOSHOW); null until the appointment date has passed and while a cancelled booking is unresolved",
+   "bd": "The label the model is judged against; it is only known after the appointment, so monitoring waits for it.",
+   "example": "false",
+   "syn": "attended outcome; observed attendance"
+  }
+ ],
+ "measures": [
+  {
+   "name": "scored_appointment_count",
+   "agg": "count_distinct",
+   "expr": "appointment_id",
+   "desc": "Count of distinct appointments in the selection; an appointment scored on several runs is counted once."
+  },
+  {
+   "name": "mean_dna_probability",
+   "agg": "avg",
+   "expr": "dna_probability",
+   "desc": "Mean predicted non-attendance probability across the selected scores; a mean, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "high_risk_appointment_count",
+   "type": "simple",
+   "measure": "scored_appointment_count",
+   "filter": "risk_band = 'HIGH'",
+   "desc": "Scored appointments in the HIGH risk band, the population that receives the extra reminder or backfill."
+  },
+  {
+   "name": "observed_appointment_count",
+   "type": "simple",
+   "measure": "scored_appointment_count",
+   "filter": "attended_flag IS NOT NULL",
+   "desc": "Scored appointments whose outcome is known, the base for monitoring the score against what happened."
+  },
+  {
+   "name": "missed_observed_count",
+   "type": "simple",
+   "measure": "scored_appointment_count",
+   "filter": "attended_flag = false",
+   "desc": "Scored appointments that were missed, the numerator of the observed non-attendance share."
+  },
+  {
+   "name": "observed_non_attendance_share",
+   "type": "ratio",
+   "numerator": "missed_observed_count",
+   "denominator": "observed_appointment_count",
+   "desc": "Share of observed scored appointments that were missed, read by risk band to check the score ranks risk."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "dna_score_one_per_run",
+   "type": "accuracy",
+   "selector": "appointment_id,scoring_run_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "appointment_id and scoring_run_at are unique together: one score per appointment per scoring run."
+  },
+  {
+   "id": "dna_score_withholds_features",
+   "type": "accuracy",
+   "selector": "excluded_features,ai_system_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every score names the protected attributes withheld and its registered AI system, so no score is issued without a stated fairness boundary."
+  }
+ ],
+ "ai_instructions": "One row per appointment per scoring run: count each appointment once, at its latest run, and never add probabilities. A score is a prediction, not a finding about a person; read attended_flag only once the appointment date has passed. patient_id is personal data: answer with counts by risk band and action, suppress small cells, and never name a patient.",
+ "ai_questions": "How many upcoming appointments are in the high risk band, by recommended booking action? | What share of observed scored appointments was missed, by risk band? | Of appointments where the score recommended another time, what share were rescheduled before the appointment date?",
+ "ai_synonyms": "DNA Risk Score; Non-Attendance Risk; Missed Appointment Predictions"
+}

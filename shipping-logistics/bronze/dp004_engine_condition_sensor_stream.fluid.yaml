@@ -1,0 +1,761 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP004 | Fleet and Technical Management
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.engine-monitoring.sensor-reading.v1 -> Databricks Unity Catalog sl_bronze.fleet_technical.engine_condition_sensor_stream (Delta)
+# Lineage   : Onboard engine monitoring systems via the ship-to-shore gateway -> DP004 -> DP021 (Engine Condition Daily Aggregate)
+# Grain     : One row per reading of one sensor channel on one engine, generator or turbocharger (a Vessel Component Register position) of one ship at one sample time, as the onboard monitoring system sent it; append-only.
+# Standards : ISM Code (SOLAS IX); Regulation (EC) No 336/2006
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_fleet_technical.engine_condition_sensor_stream_v1
+name: Engine Condition Sensor Stream
+description: 'Raw condition telemetry from the engine monitoring systems of ships the group technically manages
+  and has connected: one row per reading of one sensor channel (temperature, pressure, speed, vibration) on a main
+  or auxiliary engine, generator or turbocharger, with its value, unit, signal quality, alarm state and the engine''s
+  running state and load. It feeds the daily engine condition aggregate (DP021) that predictive maintenance reads,
+  in support of the maintenance the ISM Code requires.'
+domain: Fleet and Technical Management
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- fleet-technical
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp004
+  taxonomy-domain: fleet_technical
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P13M
+  owner-team: sl-fleet
+  business-value: 'Without the readings a failing turbocharger or bearing shows only when it stops the ship: superintendents
+    cannot see a temperature drifting for weeks, the predictive model has nothing to learn from, and off-hire and
+    emergency repairs stay unplanned.'
+  grain: One row per reading of one sensor channel on one engine, generator or turbocharger (a Vessel Component
+    Register position) of one ship at one sample time, as the onboard monitoring system sent it; append-only.
+  consumers: technical-superintendents, fleet-managers, data-scientists, ai-agents
+  generated-by: industry-models
+  standards: ISM Code (SOLAS IX); Regulation (EC) No 336/2006
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-fleet
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-fleet'
+    oncall: sl-fleet-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Fleet and Technical Management
+    subdomain: Hull, Condition and Environmental Equipment
+    businessCapability: machinery condition telemetry for engine and generator health monitoring
+    valueStream: Fleet
+exposes:
+- exposeId: engine_condition_sensor_stream
+  title: Engine Condition Sensor Stream
+  description: 'Without the readings a failing turbocharger or bearing shows only when it stops the ship: superintendents
+    cannot see a temperature drifting for weeks, the predictive model has nothing to learn from, and off-hire and
+    emergency repairs stay unplanned. Grain: One row per reading of one sensor channel on one engine, generator
+    or turbocharger (a Vessel Component Register position) of one ship at one sample time, as the onboard monitoring
+    system sent it; append-only.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - fleet-technical
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P13M
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: fleet_technical
+      table: engine_condition_sensor_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - sampled_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: reading_id
+      type: STRING
+      required: true
+      description: Group surrogate for one sensor reading (RDG-, year of receipt, 12-digit sequence), minted when
+        the shore platform parses the message
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Reading ID
+      businessDefinition: Identifies one reading as received, so a value the ship resends after a satellite outage
+        is recognised and counted once.
+      validationRules:
+      - type: regex
+        constraint: ^RDG-[0-9]{4}-[0-9]{12}$
+        message: Value must match pattern ^RDG-[0-9]{4}-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: RDG-2026-000041277101
+        synonyms: reading id; sensor reading id
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Vessel Register (DP001) key of the ship the engine is fitted on, set by the ship-to-shore gateway
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: Puts every reading on its ship, so engine condition rolls up per ship and like engines
+        are compared across sister ships.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: ship id; vessel key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: component_id
+      type: STRING
+      required: true
+      description: Vessel Component Register (DP002) position of the engine, generator or turbocharger the sensor
+        is on, mapped from the onboard tag list at landing
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Component ID
+      businessDefinition: The equipment the reading describes, so a drifting value is tied to the unit, its maintenance
+        jobs and its defects; the daily aggregate keys on it.
+      validationRules:
+      - type: regex
+        constraint: ^CMP-[0-9]{7}$
+        message: Value must match pattern ^CMP-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: CMP-0004127
+        synonyms: equipment id; component key; engine id
+        references: bronze.sl_fleet_technical.vessel_component_register_v1.component_id
+    - name: sensor_code
+      type: STRING
+      required: true
+      description: The group's channel code for the measured point, the same on like engines across the fleet, mapped
+        from the maker's tag at landing
+      sensitivity: internal
+      businessName: Sensor Code
+      businessDefinition: Lets superintendents compare one measured point, such as cylinder 3 exhaust gas temperature,
+        across engines and ships whatever each maker calls it; trends are read within one code.
+      tags:
+      - dimension
+      labels:
+        example: ME.CYL3.EXH_TEMP
+        synonyms: channel code; tag; measuring point
+    - name: quantity_kind_code
+      type: STRING
+      required: true
+      description: Physical quantity the channel measures, set on the channel in the group's tag list; the group's
+        list, owned by this product
+      sensitivity: none
+      businessName: Quantity Kind Code
+      businessDefinition: TEMPERATURE, PRESSURE, ROTATIONAL_SPEED, VIBRATION, FLOW, LEVEL, ELECTRICAL (volts, amps,
+        kilowatts) or OTHER. Picks the screening rule; two kinds are never mixed in one figure.
+      validationRules:
+      - type: enum
+        constraint: TEMPERATURE,PRESSURE,ROTATIONAL_SPEED,VIBRATION,FLOW,LEVEL,ELECTRICAL,OTHER
+        message: 'Value must be one of: TEMPERATURE, PRESSURE, ROTATIONAL_SPEED, VIBRATION, FLOW, LEVEL, ELECTRICAL,
+          OTHER'
+      tags:
+      - dimension
+      labels:
+        example: TEMPERATURE
+        synonyms: measured quantity; quantity type
+    - name: sampled_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the onboard system sampled the value, as the ship stamped it, corrected for clock
+        offset where the gateway knows it
+      sensitivity: internal
+      businessName: Sampled At
+      businessDefinition: 'When the engine was in that state: trends, alarm timing and the daily aggregate''s day
+        boundary run on it, never on the time the reading reached shore.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-13T22:15:00Z'
+        synonyms: sample time; reading time; measured at
+    - name: measured_value
+      type: DECIMAL(14,4)
+      required: false
+      description: Value measured at the sample time, in the unit in engineering_unit, as the onboard system sent
+        it; null when the channel reported a sensor fault
+      sensitivity: internal
+      businessName: Measured Value
+      businessDefinition: The number condition monitoring tests against limits and baselines; read only with its
+        sensor_code and unit, and never summed across channels or readings.
+      labels:
+        example: '412.5000'
+        synonyms: reading value; sensor value
+    - name: engineering_unit
+      type: STRING
+      required: true
+      description: Engineering unit of measured_value as configured on the channel, in the group's unit spelling
+        (degC, bar, rpm, mm/s, kW, %, m3/h)
+      sensitivity: none
+      businessName: Engineering Unit
+      businessDefinition: Stops a value in bar being compared with one in kilopascals after a sensor exchange; the
+        daily aggregate converts each sensor_code to one unit before it trends.
+      labels:
+        example: degC
+        synonyms: unit; unit of measure
+    - name: signal_quality_code
+      type: STRING
+      required: true
+      description: Quality of the reading as the onboard system or the landing check set it; the group's list, owned
+        by this product
+      sensitivity: none
+      businessName: Signal Quality Code
+      businessDefinition: GOOD usable; SUSPECT outside the channel's plausible range or frozen, kept but left out
+        of baselines; SENSOR_FAULT a failed sensor or open circuit, itself a maintenance job.
+      validationRules:
+      - type: enum
+        constraint: GOOD,SUSPECT,SENSOR_FAULT
+        message: 'Value must be one of: GOOD, SUSPECT, SENSOR_FAULT'
+      tags:
+      - dimension
+      labels:
+        example: GOOD
+        synonyms: signal quality; data quality
+    - name: alarm_active_flag
+      type: BOOLEAN
+      required: true
+      description: True when the channel was in alarm in the onboard alarm and monitoring system at the sample time
+      sensitivity: none
+      businessName: Alarm Active Flag
+      businessDefinition: Separates readings past the alarm limit set on board from normal ones; the daily aggregate
+        counts alarm readings per engine, an early sign before a slowdown or shutdown.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: in alarm; alarm state
+    - name: engine_running_flag
+      type: BOOLEAN
+      required: true
+      description: True when the engine or generator was running at the sample time, from its running signal
+      sensitivity: none
+      businessName: Engine Running Flag
+      businessDefinition: Readings from a stopped engine say nothing about wear, so baselines and models use running
+        readings only, and the daily aggregate derives running hours from it.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: running; engine on
+    - name: engine_load_pct
+      type: DECIMAL(5,2)
+      required: false
+      description: Engine load at the sample time as a percentage of its maximum continuous rating, where the monitoring
+        system reports it; null otherwise
+      sensitivity: internal
+      businessName: Engine Load %
+      businessDefinition: 'Temperatures and pressures follow load, so a value is compared with the baseline at like
+        load: a rise at the same load is wear, a rise with load is not.'
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 100'
+        message: engine load is a percentage between 0 and 100
+      labels:
+        example: '78.50'
+        synonyms: engine load; load percent
+    - name: received_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the shore platform received the reading from the ship-to-shore gateway
+      sensitivity: none
+      businessName: Received At
+      businessDefinition: Shows the delay from ship to shore; readings held on board through a satellite outage
+        arrive late but keep their sample time, so late data is not read as a live alarm.
+      labels:
+        example: '2026-12-13T22:16:41Z'
+        synonyms: receipt time; landed at
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: engine_condition_sensor_stream_key_unique
+        type: uniqueness
+        selector: reading_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (reading_id) must be unique per record.
+      - id: engine_condition_sensor_stream_required_complete
+        type: completeness
+        selector: vessel_id,component_id,sensor_code,quantity_kind_code,sampled_at,engineering_unit,signal_quality_code,alarm_active_flag,engine_running_flag,received_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: engine_condition_sensor_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: engine_condition_sensor_stream_reading_id_valid
+        type: valid_values
+        selector: reading_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RDG-[0-9]{4}-[0-9]{12}$.
+      - id: engine_condition_sensor_stream_component_id_valid
+        type: valid_values
+        selector: component_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CMP-[0-9]{7}$.
+      - id: engine_condition_sensor_stream_quantity_kind_code_valid
+        type: valid_values
+        selector: quantity_kind_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: TEMPERATURE, PRESSURE, ROTATIONAL_SPEED, VIBRATION, FLOW, LEVEL, ELECTRICAL,
+          OTHER.'
+      - id: engine_condition_sensor_stream_signal_quality_code_valid
+        type: valid_values
+        selector: signal_quality_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: GOOD, SUSPECT, SENSOR_FAULT.'
+      - id: engine_condition_sensor_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: engine_condition_sensor_stream_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      - id: engine_condition_sensor_stream_component_id_ref
+        type: valid_values
+        selector: component_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null component_id must exist in Vessel Component Register (DP002).
+      - id: engine_reading_one_per_channel_time
+        type: uniqueness
+        selector: component_id,sensor_code,sampled_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: One reading per component, sensor code and sample time after deduplication; a second row is
+          a resend loaded twice and would double alarm counts and running hours.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-fleet
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-technical-superintendents
+      - group:sl-fleet-managers
+      - group:sl-data-scientists
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-fleet_technical-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Machinery condition telemetry for engine and generator health monitoring within the Fleet
+        and Technical Management domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: engine_condition_sensor_stream_semantic_model
+    description: 'Business semantics of Engine Condition Sensor Stream (DP004) for analysts, BI tools and AI agents.
+      Grain: One row per reading of one sensor channel on one engine, generator or turbocharger (a Vessel Component
+      Register position) of one ship at one sample time, as the onboard monitoring system sent it; append-only.
+      Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: sampled_at
+    entities:
+    - name: reading_id
+      type: primary
+      expr: reading_id
+      description: Primary key. One row per reading of one sensor channel on one engine, generator or turbocharger
+        (a Vessel Component Register position) of one ship at one sample time, as the onboard monitoring system
+        sent it; append-only.
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Vessel Register
+        (DP001) key of the ship the engine is fitted on, set by the ship-to-shore gateway
+    - name: component_id
+      type: foreign
+      expr: component_id
+      description: References Vessel Component Register (DP002); joins to its primary entity of the same name. Vessel
+        Component Register (DP002) position of the engine, generator or turbocharger the sensor is on, mapped from
+        the onboard tag list at landing
+    dimensions:
+    - name: sensor_code
+      type: categorical
+      expr: sensor_code
+      description: The group's channel code for the measured point, the same on like engines across the fleet, mapped
+        from the maker's tag at landing
+    - name: quantity_kind_code
+      type: categorical
+      expr: quantity_kind_code
+      description: Physical quantity the channel measures, set on the channel in the group's tag list; the group's
+        list, owned by this product
+    - name: sampled_at
+      type: time
+      expr: sampled_at
+      description: Time (UTC) the onboard system sampled the value, as the ship stamped it, corrected for clock
+        offset where the gateway knows it
+      typeParams:
+        timeGranularity: day
+    - name: signal_quality_code
+      type: categorical
+      expr: signal_quality_code
+      description: Quality of the reading as the onboard system or the landing check set it; the group's list, owned
+        by this product
+    - name: alarm_active_flag
+      type: categorical
+      expr: alarm_active_flag
+      description: True when the channel was in alarm in the onboard alarm and monitoring system at the sample time
+    - name: engine_running_flag
+      type: categorical
+      expr: engine_running_flag
+      description: True when the engine or generator was running at the sample time, from its running signal
+    measures:
+    - name: reading_count
+      description: Count of distinct sensor readings in the selection; deduplicate resent readings first.
+      agg: count_distinct
+      expr: reading_id
+      createMetric: false
+      aggTimeDimension: sampled_at
+    - name: measured_value_avg
+      description: Average measured value across the selected readings; meaningful only within one sensor_code and
+        unit.
+      agg: avg
+      expr: measured_value
+      createMetric: false
+      aggTimeDimension: sampled_at
+    - name: measured_value_max
+      description: Highest measured value in the selection; read within one sensor_code, the peak a superintendent
+        reviews first.
+      agg: max
+      expr: measured_value
+      createMetric: false
+      aggTimeDimension: sampled_at
+    metrics:
+    - name: alarm_reading_count
+      description: 'Readings taken while the channel was in alarm, per engine and day: the early warning the superintendent
+        acts on before a slowdown.'
+      type: simple
+      measure: reading_count
+      filter: alarm_active_flag = true
+      owner: sl-fleet
+    - name: alarm_reading_share
+      description: Share of readings in alarm, tracked per engine and sensor code; a rising share on one unit is
+        a fault developing.
+      type: ratio
+      numerator: alarm_reading_count
+      denominator: reading_count
+      owner: sl-fleet
+    - name: suspect_or_fault_reading_count
+      description: 'Readings marked SUSPECT or SENSOR_FAULT: sensors to repair before the predictive model can be
+        trusted on that ship.'
+      type: simple
+      measure: reading_count
+      filter: signal_quality_code <> 'GOOD'
+      owner: sl-fleet
+    - name: suspect_or_fault_reading_share
+      description: 'Share of readings that are suspect or a sensor fault, per ship and week: the data coverage gap
+        of the condition monitoring programme.'
+      type: ratio
+      numerator: suspect_or_fault_reading_count
+      denominator: reading_count
+      owner: sl-fleet
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per reading of one sensor channel on one engine, generator or turbocharger (a Vessel Component
+        Register position) of one ship at one sample time, as the onboard monitoring system sent it; append-only.
+      ai-instructions: 'Append-only stream, one row per reading as received: deduplicate on component_id, sensor_code
+        and sampled_at before counting. Never sum readings, and never average across sensor_code or units; compare
+        at like engine_load_pct with engine_running_flag true, leaving out SUSPECT and SENSOR_FAULT. History past
+        13 months is in DP021. Only connected managed ships appear. No personal data.'
+      ai-example-questions: Which engines on vessel VSL-000412 had a channel in alarm in the last 24 hours? | What
+        was the highest reading of sensor ME.CYL3.EXH_TEMP on component CMP-0004127 yesterday while the engine was
+        running? | What share of readings from each ship was suspect or a sensor fault last week?
+      ai-synonyms: Engine Monitoring Stream; Machinery Condition Telemetry; Engine Sensor Data; Condition Monitoring
+        Readings
+  lifecycle:
+    state: preview
+    retention: P13M
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp004_engine_condition_sensor_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-engine-condition-sensor-stream
+  description: Continuously lands sl.engine-monitoring.sensor-reading.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table sl_bronze.fleet_technical.engine_condition_sensor_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - engine_condition_sensor_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.engine-monitoring.sensor-reading.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/fleet_technical/dlq/engine_condition_sensor_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.engine-monitoring.sensor-reading.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-engine-condition-sensor-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_fleet_technical.engine_condition_daily_aggregate_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Onboard engine alarm and monitoring systems and data loggers, sent through the ship-to-shore
+      gateway (streaming over Redpanda)
+    taxonomy-lineage: Onboard engine monitoring systems via the ship-to-shore gateway -> DP004 -> DP021 (Engine
+      Condition Daily Aggregate)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-fleet
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P13M
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp004_engine_condition_sensor_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp004_engine_condition_sensor_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-technical-superintendents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-fleet-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-scientists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-fleet_technical-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: engine_condition_sensor_stream
+    rules:
+    - id: engine_reading_component_on_vessel
+      type: accuracy
+      selector: component_id,vessel_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Every component_id belongs to the same vessel_id in DP002; a reading mapped to another ship's
+        engine corrupts the trends of both ships.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: component_id (STRING), vessel_id (STRING)'

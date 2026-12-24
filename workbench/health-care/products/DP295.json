@@ -1,0 +1,319 @@
+{
+ "ref": "DP295",
+ "name": "Clinical Coding Abstract Extract",
+ "layer": "bronze",
+ "schema_name": "revenue",
+ "table": "clinical_coding_abstract_extract",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Clinical Coding and Documentation Integrity",
+ "capability": "line-by-line history of every coded abstract and the source of each code",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per diagnosis or procedure line on a coding abstract version, as the encoder emits it each time an abstract is saved, finalised, reopened or withdrawn; current_version_flag marks the lines of each abstract's latest version.",
+ "description": "Line-level extract of the encoder: each version of each coding abstract (the coded record of one billable stay, merged stays or attendance) with its principal, secondary and admitting diagnoses and its procedures in the national ICD-10 modification (ICD-11 MMS where adopted) and procedure classification, edition, procedure date, coder, and whether a code came from the coder, an AI suggestion or a documentation query (FHIR Claim.diagnosis, Claim.procedure). DP304 and DP305 build coded episodes from it.",
+ "business_value": "The coded record is what payers pay and audit: without every version line by line the system cannot show who changed which code and why when a payer challenges a case, nor measure whether AI-suggested codes survive coder review and audit.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "clinical-coders",
+  "revenue-cycle-teams",
+  "ai-governance",
+  "quality-and-safety-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinical-coders",
+  "revenue-cycle-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Claim (diagnosis and procedure)",
+  "WHO ICD-10 and ICD-11",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.encoder.coding-abstract-line.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Encoder and DRG grouper workstation of the clinical coding department, extracting every saved abstract version line by line (incremental merge over Redpanda)",
+ "taxonomy_lineage": "Encoder and grouper workstation -> DP295 -> DP304, DP305; also read by DP230, DP317",
+ "sectors": [
+  "hospitals",
+  "outpatient",
+  "emergency"
+ ],
+ "columns": [
+  {
+   "name": "coding_abstract_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CAL-[0-9]{12}$",
+   "desc": "Line key assigned at landing from the encoder's abstract reference, version, line type and sequence, so a re-extracted version lands once; one key per line per abstract version",
+   "bd": "Lets DP304 take each coded line once per version and follow one code through recoding after a documentation query or an audit, line by line.",
+   "example": "CAL-000214877301",
+   "syn": "coding line id; abstract line"
+  },
+  {
+   "name": "coding_abstract_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ABS-[0-9]{10}$",
+   "desc": "Encoder's reference of the abstract: the coded record of one billable case (an inpatient stay, merged stays, a day case or an attendance), kept through every version",
+   "bd": "Groups the lines of one case's coding across versions; DP305 mints a coded episode per final version of it, so a case recoded after audit stays one case.",
+   "example": "ABS-0000418772",
+   "syn": "abstract id; coding case; coded case reference"
+  },
+  {
+   "name": "abstract_version",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Abstract versions start at 1",
+   "desc": "Version of the abstract, starting at 1 and incremented each time the encoder emits it (a save, finalisation, reopening or withdrawal); never reused",
+   "bd": "Orders the history of a case's coding, so the first final coding can be compared with the coding after a query, an internal audit or a payer audit.",
+   "example": "3",
+   "syn": "abstract version; coding version"
+  },
+  {
+   "name": "abstract_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "IN_PROGRESS",
+    "FINAL",
+    "REOPENED",
+    "WITHDRAWN"
+   ],
+   "desc": "State of this abstract version: IN_PROGRESS (saved, coding unfinished), FINAL (released to grouping and billing), REOPENED (a final abstract opened for recoding) or WITHDRAWN (case cancelled or merged)",
+   "bd": "Only FINAL versions are grouped and billed; IN_PROGRESS and REOPENED abstracts are the coding backlog, and a WITHDRAWN abstract's codes move to the case it was merged into.",
+   "example": "FINAL",
+   "syn": "coding status; abstract state"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the index encounter the abstract codes: the admission, day case or attendance, or the first of merged stays",
+   "bd": "Links coding to the stay and its discharge time, so the backlog and time to final coding are measured from discharge; the pathway is DP028's episode_of_care_id.",
+   "example": "EN-20261030417",
+   "syn": "case; index admission; coded encounter"
+  },
+  {
+   "name": "line_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRINCIPAL_DIAGNOSIS",
+    "SECONDARY_DIAGNOSIS",
+    "ADMITTING_DIAGNOSIS",
+    "PROCEDURE"
+   ],
+   "desc": "Role of the line on the abstract: the principal diagnosis (one per abstract), a secondary diagnosis, the admitting diagnosis where the national data set asks for it, or a procedure",
+   "bd": "The grouper reads the principal diagnosis first, then secondaries for complexity and procedures for the partition; a wrong role changes the DRG, so audits check it first.",
+   "example": "SECONDARY_DIAGNOSIS",
+   "syn": "line role; diagnosis type"
+  },
+  {
+   "name": "sequence_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Sequence numbers start at 1",
+   "desc": "Position of the line among the diagnoses, or among the procedures, of this version (FHIR Claim.diagnosis.sequence, Claim.procedure.sequence), from 1; the principal diagnosis is always 1",
+   "bd": "Keeps the order coders and returns use, such as an aetiology code before its manifestation code; DP304 and the payer's claim lines (DP338) number codes the same way.",
+   "example": "2",
+   "syn": "line sequence; position"
+  },
+  {
+   "name": "assigned_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "phi",
+   "desc": "Code exactly as assigned in the classification named in classification_edition: ICD-10 codes keep their dot, an ICD-11 cluster is written as WHO writes it (stem and extension codes)",
+   "bd": "The coded diagnosis or procedure that sets the DRG and every activity return; health data, and codes in restricted categories are labelled through DP022, never flagged on the row.",
+   "example": "U90.3",
+   "syn": "code; diagnosis code; procedure code"
+  },
+  {
+   "name": "classification_edition",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "Classification and edition of assigned_code as the encoder labels it: the national ICD-10 modification, ICD-11 MMS or the national procedure classification, with its year or release",
+   "bd": "A code means something only in its edition: grouping, audits and the move to ICD-11 compare editions, and a code from a retired edition is rejected by the grouper and the payer.",
+   "example": "ICD-10 national modification 2026",
+   "syn": "classification version; code system edition"
+  },
+  {
+   "name": "procedure_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the procedure was performed, as coded on PROCEDURE lines; null on diagnosis lines",
+   "bd": "Places the procedure in the stay for grouping rules, national returns and payer audits; a procedure dated outside the stay is a coding error the payer rejects.",
+   "example": "2026-10-28",
+   "syn": "date of procedure; procedure performed date"
+  },
+  {
+   "name": "code_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CODER",
+    "AI_SUGGESTION_ACCEPTED",
+    "AI_SUGGESTION_EDITED",
+    "DOCUMENTATION_QUERY"
+   ],
+   "desc": "Origin of the line's code on this version: entered by the coder, an AI suggestion the coder accepted unchanged or edited before accepting, or added or changed after a clinician answered a documentation query",
+   "bd": "Shows what AI assistance contributes and whether it survives review (accepted and edited shares per AI system) and which codes are owed to queries, which the documentation integrity team tracks.",
+   "example": "AI_SUGGESTION_ACCEPTED",
+   "syn": "code origin; line source"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "fk": "DP383.ai_system_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AI-[0-9]{4}$",
+   "desc": "AI System Inventory (DP383) key of the coding assistant whose suggestion the line came from; set only on AI_SUGGESTION_ACCEPTED and AI_SUGGESTION_EDITED lines",
+   "bd": "Ties every AI-suggested code to a registered system, so AI governance monitors acceptance, edits and audit outcomes per system and can show a coder confirmed each code.",
+   "example": "AI-0042",
+   "syn": "AI system; coding assistant"
+  },
+  {
+   "name": "coder_employee_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP358.employee_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^EMP-[0-9]{7}$",
+   "desc": "Employee Register (DP358) key of the coder who assigned or confirmed the line's code on this version; a line carried unchanged keeps its coder",
+   "bd": "Accountability for each code and the base of audit feedback and coding workload; personal data, so agents see team and system totals only.",
+   "example": "EMP-0187342",
+   "syn": "coder; assigned by; confirming coder"
+  },
+  {
+   "name": "abstract_saved_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the encoder saved this abstract version: the finalisation time on FINAL versions, the reopening or withdrawal time on REOPENED and WITHDRAWN ones",
+   "bd": "Measures discharge to final coding and how long a reopened case waits for recoding; DP305's finalised time and the coding timeliness scorecard come from it.",
+   "example": "2026-11-03T10:17:45Z",
+   "syn": "saved time; finalised at; version time"
+  },
+  {
+   "name": "abstract_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of abstract_saved_at in the health system's local time zone; the as-of date of the version and the partition key",
+   "bd": "Day the coding counts in for daily coding output and backlog; cases are counted with count_distinct, never summed across dates.",
+   "example": "2026-11-03",
+   "syn": "coding date; as of date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on every line of the latest version of its abstract (highest abstract_version); the landing job sets it false on the lines of earlier versions",
+   "bd": "Filter for today's coding: without it a case recoded after a query counts its codes once per version, and AI acceptance is counted on codes since replaced.",
+   "example": "true",
+   "syn": "current version; latest version"
+  }
+ ],
+ "partition_by": [
+  "abstract_date"
+ ],
+ "measures": [
+  {
+   "name": "abstract_line_count",
+   "agg": "count_distinct",
+   "expr": "coding_abstract_line_id",
+   "desc": "Count of distinct code lines; filter current_version_flag = true, or one abstract_version, so lines carried across versions count once."
+  },
+  {
+   "name": "coding_abstract_count",
+   "agg": "count_distinct",
+   "expr": "coding_abstract_id",
+   "desc": "Count of distinct abstracts (coded cases); filter current_version_flag = true and abstract_status for today's state."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "final_ai_suggested_line_count",
+   "type": "simple",
+   "measure": "abstract_line_count",
+   "filter": "current_version_flag = true AND abstract_status = 'FINAL' AND code_source IN ('AI_SUGGESTION_ACCEPTED', 'AI_SUGGESTION_EDITED')",
+   "desc": "Codes on current final abstracts that came from an AI suggestion, accepted or edited, by AI system and month; the denominator of the acceptance share."
+  },
+  {
+   "name": "final_ai_accepted_line_count",
+   "type": "simple",
+   "measure": "abstract_line_count",
+   "filter": "current_version_flag = true AND abstract_status = 'FINAL' AND code_source = 'AI_SUGGESTION_ACCEPTED'",
+   "desc": "Codes on current final abstracts that coders took from an AI suggestion unchanged; codes later changed by a query or audit have left this count."
+  },
+  {
+   "name": "ai_suggestion_acceptance_share",
+   "type": "ratio",
+   "numerator": "final_ai_accepted_line_count",
+   "denominator": "final_ai_suggested_line_count",
+   "desc": "Share of AI-suggested codes on current final abstracts accepted unchanged, by AI system and line type; AI governance watches it fall as a sign of drift."
+  },
+  {
+   "name": "unfinalised_abstract_count",
+   "type": "simple",
+   "measure": "coding_abstract_count",
+   "filter": "current_version_flag = true AND abstract_status IN ('IN_PROGRESS', 'REOPENED')",
+   "desc": "Abstracts started but not final today, reopened ones included; the encoder's share of the coding backlog (discharges never opened are found from DP028 by DP317)."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "coding_abstract_line_natural_key_unique",
+   "type": "uniqueness",
+   "selector": "coding_abstract_id,abstract_version,line_type,sequence_number",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Abstract, version, line type and sequence identify exactly one line, so a re-extracted version never doubles its codes."
+  },
+  {
+   "id": "coding_abstract_version_consistent",
+   "type": "accuracy",
+   "selector": "coding_abstract_id,abstract_version,abstract_status,line_type,code_source,ai_system_id,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every FINAL version has exactly one PRINCIPAL_DIAGNOSIS line; all lines of a version share one abstract_status; only the lines of an abstract's highest version carry current_version_flag; ai_system_id is set exactly on AI_SUGGESTION_ lines."
+  }
+ ],
+ "ai_instructions": "Lines repeat on every abstract version: filter current_version_flag = true for today, abstract_status = 'FINAL' for coding released to billing, and count cases with count_distinct coding_abstract_id. Codes and coders are health and personal data, and DP022 applies restricted categories: answer with counts by status, line type, code source and AI system, never by code or coder.",
+ "ai_questions": "What share of AI-suggested codes on current final abstracts did coders accept unchanged, by AI system? | How many coding abstracts are in progress or reopened today? | How many code lines on current final abstracts were added or changed after a documentation query, by line type?",
+ "ai_synonyms": "Coded Abstract Lines; Encoder Extract; Coding Abstract History; Diagnosis and Procedure Coding Lines"
+}

@@ -1,0 +1,283 @@
+{
+ "ref": "DP063",
+ "name": "Theft Risk Scores",
+ "layer": "gold",
+ "schema_name": "metering",
+ "table": "theft_risk_scores",
+ "domain": "Metering and Meter Data",
+ "domain_code": "metering",
+ "subdomain": "Revenue protection analytics",
+ "capability": "ranked, explained likelihood of unrecorded consumption per metering point",
+ "value_stream": "Meter to Settlement",
+ "owner_team": "eu-metering",
+ "grain": "One row per metering point per scoring run date, with its theft or tamper likelihood and top drivers",
+ "description": "One row per metering point and scoring run date: a likelihood from 0 to 1 that the point's consumption is partly unrecorded, a band that places it in a review queue, the main drivers behind the score and the recommended next step. It combines tamper events, the fall in consumption against the point's baseline and peers, the unexplained loss on the serving transformer and any open case. It is trained on closed case outcomes and rebuilt daily, so each score traces to its model version.",
+ "business_value": "Revenue protection crews have a limited number of visits; without a ranked, explained score they inspect at random, so unrecorded consumption goes unbilled while the likeliest thefts are never visited.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-protection-analysts",
+  "field-inspection-planners",
+  "metering-data-analysts",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "revenue-protection-analysts"
+ ],
+ "standards": [
+  "Regulation (EU) 2016/679 (GDPR)",
+  "Commission Recommendation 2012/148/EU (point 42, fraud prevention and detection)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, daily scoring)",
+ "taxonomy_lineage": "DP049, DP056, DP059, DP083, DP084, DP041 -> DP063",
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that scores each metering point from its tamper events in the last 30 days, its consumption against its own twelve-month baseline and peers, the unexplained loss on its serving transformer and any open case, then sets the band and recommended action and records the main drivers and model version.",
+ "consumes": [
+  [
+   "DP049",
+   "Tamper events raised by each meter in the last 30 days, the clearest signal of interference."
+  ],
+  [
+   "DP059",
+   "Validated interval reads that the consumption change against baseline and peers is measured from."
+  ],
+  [
+   "DP083",
+   "Which low-voltage transformer serves each point, so its balance residual can be applied."
+  ],
+  [
+   "DP084",
+   "Energy balance and losses of the serving transformer, the source of the unexplained loss share."
+  ]
+ ],
+ "sectors": [
+  "distribution"
+ ],
+ "partition_by": [
+  "score_date"
+ ],
+ "columns": [
+  {
+   "name": "theft_score_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one metering point's score on one scoring run date, a hash of the point, the run date and the model version",
+   "bd": "Keeps each run's score on record, so an investigation can show what the model said on the day it chose a point.",
+   "example": "TS-20261118-0118834",
+   "syn": "score id; risk score id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "score_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the scoring run was executed; the as-of date of the score and the partition key of the score history",
+   "bd": "Shows which scores were live on a given day, so a crew visit can be traced to the risk it was sent on.",
+   "example": "2026-11-18",
+   "syn": "scoring date; run date; as-of date"
+  },
+  {
+   "name": "metering_point_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP041.metering_point_id",
+   "sens": "pii",
+   "desc": "Metering point scored, from the Metering Point Register (DP041)",
+   "bd": "Identifies the supply point the score concerns, so a visit goes to the right premises and meter.",
+   "example": "EU-MP-871234567890123456",
+   "syn": "metering point; supply point; EAN",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "theft_risk_score",
+   "type": "DECIMAL(5,4)",
+   "req": true,
+   "range": ">= 0 AND <= 1",
+   "range_msg": "The risk score is a likelihood from 0 to 1",
+   "sens": "pii",
+   "desc": "Modelled likelihood from 0 to 1 that the point's consumption is partly unrecorded, from the scoring model",
+   "bd": "Ranks points so the likeliest thefts are inspected first, within the limited capacity of the field crews.",
+   "example": "0.8721",
+   "syn": "theft likelihood; theft probability; risk likelihood"
+  },
+  {
+   "name": "risk_band",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "LOW",
+    "MEDIUM",
+    "HIGH",
+    "REFER"
+   ],
+   "sens": "pii",
+   "desc": "Band of the score: LOW, MEDIUM or HIGH by likelihood, or REFER for points whose evidence needs an analyst's review before any visit",
+   "bd": "Turns the score into a queue an analyst can work through, so review effort goes to the points most likely to be theft.",
+   "example": "HIGH",
+   "syn": "risk tier; priority band"
+  },
+  {
+   "name": "top_drivers",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "Main drivers behind the score as codes joined by semicolons, such as TAMPER_EVENTS_30D, CONSUMPTION_DROP, LV_BALANCE_RESIDUAL or REVERSE_FLOW",
+   "bd": "Explains the score to the investigator, so a visit rests on evidence and the model can be challenged when it is wrong.",
+   "example": "TAMPER_EVENTS_30D;CONSUMPTION_DROP",
+   "syn": "risk drivers; score reasons"
+  },
+  {
+   "name": "tamper_events_30d",
+   "type": "INTEGER",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "A count of events cannot be negative",
+   "sens": "pii",
+   "desc": "Count of tamper events the point's meter raised in the 30 days up to the score date",
+   "bd": "A meter that reports interference is the clearest sign of unrecorded use, so a rising count moves the point up the queue.",
+   "example": "3",
+   "syn": "tamper count; tamper alarms"
+  },
+  {
+   "name": "consumption_drop_pct",
+   "type": "DECIMAL(5,2)",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Consumption drop is a percentage from 0 to 100",
+   "sens": "pii",
+   "desc": "Percentage fall in the point's consumption against its own twelve-month baseline and its peers; zero when consumption did not fall",
+   "bd": "A sudden fall with no change in occupancy suggests use is going unrecorded, which is the signal this score is built to find.",
+   "example": "41.50",
+   "syn": "consumption fall; demand drop"
+  },
+  {
+   "name": "lv_balance_residual_pct",
+   "type": "DECIMAL(5,2)",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Residual is a percentage from 0 to 100",
+   "sens": "internal",
+   "desc": "Share of the energy into the serving low-voltage transformer that its downstream metered points do not account for; zero when they balance",
+   "bd": "A residual that persists on one transformer points to unrecorded use on its circuit, even where no single meter looks wrong.",
+   "example": "12.80",
+   "syn": "LV loss share; unexplained loss share; balance residual"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Version of the scoring model that produced the score, so a score can be reproduced and compared only with others from the same release",
+   "bd": "Stops scores from different model releases being compared as if they meant the same thing.",
+   "example": "TRS-2.3.1",
+   "syn": "model release; scoring model version"
+  },
+  {
+   "name": "revenue_protection_case_id",
+   "type": "STRING",
+   "fk": "DP056.revenue_protection_case_id",
+   "sens": "pii",
+   "desc": "Revenue protection case open on the point on the score date, from the Revenue Protection Cases (DP056); empty when none is open",
+   "bd": "Links a score to the case it led to, so the model is judged on the cases that were confirmed and not only on the scores it issued.",
+   "example": "RPC-2026-004417",
+   "syn": "protection case; theft case"
+  },
+  {
+   "name": "open_case_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "pii",
+   "desc": "True when a revenue protection case is open on the point on the score date",
+   "bd": "Stops a crew being sent to a point that is already under investigation, so the same visit is not booked twice.",
+   "example": "false",
+   "syn": "open case flag; case open flag"
+  },
+  {
+   "name": "recommended_action",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "MONITOR",
+    "REMOTE_CHECK",
+    "FIELD_INSPECTION"
+   ],
+   "sens": "pii",
+   "desc": "Next step the score recommends: keep monitoring, run a remote check of the meter, or send a field inspection",
+   "bd": "Sets the work the score creates, so a crew visit is booked only where a remote check cannot settle the question.",
+   "example": "REMOTE_CHECK",
+   "syn": "next action; recommended step"
+  }
+ ],
+ "measures": [
+  {
+   "name": "scored_point_count",
+   "agg": "count_distinct",
+   "expr": "metering_point_id",
+   "desc": "Count of distinct metering points scored on the selected run dates."
+  },
+  {
+   "name": "tamper_events_30d_total",
+   "agg": "sum",
+   "expr": "tamper_events_30d",
+   "non_additive": true,
+   "desc": "Tamper events in the 30 days to each score date, summed across points on one run date; overlapping windows mean it is never summed across dates."
+  },
+  {
+   "name": "avg_consumption_drop_pct",
+   "agg": "avg",
+   "expr": "consumption_drop_pct",
+   "desc": "Average consumption fall against baseline across scored points, in per cent; read as an average, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "high_risk_point_count",
+   "desc": "Points banded HIGH: likely unrecorded consumption that a crew or analyst should look at first.",
+   "type": "simple",
+   "measure": "scored_point_count",
+   "filter": "risk_band = 'HIGH'"
+  },
+  {
+   "name": "refer_point_count",
+   "desc": "Points banded REFER, whose evidence needs an analyst's review before any visit is booked.",
+   "type": "simple",
+   "measure": "scored_point_count",
+   "filter": "risk_band = 'REFER'"
+  },
+  {
+   "name": "field_inspection_count",
+   "desc": "Points where the score recommends a field inspection, the workload the score places on crews.",
+   "type": "simple",
+   "measure": "scored_point_count",
+   "filter": "recommended_action = 'FIELD_INSPECTION'"
+  },
+  {
+   "name": "high_risk_share",
+   "desc": "Share of scored points banded HIGH, the measure of how concentrated the likely theft is in the scored base.",
+   "type": "ratio",
+   "numerator": "high_risk_point_count",
+   "denominator": "scored_point_count"
+  }
+ ],
+ "ai_instructions": "One row per metering point per scoring run date: count points with distinct metering_point_id on one score_date at a time, and never sum scores or tamper counts across dates. Read theft_risk_score as a likelihood, not a finding of theft. Scores identify people indirectly, so show them only to revenue protection and field inspection staff, and never to a customer or a supplier.",
+ "ai_questions": "How many metering points were banded HIGH on the latest scoring date? | Which points are banded HIGH or REFER and have no open revenue protection case? | Which drivers most often appear on points that have an open revenue protection case?",
+ "ai_synonyms": "theft risk model; revenue protection scores; non-technical loss scores; tamper risk ranking",
+ "pii_column_readers": {
+  "metering_point_id": [
+   "revenue-protection-analysts",
+   "field-inspection-planners"
+  ],
+  "recommended_action": [
+   "revenue-protection-analysts",
+   "field-inspection-planners"
+  ]
+ }
+}

@@ -1,0 +1,277 @@
+{
+  "ref": "DP161",
+  "name": "Medicine Shortage Register",
+  "layer": "silver",
+  "schema_name": "medicines",
+  "table": "medicine_shortage_register",
+  "domain": "Medicines and Pharmacy",
+  "domain_code": "medicines",
+  "subdomain": "Formulary, Stock and Supply",
+  "capability": "one record per medicine shortage episode, from first notice to resolution",
+  "value_stream": "Medicines Optimisation",
+  "owner_team": "hc-medicines",
+  "grain": "One row per medicine shortage episode affecting the health system, from first notice or stockout to resolution",
+  "description": "One row for each medicine shortage episode affecting the health system, opened by the first notice or stockout and closed when supply resumes. It records the medicine or pack, the source and reference of the notice, the start and the expected and actual end of supply, the system-wide days of cover at notice, the patients on therapy (withheld below 10), the approved substitute, severity and status. Pharmacy's shortage meeting, the early-warning view and the reports to the authorities read it; it names no patient.",
+  "business_value": "Without one shortage register, each hospital learns of a supply failure from its own ward, patients on the medicine are found one by one, and the same notice is actioned several times with different substitutes.",
+  "criticality": "high",
+  "classification": "internal",
+  "ai_tier": "open",
+  "retention": "P7Y",
+  "refresh": "daily",
+  "consumers": [
+    "pharmacists",
+    "supply-chain-teams",
+    "regulatory-reporting",
+    "ai-agents"
+  ],
+  "standards": [
+    "Regulation (EU) 2022/123",
+    "EMA European Shortages Monitoring Platform"
+  ],
+  "topic": "health.pharmacy-stock.shortage-episode.v1",
+  "acquisition_mode": "incremental_merge",
+  "upstream_systems": "Pharmacy shortage log, where pharmacists record authority, EU platform and supplier notices on receipt and stockouts as they occur (shortage episodes over Redpanda), merged on shortage_id; cover and patients on therapy joined nightly from DP162 and DP160",
+  "taxonomy_lineage": "Pharmacy shortage log, DP142, DP143, DP160, DP162 -> DP161 -> medicine shortage early warning and shortage meetings",
+  "sectors": [
+    "pharmacy",
+    "hospitals"
+  ],
+  "partition_by": [
+    "start_date"
+  ],
+  "consumes": [
+    [
+      "DP160",
+      "Active therapy courses per medicine concept: patients_on_active_therapy by medication_id at the latest build while the episode is open."
+    ],
+    [
+      "DP162",
+      "Stock positions: packs on hand and the summed daily issue rate of the episode's packs across all locations, for the system-wide cover at notice."
+    ]
+  ],
+  "columns": [
+    {
+      "name": "shortage_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Key of one shortage episode, minted when the first notice or stockout for the medicine or pack opens it and never reused",
+      "bd": "The key every ward, pharmacy and notice reference points to, so one shortage is managed and reported once.",
+      "example": "SHT-0000418721",
+      "syn": "shortage episode id; shortage key",
+      "pk": true,
+      "semanticType": "identifier",
+      "regex": "^SHT-[0-9]{10}$"
+    },
+    {
+      "name": "medication_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Medicinal product in short supply, from the Medicinal Product Formulary: the generic concept where the shortage covers every brand",
+      "bd": "Names the medicine that is short, so every pack, brand and patient on it is found from one concept.",
+      "example": "MED-0041860",
+      "syn": "medicine short; short product",
+      "fk": "DP142.medication_id",
+      "dim": true,
+      "regex": "^MED-[0-9]{7}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "medicine_pack_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Pack the shortage is limited to when the notice names one pack; null when the whole medicine is short",
+      "bd": "Separates a short pack from a short medicine, so a switch of pack can be planned where only one pack is missing.",
+      "example": "PCK-00418722",
+      "syn": "short pack; affected pack",
+      "fk": "DP143.medicine_pack_id",
+      "dim": true,
+      "regex": "^PCK-[0-9]{8}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "shortage_source",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Where the shortage was first recorded: a notice or a stockout seen inside the system, as the enum values name.",
+      "bd": "AUTHORITY_NOTICE is a national authority notice; ESMP_OR_MSSG an EU platform or steering group notice; SUPPLIER_NOTICE a supplier notice; INTERNAL_STOCKOUT a stockout seen first inside. The source sets response speed.",
+      "example": "AUTHORITY_NOTICE",
+      "syn": "shortage origin; notice source",
+      "dim": true,
+      "enum": [
+        "AUTHORITY_NOTICE",
+        "ESMP_OR_MSSG",
+        "SUPPLIER_NOTICE",
+        "INTERNAL_STOCKOUT"
+      ]
+    },
+    {
+      "name": "external_reference",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Reference of the authority, platform or supplier notice that opened the episode, as printed on the notice; null for an internal stockout",
+      "bd": "Lets pharmacy answer a question from a regulator or supplier by pointing at the notice that started the episode.",
+      "example": "NOTICE-2026-004417",
+      "syn": "notice reference; supplier notice number"
+    },
+    {
+      "name": "union_critical_list_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "desc": "True when the medicine is on the Union list of critical medicinal products, as the Medicine Pack Catalogue records it at the episode start",
+      "bd": "Puts critical-medicine shortages at the top of the queue, where a supply failure reaches patients fastest.",
+      "example": "true",
+      "syn": "critical shortage flag; Union critical list",
+      "dim": true
+    },
+    {
+      "name": "start_date",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "desc": "First day the medicine or pack was affected: the day supply stopped on the notice, or the first day of the stockout",
+      "bd": "Dates the episode, so its length and its effect on patients can be read by day and month.",
+      "example": "2026-11-02",
+      "syn": "shortage start date; first affected day",
+      "tdim": true,
+      "granularity": "day"
+    },
+    {
+      "name": "expected_end_date",
+      "type": "DATE",
+      "req": false,
+      "sens": "internal",
+      "desc": "Date the supplier or authority expects supply to resume, as last stated on the notice; null when no date was given",
+      "bd": "Shows whether the shortage will outlast current cover, which is the trigger for ordering a substitute.",
+      "example": "2026-12-15",
+      "syn": "expected resupply date; expected end"
+    },
+    {
+      "name": "actual_end_date",
+      "type": "DATE",
+      "req": false,
+      "sens": "internal",
+      "desc": "Date supply resumed and the episode closed, set when shortage_status becomes RESOLVED; null while the episode is open",
+      "bd": "Closes the episode and ends the patient-exposure count. Episodes without an end date are the live shortage list.",
+      "example": "2026-12-09",
+      "syn": "resolution date; supply restored date"
+    },
+    {
+      "name": "days_of_cover_at_notice",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "internal",
+      "desc": "System-wide days of cover on the start date: packs on hand across all locations divided by the summed daily issue rate of the medicine's packs, from Medicine Stock Positions",
+      "bd": "Tells the team how long the health system could supply before the shortage bites, so urgency follows real cover and not the notice alone.",
+      "example": "9.40",
+      "syn": "cover at notice; days of cover on notice",
+      "range": ">= 0",
+      "range_msg": "days of cover must not be negative"
+    },
+    {
+      "name": "patients_on_therapy",
+      "type": "INTEGER",
+      "req": false,
+      "sens": "internal",
+      "desc": "Patients with an active DP160 course of the medicine at the latest build while open, and at close once resolved; null below small_cell_threshold (default 10)",
+      "bd": "Shows how many patients a shortage affects, so pharmacy can prioritise; small counts are withheld here and pharmacists read the patients themselves in DP160.",
+      "example": "38",
+      "syn": "patients affected; patients on therapy",
+      "range": ">= 0",
+      "range_msg": "patient count must not be negative"
+    },
+    {
+      "name": "substitute_medication_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Approved alternative medicine concept recommended for the shortage by the formulary's substitution decision; null when none is approved",
+      "bd": "Names the approved swap that keeps patients treated during the shortage, so ward teams do not improvise a substitute.",
+      "example": "MED-0041883",
+      "syn": "approved substitute; alternative medicine",
+      "fk": "DP142.medication_id",
+      "dim": true,
+      "regex": "^MED-[0-9]{7}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "shortage_severity",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Clinical severity set by pharmacy. LOW: equivalent in stock; MEDIUM: a substitute needs a clinical check; HIGH: patients on therapy may miss doses; CRITICAL: no approved substitute for a critical medicine.",
+      "bd": "Sets the response time of the shortage team: CRITICAL episodes are reviewed the same day and reported to the authority's duty line.",
+      "example": "HIGH",
+      "syn": "shortage severity; clinical severity",
+      "dim": true,
+      "enum": [
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL"
+      ]
+    },
+    {
+      "name": "shortage_status",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Episode state. MONITORING while the notice is watched, MITIGATING while substitution or stock transfers run, RESOLVED once supply has resumed.",
+      "bd": "Tells the shortage meeting which episodes need action this week and which can be closed.",
+      "example": "MITIGATING",
+      "syn": "shortage status; episode state",
+      "dim": true,
+      "enum": [
+        "MONITORING",
+        "MITIGATING",
+        "RESOLVED"
+      ]
+    }
+  ],
+  "measures": [
+    {
+      "name": "episode_count",
+      "agg": "count_distinct",
+      "expr": "shortage_id",
+      "desc": "Shortage episodes in the selection."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "open_shortage_count",
+      "type": "simple",
+      "measure": "episode_count",
+      "filter": "shortage_status <> 'RESOLVED'",
+      "desc": "Episodes still open: monitoring or mitigating."
+    },
+    {
+      "name": "open_union_critical_shortage_count",
+      "type": "simple",
+      "measure": "episode_count",
+      "filter": "shortage_status <> 'RESOLVED' AND union_critical_list_flag = true",
+      "desc": "Open episodes for medicines on the Union critical list."
+    },
+    {
+      "name": "internal_stockout_count",
+      "type": "simple",
+      "measure": "episode_count",
+      "filter": "shortage_source = 'INTERNAL_STOCKOUT'",
+      "desc": "Episodes first seen as a stockout inside the health system rather than from a notice."
+    },
+    {
+      "name": "internal_stockout_share",
+      "type": "ratio",
+      "numerator": "internal_stockout_count",
+      "denominator": "episode_count",
+      "desc": "Share of episodes first seen inside the system, by month of start."
+    }
+  ],
+  "ai_instructions": "One row per episode, updated in place. Count episodes; never add patients across episodes or medicines, since a patient on two short medicines counts twice. Open means shortage_status MONITORING or MITIGATING. Cover at notice is a system-wide rate: read it, never sum it. A null patient count is a withheld small cell: never infer it.",
+  "ai_questions": "How many medicine shortage episodes are open today, by shortage severity and by shortage source? | Which open shortages of Union-critical medicines started with under 14 days of cover at notice? | How many patients were on therapy for each medicine in an open CRITICAL shortage?",
+  "ai_synonyms": "Drug Shortage Register; Medicine Shortage Log; Shortage Episode Register; Supply Disruption Register"
+}

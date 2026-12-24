@@ -1,0 +1,799 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP123 | Clinical Records and Care
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_silver.clinical.kidney_replacement_therapy_episodes (Delta)
+# Lineage   : DP100, DP118, DP010, DP006 -> DP123 -> capacity planning and renal registry returns
+# Grain     : One row per patient per kidney replacement therapy modality period
+# Standards : HL7 FHIR R5; SNOMED CT; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_clinical.kidney_replacement_therapy_episodes_v1
+name: Kidney Replacement Therapy Episodes
+description: 'The modality history of each patient on kidney replacement therapy: one row per period on one modality
+  (haemodialysis, haemodiafiltration, peritoneal dialysis or transplant), with its setting, start and end dates,
+  end reason, the coded primary renal condition from the condition list, whether it is the patient''s first ever
+  therapy, the planned sessions a week, the responsible unit and the completed sessions delivered in the period
+  from DP100. Renal registry returns and dialysis chair planning read it.'
+domain: Clinical Records and Care
+tags:
+- health-care
+- silver
+- domain-aggregated
+- clinical
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp123
+  taxonomy-domain: clinical
+  industry: health-care
+  layer: silver
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-clinical-records
+  business-value: Without one modality history per patient, a patient moved from a unit to home dialysis or to transplant
+    is counted twice or not at all, renal registry returns misstate incidence, and chair plans ignore patients starting
+    or leaving therapy.
+  grain: One row per patient per kidney replacement therapy modality period
+  consumers: capacity-planners, clinicians, registry-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5; SNOMED CT; Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-clinical-records
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-clinical-records'
+    oncall: hc-clinical-records-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Records and Care
+    subdomain: Primary, Chronic and Specialist Care
+    businessCapability: each patient's kidney replacement therapy modality history, with sessions delivered
+    valueStream: Deliver Safe Care
+exposes:
+- exposeId: kidney_replacement_therapy_episodes
+  title: Kidney Replacement Therapy Episodes
+  description: 'Without one modality history per patient, a patient moved from a unit to home dialysis or to transplant
+    is counted twice or not at all, renal registry returns misstate incidence, and chair plans ignore patients starting
+    or leaving therapy. Grain: One row per patient per kidney replacement therapy modality period'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - clinical
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: clinical
+      table: kidney_replacement_therapy_episodes
+      region: eu-central-1
+      partitionBy:
+      - start_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: krt_episode_id
+      type: STRING
+      required: true
+      description: Identifier of one kidney replacement therapy krt_modality period for a patient, set when the
+        period is first opened and kept when it is closed
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Krt Episode ID
+      businessDefinition: The key a renal registry return and a chair plan count by, so one patient's krt_modality
+        change is one period closed and one opened, never two new patients.
+      validationRules:
+      - type: regex
+        constraint: ^KRT-[0-9]{10}$
+        message: Value must match pattern ^KRT-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: KRT-0004187721
+        synonyms: KRT episode id; modality period id; renal therapy period
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient on the krt_modality period
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Links the period to the person for registry returns and chair planning; it identifies
+        a person and reveals a kidney condition, so analysts see counts only.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient number; enterprise patient id
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: krt_modality
+      type: STRING
+      required: true
+      description: 'Kidney replacement therapy modality of the period: HAEMODIALYSIS, HAEMODIAFILTRATION, PERITONEAL_DIALYSIS
+        (self-care at home), ASSISTED_PERITONEAL_DIALYSIS or TRANSPLANT; the dialysis values match DP100 dialysis_modality'
+      sensitivity: phi
+      businessName: Krt Modality
+      businessDefinition: Separates haemodialysis from peritoneal dialysis and from functioning transplant, the
+        three groups a renal registry reports apart and a chair plan treats differently.
+      validationRules:
+      - type: enum
+        constraint: HAEMODIALYSIS,HAEMODIAFILTRATION,PERITONEAL_DIALYSIS,ASSISTED_PERITONEAL_DIALYSIS,TRANSPLANT
+        message: 'Value must be one of: HAEMODIALYSIS, HAEMODIAFILTRATION, PERITONEAL_DIALYSIS, ASSISTED_PERITONEAL_DIALYSIS,
+          TRANSPLANT'
+      tags:
+      - dimension
+      labels:
+        example: HAEMODIALYSIS
+        synonyms: therapy modality; dialysis type; treatment modality; modality
+    - name: setting
+      type: STRING
+      required: false
+      description: 'Where the krt_modality is delivered: HOSPITAL_UNIT, SATELLITE_UNIT or HOME; null for a transplant
+        period with no delivery setting'
+      sensitivity: phi
+      businessName: Setting
+      businessDefinition: Shows whether therapy runs on a hospital chair, a satellite chair or at home, which sets
+        the unit capacity the period uses.
+      validationRules:
+      - type: enum
+        constraint: HOSPITAL_UNIT,SATELLITE_UNIT,HOME
+        message: 'Value must be one of: HOSPITAL_UNIT, SATELLITE_UNIT, HOME'
+      tags:
+      - dimension
+      labels:
+        example: SATELLITE_UNIT
+        synonyms: delivery setting; care setting; unit type
+    - name: start_date
+      type: DATE
+      required: true
+      description: Local calendar day the krt_modality period started, the first treatment on this krt_modality
+        for the patient
+      sensitivity: internal
+      businessName: Start Date
+      businessDefinition: Starts the period for incidence counts and the time-on-therapy measure, and sets the day
+        each period enters a registry return.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-03-02'
+        synonyms: modality start; period start; therapy start date
+    - name: end_date
+      type: DATE
+      required: false
+      description: Local calendar day the krt_modality period ended; null while the krt_modality is current
+      sensitivity: internal
+      businessName: End Date
+      businessDefinition: A null end date means the patient is still on this krt_modality; a set date closes the
+        period and removes it from active chair demand.
+      labels:
+        example: '2026-09-14'
+        synonyms: modality end; period end; end date
+    - name: krt_end_reason
+      type: STRING
+      required: false
+      description: 'Why the period ended: MODALITY_CHANGE, TRANSPLANT, RECOVERY, DEATH or TRANSFER; null while the
+        period is current'
+      sensitivity: phi
+      businessName: Krt End Reason
+      businessDefinition: Separates a move to another krt_modality from transplant, recovery and death, so a patient
+        who changed krt_modality is not reported as having left therapy.
+      validationRules:
+      - type: enum
+        constraint: MODALITY_CHANGE,TRANSPLANT,RECOVERY,DEATH,TRANSFER
+        message: 'Value must be one of: MODALITY_CHANGE, TRANSPLANT, RECOVERY, DEATH, TRANSFER'
+      tags:
+      - dimension
+      labels:
+        example: MODALITY_CHANGE
+        synonyms: reason ended; end reason; discontinuation reason
+    - name: primary_renal_condition_id
+      type: STRING
+      required: false
+      description: Condition List (DP118) key of the coded primary cause of kidney failure for the patient; null
+        when no cause is coded
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Primary Renal Condition ID
+      businessDefinition: Tells a renal registry why the patient needs replacement therapy, the field its cause-specific
+        returns are built on.
+      validationRules:
+      - type: regex
+        constraint: ^CND-[0-9]{10}$
+        message: Value must match pattern ^CND-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: CND-0011873402
+        synonyms: primary renal disease; cause of kidney failure; renal diagnosis
+        references: silver.hc_clinical.condition_and_problem_list_v1.condition_id
+    - name: first_krt_flag
+      type: BOOLEAN
+      required: true
+      description: True when this is the patient's first ever kidney replacement therapy period (an incident patient);
+        false for a later period
+      sensitivity: phi
+      businessName: First Krt Flag
+      businessDefinition: Separates new starts from patients already on therapy, which is how incidence and new-start
+        chair demand are counted.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: incident patient; new start; first ever therapy
+    - name: planned_sessions_per_week
+      type: INTEGER
+      required: false
+      description: Number of dialysis sessions the plan sets for the patient each week; null for transplant and
+        for periods with no session plan
+      sensitivity: phi
+      businessName: Planned Sessions Per Week
+      businessDefinition: The chair demand a patient creates each week, the input a day-unit capacity plan multiplies
+        by the patients on each shift.
+      validationRules:
+      - type: range
+        constraint: '>= 1 AND <= 7'
+        message: A week holds one to seven planned sessions
+      labels:
+        example: '3'
+        synonyms: sessions a week; planned frequency; weekly sessions
+    - name: responsible_organisation_id
+      type: STRING
+      required: false
+      description: Organisation Register (DP006) key of the unit responsible for the krt_modality period
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Responsible Organisation ID
+      businessDefinition: Shows which unit answers for the patient's therapy, so workload and registry returns are
+        attributed to the right unit.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: ORG-000147
+        synonyms: responsible unit; renal unit; treating organisation
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: completed_session_count
+      type: INTEGER
+      required: true
+      description: Dialysis sessions completed in this period, counted from the current DP100 session records with
+        status COMPLETED between start and end dates
+      sensitivity: internal
+      businessName: Completed Session Count
+      businessDefinition: Shows how much treatment the period actually delivered, the base for chair use per patient
+        and the check against planned sessions.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Completed sessions cannot be negative
+      labels:
+        example: '38'
+        synonyms: completed sessions; sessions delivered; sessions in period
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: kidney_replacement_therapy_episodes_key_unique
+        type: uniqueness
+        selector: krt_episode_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (krt_episode_id) must be unique per record.
+      - id: kidney_replacement_therapy_episodes_required_complete
+        type: completeness
+        selector: patient_id,krt_modality,start_date,first_krt_flag,completed_session_count
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: kidney_replacement_therapy_episodes_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: kidney_replacement_therapy_episodes_krt_episode_id_valid
+        type: valid_values
+        selector: krt_episode_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^KRT-[0-9]{10}$.
+      - id: kidney_replacement_therapy_episodes_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: kidney_replacement_therapy_episodes_krt_modality_valid
+        type: valid_values
+        selector: krt_modality
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: HAEMODIALYSIS, HAEMODIAFILTRATION, PERITONEAL_DIALYSIS, ASSISTED_PERITONEAL_DIALYSIS,
+          TRANSPLANT.'
+      - id: kidney_replacement_therapy_episodes_setting_valid
+        type: valid_values
+        selector: setting
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: HOSPITAL_UNIT, SATELLITE_UNIT, HOME.'
+      - id: kidney_replacement_therapy_episodes_krt_end_reason_valid
+        type: valid_values
+        selector: krt_end_reason
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MODALITY_CHANGE, TRANSPLANT, RECOVERY, DEATH, TRANSFER.'
+      - id: kidney_replacement_therapy_episodes_primary_renal_condition_id_valid
+        type: valid_values
+        selector: primary_renal_condition_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CND-[0-9]{10}$.
+      - id: kidney_replacement_therapy_episodes_responsible_organisation_id_valid
+        type: valid_values
+        selector: responsible_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: kidney_replacement_therapy_episodes_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: kidney_replacement_therapy_episodes_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: kidney_replacement_therapy_episodes_primary_renal_condition_id_ref
+        type: valid_values
+        selector: primary_renal_condition_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null primary_renal_condition_id must exist in Condition and Problem List (DP118).
+      - id: kidney_replacement_therapy_episodes_responsible_organisation_id_ref
+        type: valid_values
+        selector: responsible_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null responsible_organisation_id must exist in Organisation Register (DP006).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-clinical-records
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-capacity-planners
+      - group:hc-clinicians
+      - group:hc-registry-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-clinical-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - krt_modality
+        - setting
+        - krt_end_reason
+        - primary_renal_condition_id
+        - first_krt_flag
+        - planned_sessions_per_week
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-capacity-planners
+        columns:
+        - patient_id
+        - krt_modality
+        - setting
+        - krt_end_reason
+        - primary_renal_condition_id
+        - first_krt_flag
+        - planned_sessions_per_week
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - krt_modality
+        - setting
+        - krt_end_reason
+        - primary_renal_condition_id
+        - first_krt_flag
+        - planned_sessions_per_week
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Each patient's kidney replacement therapy modality history, with sessions delivered within
+        the Clinical Records and Care domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: kidney_replacement_therapy_episodes_semantic_model
+    description: 'Business semantics of Kidney Replacement Therapy Episodes (DP123) for analysts, BI tools and AI
+      agents. Grain: One row per patient per kidney replacement therapy modality period Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: start_date
+    entities:
+    - name: krt_episode_id
+      type: primary
+      expr: krt_episode_id
+      description: Primary key. One row per patient per kidney replacement therapy modality period
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient on the krt_modality period
+    - name: primary_renal_condition_id
+      type: foreign
+      expr: primary_renal_condition_id
+      description: References Condition and Problem List (DP118); joins to its primary entity of the same name.
+        Condition List (DP118) key of the coded primary cause of kidney failure for the patient; null when no cause
+        is coded
+    - name: responsible_organisation_id
+      type: foreign
+      expr: responsible_organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the unit responsible for the krt_modality period
+    dimensions:
+    - name: krt_modality
+      type: categorical
+      expr: krt_modality
+      description: 'Kidney replacement therapy modality of the period: HAEMODIALYSIS, HAEMODIAFILTRATION, PERITONEAL_DIALYSIS
+        (self-care at home), ASSISTED_PERITONEAL_DIALYSIS or TRANSPLANT; the dialysis values match DP100 dialysis_modality'
+    - name: setting
+      type: categorical
+      expr: setting
+      description: 'Where the krt_modality is delivered: HOSPITAL_UNIT, SATELLITE_UNIT or HOME; null for a transplant
+        period with no delivery setting'
+    - name: start_date
+      type: time
+      expr: start_date
+      description: Local calendar day the krt_modality period started, the first treatment on this krt_modality
+        for the patient
+      typeParams:
+        timeGranularity: day
+    - name: krt_end_reason
+      type: categorical
+      expr: krt_end_reason
+      description: 'Why the period ended: MODALITY_CHANGE, TRANSPLANT, RECOVERY, DEATH or TRANSFER; null while the
+        period is current'
+    - name: first_krt_flag
+      type: categorical
+      expr: first_krt_flag
+      description: True when this is the patient's first ever kidney replacement therapy period (an incident patient);
+        false for a later period
+    measures:
+    - name: krt_episode_count
+      description: Count of distinct kidney replacement therapy periods in the selection.
+      agg: count_distinct
+      expr: krt_episode_id
+      createMetric: false
+      aggTimeDimension: start_date
+    - name: completed_session_total
+      description: Completed dialysis sessions across the selected periods; a sum of counts, never added to a rate.
+      agg: sum
+      expr: completed_session_count
+      createMetric: false
+      aggTimeDimension: start_date
+    - name: planned_weekly_sessions
+      description: Dialysis sessions a week that the selected periods' plans call for; summed over open periods
+        it is the weekly chair demand, never added across dates.
+      agg: sum
+      expr: planned_sessions_per_week
+      createMetric: false
+      aggTimeDimension: start_date
+    metrics:
+    - name: active_krt_episode_count
+      description: 'Modality periods open today: patients on kidney replacement therapy now, counted once each.'
+      type: simple
+      measure: krt_episode_count
+      filter: end_date IS NULL
+      owner: hc-clinical-records
+    - name: incident_krt_episode_count
+      description: First ever kidney replacement therapy periods in the period, the new-start count renal registries
+        report.
+      type: simple
+      measure: krt_episode_count
+      filter: first_krt_flag = true
+      owner: hc-clinical-records
+    - name: home_krt_episode_count
+      description: Open periods on home dialysis, which use no hospital or satellite chair.
+      type: simple
+      measure: krt_episode_count
+      filter: setting = 'HOME' AND end_date IS NULL
+      owner: hc-clinical-records
+    - name: planned_weekly_unit_sessions
+      description: 'Weekly dialysis sessions planned for patients in open periods on a hospital or satellite unit:
+        the chair demand the dialysis and day-unit capacity plan must meet.'
+      type: simple
+      measure: planned_weekly_sessions
+      filter: end_date IS NULL AND setting IN ('HOSPITAL_UNIT', 'SATELLITE_UNIT')
+      owner: hc-clinical-records
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per patient per kidney replacement therapy modality period
+      ai-instructions: 'One row per patient modality period: a patient with two periods in a year has two rows,
+        so count distinct krt_episode_id and never add patients across modalities. Open periods have no end_date.
+        Modality, setting, cause, end reason and planned sessions are health information you cannot read: give period
+        counts, completed sessions and planned weekly sessions by responsible unit and month, and suppress counts
+        below 10.'
+      ai-example-questions: How many kidney replacement therapy periods were open at the end of October 2026, by
+        responsible unit? | How many kidney replacement therapy periods started in each month of 2026, by responsible
+        unit? | How many completed dialysis sessions were delivered in each responsible unit's periods in the last
+        quarter?
+      ai-synonyms: Renal Therapy Episodes; Dialysis Modality History; KRT Periods; Kidney Therapy Register
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp123_kidney_replacement_therapy_episodes.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+consumes:
+- productId: bronze.hc_clinical.dialysis_session_records_v1
+  exposeId: dialysis_session_records
+  versionConstraint: ^1.0.0
+  purpose: Current dialysis session records, to count completed sessions in each modality period and to check the
+    period modality against the sessions' dialysis_modality.
+  tags:
+  - derivation-input
+- productId: bronze.hc_patient.master_patient_index_v1
+  exposeId: master_patient_index
+  versionConstraint: ^1.0.0
+  purpose: Column patient_id is a foreign key into DP010, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.hc_clinical.condition_and_problem_list_v1
+  exposeId: condition_and_problem_list
+  versionConstraint: ^1.0.0
+  purpose: Column primary_renal_condition_id is a foreign key into DP118, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column responsible_organisation_id is a foreign key into DP006, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: bronze.hc_clinical.dialysis_session_records_v1
+    exposeId: dialysis_session_records
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_patient.master_patient_index_v1
+    exposeId: master_patient_index
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.hc_clinical.condition_and_problem_list_v1
+    exposeId: condition_and_problem_list
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived) from the dialysis session records (DP100) and the renal unit
+      modality changes, with the condition list (DP118)
+    taxonomy-lineage: DP100, DP118, DP010, DP006 -> DP123 -> capacity planning and renal registry returns
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-clinical-records
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp123_kidney_replacement_therapy_episodes.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp123_kidney_replacement_therapy_episodes.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-capacity-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinicians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-registry-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-clinical-pipeline
+    permissions:
+    - write
+    - insert
+    - update

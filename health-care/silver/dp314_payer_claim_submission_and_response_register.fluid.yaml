@@ -1,0 +1,954 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP314 | Clinical Coding, Costing and Revenue
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic health.billing.claim-submission.v1 -> Databricks Unity Catalog hc_silver.revenue.payer_claim_submission_and_response_register (Delta)
+# Lineage   : Billing system claim exchange, DP311, DP006 -> DP314 -> DP302, DP313, DP317; also read by DP318, DP321
+# Grain     : One row per claim submission the health system sends to a payer for an invoice (original, correction, resubmission or cancellation), updated in place with the payer's latest response.
+# Standards : HL7 FHIR R5 Claim; HL7 FHIR R5 ClaimResponse; Regulation (EC) No 883/2004 Article 19; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_revenue.payer_claim_submission_and_response_register_v1
+name: Payer Claim Submission and Response Register
+description: 'The provider''s own record of every claim message sent to a statutory fund, private insurer or foreign
+  institution for an invoice: type, channel, when it was sent and received, the amount claimed, and the payer''s
+  latest answer with its reason code and accepted amount, chained through corrections and resubmissions. Landed
+  from the billing system''s claim exchange (national hospital-payer messages or HL7 FHIR R5 Claim and ClaimResponse).
+  Denials (DP302), payer audits (DP313) and the billing worklist (DP317) read it.'
+domain: Clinical Coding, Costing and Revenue
+tags:
+- health-care
+- silver
+- domain-aggregated
+- revenue
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp314
+  taxonomy-domain: revenue
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-revenue-cycle
+  business-value: Without it nobody can say which claims a payer has not answered, which were rejected and never
+    resubmitted, or when a payer received a bill, so audit windows go unchecked, filing deadlines lapse and the
+    same rejection causes repeat.
+  grain: One row per claim submission the health system sends to a payer for an invoice (original, correction, resubmission
+    or cancellation), updated in place with the payer's latest response.
+  consumers: revenue-cycle-teams, clinical-coders, finance-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Claim; HL7 FHIR R5 ClaimResponse; Regulation (EC) No 883/2004 Article 19; Regulation (EU)
+    2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-revenue-cycle
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-revenue-cycle'
+    oncall: hc-revenue-cycle-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Coding, Costing and Revenue
+    subdomain: Charging, Billing and Claims
+    businessCapability: tracking each claim sent to a payer and the payer's latest answer
+    valueStream: Episode to Payment
+exposes:
+- exposeId: payer_claim_submission_and_response_register
+  title: Payer Claim Submission and Response Register
+  description: 'Without it nobody can say which claims a payer has not answered, which were rejected and never resubmitted,
+    or when a payer received a bill, so audit windows go unchecked, filing deadlines lapse and the same rejection
+    causes repeat. Grain: One row per claim submission the health system sends to a payer for an invoice (original,
+    correction, resubmission or cancellation), updated in place with the payer''s latest response.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - revenue
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: revenue
+      table: payer_claim_submission_and_response_register
+      region: eu-central-1
+      partitionBy: &id001
+      - submission_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: claim_submission_id
+      type: STRING
+      required: true
+      description: Identifier of one claim message sent to a payer, a sequence the billing system's claim exchange
+        assigns when the message is created; kept through the payer's responses
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Claim Submission ID
+      businessDefinition: The reference revenue cycle staff quote to a payer when chasing or disputing a claim,
+        so every response, denial and audit traces to the exact message sent.
+      validationRules:
+      - type: regex
+        constraint: ^CLS-[0-9]{10}$
+        message: Value must match pattern ^CLS-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: CLS-0000418772
+        synonyms: claim submission; claim message id
+    - name: previous_claim_submission_id
+      type: STRING
+      required: false
+      description: Submission this one corrects, resubmits or cancels (FHIR Claim.related, relationship prior);
+        a plain self-reference, null on an ORIGINAL submission
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Previous Claim Submission ID
+      businessDefinition: Chains every correction and resubmission back to the first claim, so attempts per claim
+        and the time from first submission to acceptance can be measured.
+      validationRules:
+      - type: regex
+        constraint: ^CLS-[0-9]{10}$
+        message: Value must match pattern ^CLS-[0-9]{10}$
+      labels:
+        example: CLS-0000417905
+        synonyms: prior submission; related claim
+    - name: submission_type
+      type: STRING
+      required: true
+      description: Kind of claim message, from the message type of the national exchange or the FHIR Claim the billing
+        system sent; a list this product owns
+      sensitivity: internal
+      businessName: Submission Type
+      businessDefinition: 'ORIGINAL: first claim for an invoice; CORRECTION: amends data of a claim the payer holds;
+        RESUBMISSION: claims again after a rejection; CANCELLATION: withdraws a claim. First-pass rates use ORIGINAL
+        only.'
+      validationRules:
+      - type: enum
+        constraint: ORIGINAL,CORRECTION,RESUBMISSION,CANCELLATION
+        message: 'Value must be one of: ORIGINAL, CORRECTION, RESUBMISSION, CANCELLATION'
+      tags:
+      - dimension
+      labels:
+        example: ORIGINAL
+        synonyms: message type; submission kind
+    - name: submission_channel
+      type: STRING
+      required: true
+      description: Route the claim was sent by, recorded by the claim exchange; a list this product owns
+      sensitivity: internal
+      businessName: Submission Channel
+      businessDefinition: 'NATIONAL_EXCHANGE: the statutory hospital-payer data exchange; FHIR_API: a payer''s FHIR
+        Claim endpoint; PAYER_PORTAL: keyed on the payer''s portal; PAPER: posted. Technical rejections are compared
+        by route.'
+      validationRules:
+      - type: enum
+        constraint: NATIONAL_EXCHANGE,FHIR_API,PAYER_PORTAL,PAPER
+        message: 'Value must be one of: NATIONAL_EXCHANGE, FHIR_API, PAYER_PORTAL, PAPER'
+      tags:
+      - dimension
+      labels:
+        example: NATIONAL_EXCHANGE
+        synonyms: channel; transmission route
+    - name: invoice_id
+      type: STRING
+      required: true
+      description: Patient and Payer Invoice Register (DP311) key of the invoice or credit note the claim bills;
+        its coded episode, contract and hospital are read there
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Invoice ID
+      businessDefinition: Ties the claim to the legal invoice the payer must settle, so remittances, credit notes
+        and receivables reconcile to the claims behind them.
+      validationRules:
+      - type: regex
+        constraint: ^IVC-[0-9]{10}$
+        message: Value must match pattern ^IVC-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: IVC-0003418772
+        synonyms: invoice; bill
+        references: silver.hc_revenue.patient_and_payer_invoice_register_v1.invoice_id
+    - name: payer_organisation_id
+      type: STRING
+      required: true
+      description: 'Organisation Register (DP006) key of the payer the claim is sent to: a statutory fund (also
+        for EHIC care it pays on behalf of a foreign institution), a private insurer or a foreign institution'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Payer Organisation ID
+      businessDefinition: Groups claims, rejections and response times by payer, so each payer's acceptance rate
+        and speed can be compared and taken to contract and liaison talks.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: ORG-000158
+        synonyms: payer; insurer; debtor
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: payer_member_number
+      type: STRING
+      required: false
+      description: 'Insured person''s number as stated on the claim: the payer''s insurance number, or the personal
+        identification number on a foreign entitlement document; tokenised; a plain attribute, never member_id'
+      sensitivity: restricted
+      businessName: Payer Member Number
+      businessDefinition: The payer finds its member by this number; a missing or wrong number is a leading cause
+        of rejection, so it is checked before sending and never shown in clear.
+      labels:
+        example: IN-8812047731
+        synonyms: insurance number; member number
+    - name: payer_claim_reference
+      type: STRING
+      required: false
+      description: Payer's own reference for the claim, returned in its acknowledgement or response (FHIR ClaimResponse.identifier);
+        a plain attribute, never claim_id; null until the payer registers the claim
+      sensitivity: restricted
+      businessName: Payer Claim Reference
+      businessDefinition: The number the payer quotes on payments, denials and audit notices, so remittance lines
+        (DP300) and audits (DP313) match back to the claim the hospital sent.
+      labels:
+        example: KV-26-0047711893
+        synonyms: payer claim number; payer reference
+    - name: submission_date
+      type: DATE
+      required: true
+      description: Local calendar date the claim message was sent to the payer; the time dimension and the partition
+        key
+      sensitivity: internal
+      businessName: Submission Date
+      businessDefinition: Dates the claim for filing deadlines and response times, so claims sent late or answered
+        slowly are counted in the period they were sent.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-06'
+        synonyms: sent date; claim date; as of date
+    - name: payer_received_date
+      type: DATE
+      required: false
+      description: Local calendar date the payer received the claim, from its technical acknowledgement (or the
+        postal receipt date for PAPER); null until acknowledged
+      sensitivity: internal
+      businessName: Payer Received Date
+      businessDefinition: Starts the payer's payment term and the national audit window (DP313 derives the audit
+        start deadline from it), so late payments and time-barred audits can be proved.
+      labels:
+        example: '2026-11-06'
+        synonyms: receipt date; payer receipt
+    - name: claimed_amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Amount claimed by the submission in euro, net of patient co-payments; on a CANCELLATION, the
+        amount of the claim withdrawn, as a positive value
+      sensitivity: confidential
+      businessName: Claimed Amount Eur
+      businessDefinition: The income the hospital asks the payer for; summed over submissions in force (not superseded,
+        not cancellations) it is the value still claimed from each payer.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A claimed amount is not negative; a cancellation carries the amount withdrawn as a positive value
+      labels:
+        example: '4318.60'
+        synonyms: claimed amount; billed amount
+    - name: payer_response_status
+      type: STRING
+      required: true
+      description: Payer's latest answer to the submission, mapped from the national response message or FHIR ClaimResponse
+        outcome and adjudication; a list this product owns
+      sensitivity: internal
+      businessName: Payer Response Status
+      businessDefinition: AWAITING_RESPONSE none yet; TECHNICAL_REJECTION refused unread; ACCEPTED in full; PARTIALLY_ACCEPTED
+        amount cut; REJECTED denied; PENDED held for information; AUDIT_OPENED sent to payer review.
+      validationRules:
+      - type: enum
+        constraint: AWAITING_RESPONSE,TECHNICAL_REJECTION,ACCEPTED,PARTIALLY_ACCEPTED,REJECTED,PENDED,AUDIT_OPENED
+        message: 'Value must be one of: AWAITING_RESPONSE, TECHNICAL_REJECTION, ACCEPTED, PARTIALLY_ACCEPTED, REJECTED,
+          PENDED, AUDIT_OPENED'
+      tags:
+      - dimension
+      labels:
+        example: PARTIALLY_ACCEPTED
+        synonyms: claim status; payer response
+    - name: payer_reason_code
+      type: STRING
+      required: false
+      description: The payer's coded reason on its latest response (rejection, cut, pending or audit), in the payer's
+        or the national exchange's code list as received, as DP300 names it; null when accepted in full or awaiting
+      sensitivity: internal
+      businessName: Payer Reason Code
+      businessDefinition: 'Where root-cause work starts: grouped by code and payer it shows which registration,
+        entitlement, coding or documentation errors cause rejections, and DP302 maps it to a denial category.'
+      labels:
+        example: RC-114
+        synonyms: rejection reason; reason code
+    - name: response_date
+      type: DATE
+      required: false
+      description: Local calendar date of the payer's latest response to the submission; null while AWAITING_RESPONSE
+      sensitivity: internal
+      businessName: Response Date
+      businessDefinition: Measures how long each payer takes to answer, and starts the time allowed to correct,
+        resubmit or object to a rejection or a cut.
+      labels:
+        example: '2026-11-13'
+        synonyms: response date; answered date
+    - name: accepted_amount_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Amount the payer accepted for payment in its latest response, in euro; null while awaiting or
+        after a technical rejection, zero on a REJECTED claim
+      sensitivity: confidential
+      businessName: Accepted Amount Eur
+      businessDefinition: Income the payer has agreed to pay; the gap to the claimed amount is the value cut or
+        denied, which denial rework and audit defence try to recover.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: An accepted amount is not negative
+      labels:
+        example: '3986.40'
+        synonyms: accepted amount; approved amount
+    - name: superseded_flag
+      type: BOOLEAN
+      required: true
+      description: True when a later CORRECTION, RESUBMISSION or CANCELLATION names this submission as its previous_claim_submission_id;
+        set by the landing job when that message is sent
+      sensitivity: internal
+      businessName: Superseded Flag
+      businessDefinition: Keeps one submission in force per claim chain, so claimed and rejected values are counted
+        once and a rejection already resubmitted is not chased again.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: superseded; replaced
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: payer_claim_submission_and_response_register_key_unique
+        type: uniqueness
+        selector: claim_submission_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (claim_submission_id) must be unique per record.
+      - id: payer_claim_submission_and_response_register_required_complete
+        type: completeness
+        selector: submission_type,submission_channel,invoice_id,payer_organisation_id,submission_date,claimed_amount_eur,payer_response_status,superseded_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: payer_claim_submission_and_response_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: payer_claim_submission_and_response_register_claim_submission_id_valid
+        type: valid_values
+        selector: claim_submission_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CLS-[0-9]{10}$.
+      - id: payer_claim_submission_and_response_register_previous_claim_submission_id_valid
+        type: valid_values
+        selector: previous_claim_submission_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CLS-[0-9]{10}$.
+      - id: payer_claim_submission_and_response_register_submission_type_valid
+        type: valid_values
+        selector: submission_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ORIGINAL, CORRECTION, RESUBMISSION, CANCELLATION.'
+      - id: payer_claim_submission_and_response_register_submission_channel_valid
+        type: valid_values
+        selector: submission_channel
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NATIONAL_EXCHANGE, FHIR_API, PAYER_PORTAL, PAPER.'
+      - id: payer_claim_submission_and_response_register_invoice_id_valid
+        type: valid_values
+        selector: invoice_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^IVC-[0-9]{10}$.
+      - id: payer_claim_submission_and_response_register_payer_organisation_id_valid
+        type: valid_values
+        selector: payer_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: payer_claim_submission_and_response_register_payer_response_status_valid
+        type: valid_values
+        selector: payer_response_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AWAITING_RESPONSE, TECHNICAL_REJECTION, ACCEPTED, PARTIALLY_ACCEPTED,
+          REJECTED, PENDED, AUDIT_OPENED.'
+      - id: payer_claim_submission_and_response_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: payer_claim_submission_and_response_register_invoice_id_ref
+        type: valid_values
+        selector: invoice_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null invoice_id must exist in Patient and Payer Invoice Register (DP311).
+      - id: payer_claim_submission_and_response_register_payer_organisation_id_ref
+        type: valid_values
+        selector: payer_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null payer_organisation_id must exist in Organisation Register (DP006).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-revenue-cycle
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-revenue-cycle-teams
+      - group:hc-clinical-coders
+      - group:hc-finance-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-revenue-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - payer_claim_reference
+        access: deny
+        tags:
+        - restricted
+        - ai-agents
+      - principal: group:hc-clinical-coders
+        columns:
+        - payer_claim_reference
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-finance-teams
+        columns:
+        - payer_claim_reference
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - payer_claim_reference
+        access: deny
+        tags:
+        - restricted
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-revenue-cycle-teams
+        columns:
+        - payer_member_number
+        access: mask
+        mask: nullify
+        tags:
+        - restricted
+        - masked
+      - principal: group:hc-clinical-coders
+        columns:
+        - payer_member_number
+        access: mask
+        mask: nullify
+        tags:
+        - restricted
+        - masked
+      - principal: group:hc-finance-teams
+        columns:
+        - payer_member_number
+        access: mask
+        mask: nullify
+        tags:
+        - restricted
+        - masked
+      - principal: group:hc-ai-agents
+        columns:
+        - payer_member_number
+        access: mask
+        mask: nullify
+        tags:
+        - restricted
+        - masked
+      - principal: group:hc-data-stewards
+        columns:
+        - payer_member_number
+        access: mask
+        mask: nullify
+        tags:
+        - restricted
+        - masked
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - payer_member_number
+        access: deny
+        tags:
+        - restricted
+        - masked
+        - ai-agents
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Tracking each claim sent to a payer and the payer's latest answer within the Clinical Coding,
+        Costing and Revenue domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: payer_claim_submission_and_response_register_semantic_model
+    description: 'Business semantics of Payer Claim Submission and Response Register (DP314) for analysts, BI tools
+      and AI agents. Grain: One row per claim submission the health system sends to a payer for an invoice (original,
+      correction, resubmission or cancellation), updated in place with the payer''s latest response. Exports to
+      an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: submission_date
+    entities:
+    - name: claim_submission_id
+      type: primary
+      expr: claim_submission_id
+      description: Primary key. One row per claim submission the health system sends to a payer for an invoice (original,
+        correction, resubmission or cancellation), updated in place with the payer's latest response.
+    - name: invoice_id
+      type: foreign
+      expr: invoice_id
+      description: References Patient and Payer Invoice Register (DP311); joins to its primary entity of the same
+        name. Patient and Payer Invoice Register (DP311) key of the invoice or credit note the claim bills; its
+        coded episode, contract and hospital are read there
+    - name: payer_organisation_id
+      type: foreign
+      expr: payer_organisation_id
+      description: 'References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the payer the claim is sent to: a statutory fund (also for EHIC care it pays on
+        behalf of a foreign institution), a private insurer or a foreign institution'
+    dimensions:
+    - name: submission_type
+      type: categorical
+      expr: submission_type
+      description: Kind of claim message, from the message type of the national exchange or the FHIR Claim the billing
+        system sent; a list this product owns
+    - name: submission_channel
+      type: categorical
+      expr: submission_channel
+      description: Route the claim was sent by, recorded by the claim exchange; a list this product owns
+    - name: submission_date
+      type: time
+      expr: submission_date
+      description: Local calendar date the claim message was sent to the payer; the time dimension and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: payer_response_status
+      type: categorical
+      expr: payer_response_status
+      description: Payer's latest answer to the submission, mapped from the national response message or FHIR ClaimResponse
+        outcome and adjudication; a list this product owns
+    - name: superseded_flag
+      type: categorical
+      expr: superseded_flag
+      description: True when a later CORRECTION, RESUBMISSION or CANCELLATION names this submission as its previous_claim_submission_id;
+        set by the landing job when that message is sent
+    measures:
+    - name: submission_count
+      description: Count of distinct claim submissions in the selection.
+      agg: count_distinct
+      expr: claim_submission_id
+      createMetric: false
+      aggTimeDimension: submission_date
+    - name: claimed_amount_total_eur
+      description: Amount claimed across the selected submissions, in euro; filter to submissions in force to avoid
+        counting a chain twice.
+      agg: sum
+      expr: claimed_amount_eur
+      createMetric: false
+      aggTimeDimension: submission_date
+    - name: accepted_amount_total_eur
+      description: Amount payers accepted across the selected submissions, in euro.
+      agg: sum
+      expr: accepted_amount_eur
+      createMetric: false
+      aggTimeDimension: submission_date
+    metrics:
+    - name: responded_original_submissions
+      description: Original claims the payer has answered, the base of the first-pass acceptance rate.
+      type: simple
+      measure: submission_count
+      filter: submission_type = 'ORIGINAL' AND payer_response_status <> 'AWAITING_RESPONSE'
+      owner: hc-revenue-cycle
+    - name: first_pass_accepted_submissions
+      description: Original claims accepted in full at the first attempt, with no correction, resubmission or audit.
+      type: simple
+      measure: submission_count
+      filter: submission_type = 'ORIGINAL' AND payer_response_status = 'ACCEPTED'
+      owner: hc-revenue-cycle
+    - name: first_pass_acceptance_share
+      description: Share of answered original claims accepted in full at first pass, by payer, channel or month;
+        the headline of denial prevention.
+      type: ratio
+      numerator: first_pass_accepted_submissions
+      denominator: responded_original_submissions
+      owner: hc-revenue-cycle
+    - name: rejected_value_not_reworked_eur
+      description: 'Claimed value rejected by payers and not yet corrected or resubmitted: the income waiting on
+        rework before its deadline passes.'
+      type: simple
+      measure: claimed_amount_total_eur
+      filter: payer_response_status IN ('REJECTED', 'TECHNICAL_REJECTION') AND superseded_flag = false
+      owner: hc-revenue-cycle
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per claim submission the health system sends to a payer for an invoice (original, correction,
+        resubmission or cancellation), updated in place with the payer's latest response.
+      ai-instructions: 'One row per claim message, updated with the payer''s latest answer. Value still claimed
+        counts rows with superseded_flag = false that are not CANCELLATION, or a correction chain counts twice.
+        First-pass rates use ORIGINAL rows that have a response. Never quote payer_member_number or payer_claim_reference:
+        answer by payer, channel, status, reason code and period.'
+      ai-example-questions: What share of original claims sent to each payer in October 2026 was accepted in full
+        at first pass? | What claimed value is rejected and not yet corrected or resubmitted, by payer and reason
+        code? | How many days on average did each payer take to answer claims sent in the last quarter?
+      ai-synonyms: Claim Submissions; Claims Sent to Payers; Payer Claim Responses; Claim Status Register; Payer
+        Claim Log
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp314_payer_claim_submission_and_response_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+builds:
+- id: ingest-payer-claim-submission-and-response-register
+  description: Continuously lands health.billing.claim-submission.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table hc_silver.revenue.payer_claim_submission_and_response_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - payer_claim_submission_and_response_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.billing.claim-submission.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_silver/revenue/dlq/payer_claim_submission_and_response_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.billing.claim-submission.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-payer-claim-submission-and-response-register-v1
+consumes:
+- productId: silver.hc_revenue.patient_and_payer_invoice_register_v1
+  exposeId: patient_and_payer_invoice_register
+  versionConstraint: ^1.0.0
+  purpose: Column invoice_id is a foreign key into DP311, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column payer_organisation_id is a foreign key into DP006, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.hc_revenue.claim_denial_and_rework_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_revenue.payer_audit_and_dispute_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_revenue.coding_and_billing_worklist_agent_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_revenue.cross_border_patient_income_tracker_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_revenue.payer_audit_and_denial_exposure_mart_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.hc_revenue.patient_and_payer_invoice_register_v1
+    exposeId: patient_and_payer_invoice_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Billing system claim exchange (claim, acknowledgement and payer response messages over Redpanda),
+      conformed to the invoice register (DP311) and the organisation register
+    taxonomy-lineage: Billing system claim exchange, DP311, DP006 -> DP314 -> DP302, DP313, DP317; also read by
+      DP318, DP321
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-revenue-cycle
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp314_payer_claim_submission_and_response_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp314_payer_claim_submission_and_response_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinical-coders
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-finance-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: payer_claim_submission_and_response_register
+    rules:
+    - id: payer_claim_submission_and_response_register_chain_consistent
+      type: accuracy
+      selector: submission_type,previous_claim_submission_id,superseded_flag,invoice_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: previous_claim_submission_id is null exactly on ORIGINAL submissions and otherwise names an earlier
+        submission to the same payer for the same invoice or the invoice it replaces (DP311 original_invoice_id);
+        superseded_flag is true exactly when a later submission names this one.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: submission_type (STRING), previous_claim_submission_id
+        (STRING), superseded_flag (BOOLEAN), invoice_id (STRING)'
+    - id: payer_claim_submission_and_response_register_amounts_consistent
+      type: accuracy
+      selector: payer_response_status,accepted_amount_eur,claimed_amount_eur,response_date
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: accepted_amount_eur and response_date are null while AWAITING_RESPONSE; accepted_amount_eur is
+        null on TECHNICAL_REJECTION, zero on REJECTED, equal to claimed_amount_eur on ACCEPTED and never above it.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: payer_response_status (STRING), response_date
+        (DATE)'

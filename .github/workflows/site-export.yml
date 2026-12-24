@@ -1,0 +1,155 @@
+name: site-export
+
+# The fluidfabric.eu industry library (/consulting/phoenix/industry-models/) renders only from the JSON that
+# tools/site_export compiles from the packs. This workflow compiles and checks it on every pull request, so a change
+# that would break the site fails here, and after the pack checks pass on main it hands the files to the website as one
+# rolling pull request (branch data/industry-models) for a website maintainer to approve. Nothing here deploys anything.
+#
+# The hand-over is called from the last job of validate.yml (handover: true), which runs only for a push to main after
+# every check job passed. There is no workflow_run trigger and no checkout of another run's commit: every checkout is of
+# the commit this run was started for. A manual run may hand over too, but only from main and only with dry_run off.
+#
+# The hand-over needs the GitHub App, the `site-handover` environment and the SITE_REPOSITORY_NAME variable described in
+# tools/site_export/README.md. Until they exist the hand-over step reports that it is switched off and succeeds.
+
+on:
+  pull_request:
+    paths:
+      - "*/bronze/**"
+      - "*/silver/**"
+      - "*/gold/**"
+      - "*/use-cases/**"
+      - "*/use-case-research/**"
+      - "*/pack.catalogue.json"
+      - "*/industry.yaml"
+      - "workbench/*/industry.yaml"
+      - "pack-index.json"
+      - "site/**"
+      - "tools/site_export/**"
+      - "tests/test_site_export.py"
+      - ".github/workflows/site-export.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Compile and check only; open no pull request (a hand-over runs only from main)"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      handover:
+        description: "Hand the files to the website after compiling (the caller runs this only for a push to main)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Event and ref are part of the key, and a pull request's ref is its own, so one run never cancels another's.
+  group: site-export-${{ github.repository }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true   # a newer push replaces the hand-over in flight
+
+jobs:
+  compile:
+    name: Compile and check the site files
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - name: Tests
+        run: python -m pytest tests/test_site_export.py -q
+      - name: Compile (production and preview)
+        run: |
+          python tools/site_export/build_site_bundle.py --out dist/production --mode production
+          python tools/site_export/build_site_bundle.py --out dist/preview --mode preview
+      - name: Site checks, stage 1
+        run: python tools/site_export/check_site_bundle.py --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-files
+          path: dist
+          retention-days: 30
+
+  handover:
+    name: Hand the files to the website
+    needs: compile
+    # Only from main: the validate.yml call (a push to main, after every check passed) or a manual run with dry_run off.
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        inputs.handover == true ||
+        (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: site-handover   # restricted to main, with required reviewers; holds SITE_APP_ID and SITE_APP_PRIVATE_KEY
+    permissions:
+      contents: read   # the GitHub App token does the work in the website repository
+    env:
+      HAS_APP: ${{ secrets.SITE_APP_ID != '' && secrets.SITE_APP_PRIVATE_KEY != '' && vars.SITE_REPOSITORY_NAME != '' }}
+    steps:
+      - name: Is the hand-over switched on?
+        id: gate
+        run: |
+          if [ "$HAS_APP" = "true" ]; then echo "on=true" >> "$GITHUB_OUTPUT"
+          else echo "on=false" >> "$GITHUB_OUTPUT"; echo "::notice::Hand-over is off: add the SITE_APP_ID and SITE_APP_PRIVATE_KEY secrets to the site-handover environment and the SITE_REPOSITORY_NAME variable (tools/site_export/README.md)."; fi
+      - if: steps.gate.outputs.on == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.gate.outputs.on == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - if: steps.gate.outputs.on == 'true'
+        run: pip install --require-hashes -r requirements/ci.txt
+      - if: steps.gate.outputs.on == 'true'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SITE_APP_ID }}
+          private-key: ${{ secrets.SITE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.SITE_REPOSITORY_NAME }}
+      - if: steps.gate.outputs.on == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/${{ vars.SITE_REPOSITORY_NAME }}
+          token: ${{ steps.app.outputs.token }}
+          path: website
+          fetch-depth: 0
+          persist-credentials: false   # the push below carries the token for that one command only
+      - if: steps.gate.outputs.on == 'true'
+        name: Compile, check against the live data, open or update the data pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          python tools/site_export/build_site_bundle.py --out dist/preview --mode preview
+          python tools/site_export/check_site_bundle.py --previous website/data/industries --change-summary dist/summary.md --summary "$GITHUB_STEP_SUMMARY"
+          cd website
+          git switch -C data/industry-models origin/main
+          rm -rf data/industries
+          mkdir -p data/industries
+          cp -R ../dist/preview/data/industries/. data/industries/   # live and preview industries; the site's build ships preview ones to branch previews only
+          git add -A data/industries
+          if git diff --cached --quiet; then
+            echo "Nothing public changed: no pull request."
+            exit 0
+          fi
+          git -c user.name="industry-models site export" -c user.email="site-export@users.noreply.github.com" \
+            commit -m "data(industries): from industry-models ${SOURCE_SHA::7}"
+          # One-shot credential for this push only: built in memory from the App token, masked, never written to git config or echoed.
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic" push --force origin data/industry-models
+          if gh pr view data/industry-models --json state -q .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit data/industry-models --body-file ../dist/summary.md
+          else
+            gh pr create --head data/industry-models --base main \
+              --title "Industry data from industry-models ${SOURCE_SHA::7}" --body-file ../dist/summary.md
+          fi

@@ -1,0 +1,972 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP059 | Sales, Channels and Orders
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.sales_orders.dealer_commission_ledger (Delta)
+# Lineage   : Commission administration and order systems -> DP048, DP049, DP050, DP052, DP055, DP066, DP075, DP130, DP169 -> DP059 -> DP062; also read by DP063, DP152, DP194, DP514
+# Grain     : One row per commission or clawback line: one qualifying sales event or reversal for one dealer under one commission rule, with its calculation, validation and payment status.
+# Standards : TM Forum TMF622 Product Ordering; TM Forum TMF678 Customer Bill
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_sales_orders.dealer_commission_ledger_v1
+name: Dealer Commission Ledger
+description: 'Ledger of every commission a dealer or channel earns and every clawback that reverses one, one row
+  per line: the rule applied, the dealer paid, the sale or cancellation behind it, the subscription sold, the amount
+  in EUR (negative for a clawback), the reason, the validation and payment status, and any linked fraud case. Built
+  nightly from commission rules, orders, cancellations, unpaid bills and port-outs, so each settlement month can
+  be rebuilt. It is the basis for dealer payment runs and fraud tests.'
+domain: Sales, Channels and Orders
+tags:
+- telecom
+- silver
+- domain-aggregated
+- sales-orders
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp059
+  taxonomy-domain: sales_orders
+  industry: telecom
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: tc-sales
+  business-value: Without a line-level ledger tied to orders and unpaid bills, dealers are paid on sales that were
+    withdrawn or never billed, clawbacks are missed, and commission cost cannot be reconciled to the general ledger.
+  grain: 'One row per commission or clawback line: one qualifying sales event or reversal for one dealer under one
+    commission rule, with its calculation, validation and payment status.'
+  consumers: revenue-assurance-analysts, fraud-analysts, sales-operations, ai-agents
+  generated-by: industry-models
+  standards: TM Forum TMF622 Product Ordering; TM Forum TMF678 Customer Bill
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-sales
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-sales'
+    oncall: tc-sales-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Sales, Channels and Orders
+    subdomain: Channels, Dealers and Commissions
+    businessCapability: paying and clawing back dealer commissions line by line
+    valueStream: Market and sales
+exposes:
+- exposeId: dealer_commission_ledger
+  title: Dealer Commission Ledger
+  description: 'Without a line-level ledger tied to orders and unpaid bills, dealers are paid on sales that were
+    withdrawn or never billed, clawbacks are missed, and commission cost cannot be reconciled to the general ledger.
+    Grain: One row per commission or clawback line: one qualifying sales event or reversal for one dealer under
+    one commission rule, with its calculation, validation and payment status.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - sales-orders
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: sales_orders
+      table: dealer_commission_ledger
+      region: eu-central-1
+      partitionBy:
+      - event_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: commission_line_id
+      type: STRING
+      required: true
+      description: Surrogate key of one commission or clawback line, built from the line's event date and a daily
+        sequence; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Commission Line ID
+      businessDefinition: Gives each payment and reversal its own identity, so a line paid and later clawed back
+        is two lines that can be matched, not one edited figure.
+      validationRules:
+      - type: regex
+        constraint: ^CLN-[0-9]{8}-[0-9]{7}$
+        message: Value must match pattern ^CLN-[0-9]{8}-[0-9]{7}$
+      tags:
+      - primary-key
+      labels:
+        example: CLN-20261130-0004821
+        synonyms: commission line id; ledger line key; line number
+    - name: commission_rule_id
+      type: STRING
+      required: true
+      description: Dealer Commission Plan (DP049) key of the rule version applied to the line
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Commission Rule ID
+      businessDefinition: Lets finance recompute any line from the terms in force on its date, which is what a dealer
+        dispute or an audit asks for.
+      validationRules:
+      - type: regex
+        constraint: ^CRL-[0-9]{7}$
+        message: Value must match pattern ^CRL-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: CRL-0004127
+        synonyms: rule applied; commission rule; rule key
+        references: bronze.tc_sales_orders.dealer_commission_plan_v1.commission_rule_id
+    - name: sales_channel_id
+      type: STRING
+      required: true
+      description: Sales Channel and Dealer Register (DP055) key of the dealer or outlet paid, as its channel record
+        stood on the event date
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Sales Channel ID
+      businessDefinition: Says who is paid, so over-payment is tested per dealer and a dealer's clawbacks are not
+        netted against another dealer's commission.
+      validationRules:
+      - type: regex
+        constraint: ^CH-[A-Z0-9]{3}-[0-9]{5}$
+        message: Value must match pattern ^CH-[A-Z0-9]{3}-[0-9]{5}$
+      tags:
+      - foreign-key
+      labels:
+        example: CH-DLR-00031
+        synonyms: dealer paid; paid channel; dealer organisation
+        references: bronze.tc_sales_orders.sales_channel_and_dealer_register_v1.sales_channel_id
+    - name: product_order_item_id
+      type: STRING
+      required: false
+      description: Product Order Line (DP052) key of the sale an earned line pays for; null for clawback lines that
+        reverse no sale line
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Product Order Item ID
+      businessDefinition: Ties each payment to the product sold, so commission on a line later cancelled is recognised
+        as a reversal.
+      validationRules:
+      - type: regex
+        constraint: ^PORD-[0-9]{8}-[0-9]{7}-[0-9]{2}$
+        message: Value must match pattern ^PORD-[0-9]{8}-[0-9]{7}-[0-9]{2}$
+      tags:
+      - foreign-key
+      labels:
+        example: PORD-20261201-0004821-01
+        synonyms: sale line; order item; sold item
+        references: bronze.tc_sales_orders.product_order_line_v1.product_order_item_id
+    - name: order_cancellation_id
+      type: STRING
+      required: false
+      description: Order Cancellation and Withdrawal (DP050) key of the request that caused a clawback line; null
+        for earned lines
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Order Cancellation ID
+      businessDefinition: Shows which cancellation or withdrawal reversed the commission, so each clawback can be
+        matched to the request the customer made.
+      validationRules:
+      - type: regex
+        constraint: ^OCN-[0-9]{4}-[0-9]{7}$
+        message: Value must match pattern ^OCN-[0-9]{4}-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: OCN-2026-0004412
+        synonyms: cancellation reference; withdrawal reference; reversal cause
+        references: bronze.tc_sales_orders.order_cancellation_and_withdrawal_v1.order_cancellation_id
+    - name: subscription_id
+      type: STRING
+      required: false
+      description: Subscription Register (DP066) key of the line sold or disconnected; personal data on a consumer
+        line, null where no subscription applies
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Subscription ID
+      businessDefinition: Ties commission to the line that earned it, so a line that disconnects early is clawed
+        back and an early disconnection is seen across all dealers.
+      validationRules:
+      - type: regex
+        constraint: ^SUB-[0-9]{10}$
+        message: Value must match pattern ^SUB-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823117
+        synonyms: line sold; subscription; sold line
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: line_type
+      type: STRING
+      required: true
+      description: 'Kind of line: EARN, CLAWBACK, ADJUSTMENT or BONUS'
+      sensitivity: internal
+      businessName: Line Type
+      businessDefinition: Separates what is owed from what is recovered and corrected, so a clawback that is missing
+        or double is visible at once.
+      validationRules:
+      - type: enum
+        constraint: EARN,CLAWBACK,ADJUSTMENT,BONUS
+        message: 'Value must be one of: EARN, CLAWBACK, ADJUSTMENT, BONUS'
+      tags:
+      - dimension
+      labels:
+        example: EARN
+        synonyms: entry type; ledger line type
+    - name: event_date
+      type: DATE
+      required: true
+      description: Date of the qualifying sale or the reversal the line records
+      sensitivity: internal
+      businessName: Event Date
+      businessDefinition: Dates the commission to the sale or reversal, so the line lands in the period in which
+        the operator earned or recovered it.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30'
+        synonyms: qualifying date; reversal date; line date
+    - name: amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Amount of the line in EUR, positive for earnings and negative for clawbacks, before any later
+        payment status change
+      sensitivity: confidential
+      businessName: Amount Eur
+      businessDefinition: The money the operator owes the dealer or recovers from it; summed by settlement month
+        it is the commission cost in the general ledger.
+      labels:
+        example: '45.00'
+        synonyms: line amount; commission amount; signed amount
+    - name: clawback_reason
+      type: STRING
+      required: false
+      description: 'Reason a clawback line reverses commission: WITHDRAWAL, EARLY_DISCONNECTION, NON_PAYMENT, FRAUD_CONFIRMED,
+        PORT_OUT or DUPLICATE; null on earned lines'
+      sensitivity: internal
+      businessName: Clawback Reason
+      businessDefinition: Says why money is recovered, which decides whether the dealer is at fault or the customer
+        simply left.
+      validationRules:
+      - type: enum
+        constraint: WITHDRAWAL,EARLY_DISCONNECTION,NON_PAYMENT,FRAUD_CONFIRMED,PORT_OUT,DUPLICATE
+        message: 'Value must be one of: WITHDRAWAL, EARLY_DISCONNECTION, NON_PAYMENT, FRAUD_CONFIRMED, PORT_OUT,
+          DUPLICATE'
+      tags:
+      - dimension
+      labels:
+        example: WITHDRAWAL
+        synonyms: clawback cause; reversal reason
+    - name: validation_status
+      type: STRING
+      required: true
+      description: 'Result of the checks on the line: VALID, HELD_FOR_REVIEW or REJECTED'
+      sensitivity: internal
+      businessName: Validation Status
+      businessDefinition: Keeps a suspicious or unsupported payment out of the payment run until a person has cleared
+        it.
+      validationRules:
+      - type: enum
+        constraint: VALID,HELD_FOR_REVIEW,REJECTED
+        message: 'Value must be one of: VALID, HELD_FOR_REVIEW, REJECTED'
+      tags:
+      - dimension
+      labels:
+        example: VALID
+        synonyms: check status; line status
+    - name: hold_reason
+      type: STRING
+      required: false
+      description: Why the line is held or rejected, as a short text the check writes; null for VALID lines
+      sensitivity: internal
+      businessName: Hold Reason
+      businessDefinition: Tells the reviewer what to check before releasing money, so holds are cleared on evidence
+        and not on instinct.
+      labels:
+        example: Sale cancelled within clawback window
+        synonyms: hold reason; rejection reason
+    - name: settlement_month
+      type: DATE
+      required: true
+      description: First day of the commission period the line is settled in
+      sensitivity: internal
+      businessName: Settlement Month
+      businessDefinition: Places each line in the month it is paid, so monthly commission cost and the payment run
+        reconcile to the same figures.
+      labels:
+        example: '2026-11-01'
+        synonyms: commission period; settlement period
+    - name: commission_payment_status
+      type: STRING
+      required: true
+      description: 'Where the line stands in payment: ACCRUED, APPROVED, PAID, RECOVERED or WRITTEN_OFF'
+      sensitivity: internal
+      businessName: Commission Payment Status
+      businessDefinition: Shows what is still owed, what has left the operator and what could not be recovered from
+        a dealer that has gone.
+      validationRules:
+      - type: enum
+        constraint: ACCRUED,APPROVED,PAID,RECOVERED,WRITTEN_OFF
+        message: 'Value must be one of: ACCRUED, APPROVED, PAID, RECOVERED, WRITTEN_OFF'
+      tags:
+      - dimension
+      labels:
+        example: PAID
+        synonyms: payment state; payout status
+    - name: fraud_case_id
+      type: STRING
+      required: false
+      description: Fraud Case Register (DP169) key of the case linked to the line; null unless the line is held
+        or clawed back for fraud
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Fraud Case ID
+      businessDefinition: Links a commission loss to the fraud case behind it, so dealer fraud is counted once in
+        the fraud loss and in the commission recovery.
+      validationRules:
+      - type: regex
+        constraint: ^FRD-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{6}$
+        message: Value must match pattern ^FRD-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: FRD-2026-11-000417
+        synonyms: linked fraud case; fraud reference
+        references: bronze.tc_revenue_assurance.fraud_case_register_v1.fraud_case_id
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: dealer_commission_ledger_key_unique
+        type: uniqueness
+        selector: commission_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (commission_line_id) must be unique per record.
+      - id: dealer_commission_ledger_required_complete
+        type: completeness
+        selector: commission_rule_id,sales_channel_id,line_type,event_date,amount_eur,validation_status,settlement_month,commission_payment_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: dealer_commission_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: dealer_commission_ledger_commission_line_id_valid
+        type: valid_values
+        selector: commission_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CLN-[0-9]{8}-[0-9]{7}$.
+      - id: dealer_commission_ledger_commission_rule_id_valid
+        type: valid_values
+        selector: commission_rule_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CRL-[0-9]{7}$.
+      - id: dealer_commission_ledger_sales_channel_id_valid
+        type: valid_values
+        selector: sales_channel_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CH-[A-Z0-9]{3}-[0-9]{5}$.
+      - id: dealer_commission_ledger_product_order_item_id_valid
+        type: valid_values
+        selector: product_order_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PORD-[0-9]{8}-[0-9]{7}-[0-9]{2}$.
+      - id: dealer_commission_ledger_order_cancellation_id_valid
+        type: valid_values
+        selector: order_cancellation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^OCN-[0-9]{4}-[0-9]{7}$.
+      - id: dealer_commission_ledger_subscription_id_valid
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SUB-[0-9]{10}$.
+      - id: dealer_commission_ledger_line_type_valid
+        type: valid_values
+        selector: line_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: EARN, CLAWBACK, ADJUSTMENT, BONUS.'
+      - id: dealer_commission_ledger_clawback_reason_valid
+        type: valid_values
+        selector: clawback_reason
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: WITHDRAWAL, EARLY_DISCONNECTION, NON_PAYMENT, FRAUD_CONFIRMED, PORT_OUT,
+          DUPLICATE.'
+      - id: dealer_commission_ledger_validation_status_valid
+        type: valid_values
+        selector: validation_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: VALID, HELD_FOR_REVIEW, REJECTED.'
+      - id: dealer_commission_ledger_commission_payment_status_valid
+        type: valid_values
+        selector: commission_payment_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ACCRUED, APPROVED, PAID, RECOVERED, WRITTEN_OFF.'
+      - id: dealer_commission_ledger_fraud_case_id_valid
+        type: valid_values
+        selector: fraud_case_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^FRD-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{6}$.
+      - id: dealer_commission_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: dealer_commission_ledger_commission_rule_id_ref
+        type: valid_values
+        selector: commission_rule_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null commission_rule_id must exist in Dealer Commission Plan (DP049).
+      - id: dealer_commission_ledger_sales_channel_id_ref
+        type: valid_values
+        selector: sales_channel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null sales_channel_id must exist in Sales Channel and Dealer Register (DP055).
+      - id: dealer_commission_ledger_product_order_item_id_ref
+        type: valid_values
+        selector: product_order_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null product_order_item_id must exist in Product Order Line (DP052).
+      - id: dealer_commission_ledger_order_cancellation_id_ref
+        type: valid_values
+        selector: order_cancellation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null order_cancellation_id must exist in Order Cancellation and Withdrawal (DP050).
+      - id: dealer_commission_ledger_subscription_id_ref
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null subscription_id must exist in Subscription Register (DP066).
+      - id: dealer_commission_ledger_fraud_case_id_ref
+        type: valid_values
+        selector: fraud_case_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null fraud_case_id must exist in Fraud Case Register (DP169).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-sales
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-revenue-assurance-analysts
+      - group:tc-fraud-analysts
+      - group:tc-sales-operations
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-sales_orders-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-sales-operations
+        columns:
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:tc-ai-agents
+        columns:
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Paying and clawing back dealer commissions line by line within the Sales, Channels and
+        Orders domain only; outputs must respect the product's classification and sovereignty policy, and no customer-facing
+        generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: dealer_commission_ledger_semantic_model
+    description: 'Business semantics of Dealer Commission Ledger (DP059) for analysts, BI tools and AI agents. Grain:
+      One row per commission or clawback line: one qualifying sales event or reversal for one dealer under one commission
+      rule, with its calculation, validation and payment status. Exports to an Open Semantic Interchange (Apache
+      Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_date
+    entities:
+    - name: commission_line_id
+      type: primary
+      expr: commission_line_id
+      description: 'Primary key. One row per commission or clawback line: one qualifying sales event or reversal
+        for one dealer under one commission rule, with its calculation, validation and payment status.'
+    - name: commission_rule_id
+      type: foreign
+      expr: commission_rule_id
+      description: References Dealer Commission Plan (DP049); joins to its primary entity of the same name. Dealer
+        Commission Plan (DP049) key of the rule version applied to the line
+    - name: sales_channel_id
+      type: foreign
+      expr: sales_channel_id
+      description: References Sales Channel and Dealer Register (DP055); joins to its primary entity of the same
+        name. Sales Channel and Dealer Register (DP055) key of the dealer or outlet paid, as its channel record
+        stood on the event date
+    - name: product_order_item_id
+      type: foreign
+      expr: product_order_item_id
+      description: References Product Order Line (DP052); joins to its primary entity of the same name. Product
+        Order Line (DP052) key of the sale an earned line pays for; null for clawback lines that reverse no sale
+        line
+    - name: order_cancellation_id
+      type: foreign
+      expr: order_cancellation_id
+      description: References Order Cancellation and Withdrawal (DP050); joins to its primary entity of the same
+        name. Order Cancellation and Withdrawal (DP050) key of the request that caused a clawback line; null for
+        earned lines
+    - name: subscription_id
+      type: foreign
+      expr: subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Subscription
+        Register (DP066) key of the line sold or disconnected; personal data on a consumer line, null where no subscription
+        applies
+    - name: fraud_case_id
+      type: foreign
+      expr: fraud_case_id
+      description: References Fraud Case Register (DP169); joins to its primary entity of the same name. Fraud Case
+        Register (DP169) key of the case linked to the line; null unless the line is held or clawed back for fraud
+    dimensions:
+    - name: line_type
+      type: categorical
+      expr: line_type
+      description: 'Kind of line: EARN, CLAWBACK, ADJUSTMENT or BONUS'
+    - name: event_date
+      type: time
+      expr: event_date
+      description: Date of the qualifying sale or the reversal the line records
+      typeParams:
+        timeGranularity: day
+    - name: clawback_reason
+      type: categorical
+      expr: clawback_reason
+      description: 'Reason a clawback line reverses commission: WITHDRAWAL, EARLY_DISCONNECTION, NON_PAYMENT, FRAUD_CONFIRMED,
+        PORT_OUT or DUPLICATE; null on earned lines'
+    - name: validation_status
+      type: categorical
+      expr: validation_status
+      description: 'Result of the checks on the line: VALID, HELD_FOR_REVIEW or REJECTED'
+    - name: commission_payment_status
+      type: categorical
+      expr: commission_payment_status
+      description: 'Where the line stands in payment: ACCRUED, APPROVED, PAID, RECOVERED or WRITTEN_OFF'
+    measures:
+    - name: commission_line_count
+      description: Count of distinct ledger lines across the filter; a line is counted once however often it is
+        re-read.
+      agg: count_distinct
+      expr: commission_line_id
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: commission_amount_eur
+      description: 'Net commission in EUR: earnings less clawbacks across the filter; the flow that reconciles to
+        the general ledger.'
+      agg: sum
+      expr: amount_eur
+      createMetric: false
+      aggTimeDimension: event_date
+    metrics:
+    - name: clawback_line_count
+      description: 'Clawback lines by reason and dealer: the commission recovered from reversed sales.'
+      type: simple
+      measure: commission_line_count
+      filter: line_type = 'CLAWBACK'
+      owner: tc-sales
+    - name: held_line_count
+      description: 'Lines held for review, not yet paid or recovered: the backlog the commission desk must clear
+        before the payment run.'
+      type: simple
+      measure: commission_line_count
+      filter: validation_status = 'HELD_FOR_REVIEW'
+      owner: tc-sales
+    - name: clawback_line_share
+      description: Share of ledger lines that are clawbacks, by dealer or month; a rising share for one dealer flags
+        over-selling or poor sales quality.
+      type: ratio
+      numerator: clawback_line_count
+      denominator: commission_line_count
+      owner: tc-sales
+    - name: valid_net_commission_eur
+      description: Net commission in EUR on valid lines, earnings and bonuses less clawbacks, by dealer and settlement
+        month; the commission cost the payment run and the ledger reconcile to.
+      type: simple
+      measure: commission_amount_eur
+      filter: validation_status = 'VALID'
+      owner: tc-sales
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per commission or clawback line: one qualifying sales event or reversal for one dealer under
+        one commission rule, with its calculation, validation and payment status.'
+      ai-instructions: 'Silver ledger, rebuilt nightly. Count lines with count distinct commission_line_id, never
+        rows. Net commission is the sum of amount_eur, already negative for clawbacks; filter validation_status
+        = ''VALID'' for what is payable and group by settlement_month for a payment run. subscription_id is personal
+        data: report by dealer, rule, reason and month, not by customer or line.'
+      ai-example-questions: What was net commission paid to channel CH-DLR-00031 in November 2026? | How many clawback
+        lines were raised for early disconnection in the last quarter, by dealer? | How many ledger lines are held
+        for review, and what do they total?
+      ai-synonyms: Commission Ledger; Dealer Payment Ledger; Commission and Clawback Register; Dealer Commission
+        Lines
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp059_dealer_commission_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: bronze.tc_sales_orders.product_order_register_v1
+  exposeId: product_order_register
+  versionConstraint: ^1.0.0
+  purpose: Order completion and capture dates that set the qualifying date of an earned line
+  tags:
+  - derivation-input
+- productId: bronze.tc_subscriptions.number_portability_request_register_v1
+  exposeId: number_portability_request_register
+  versionConstraint: ^1.0.0
+  purpose: Completed number port-out requests that raise a PORT_OUT clawback line
+  tags:
+  - derivation-input
+- productId: bronze.tc_billing_revenue.invoice_register_v1
+  exposeId: invoice_register
+  versionConstraint: ^1.0.0
+  purpose: 'Open balance and due date of each invoice: a bill unpaid past its due date raises a NON_PAYMENT clawback
+    line'
+  tags:
+  - derivation-input
+- productId: bronze.tc_sales_orders.dealer_commission_plan_v1
+  exposeId: dealer_commission_plan
+  versionConstraint: ^1.0.0
+  purpose: Column commission_rule_id is a foreign key into DP049, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.tc_sales_orders.sales_channel_and_dealer_register_v1
+  exposeId: sales_channel_and_dealer_register
+  versionConstraint: ^1.0.0
+  purpose: Column sales_channel_id is a foreign key into DP055, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.tc_sales_orders.product_order_line_v1
+  exposeId: product_order_line
+  versionConstraint: ^1.0.0
+  purpose: Column product_order_item_id is a foreign key into DP052, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: bronze.tc_sales_orders.order_cancellation_and_withdrawal_v1
+  exposeId: order_cancellation_and_withdrawal
+  versionConstraint: ^1.0.0
+  purpose: Column order_cancellation_id is a foreign key into DP050, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: bronze.tc_subscriptions.subscription_register_v1
+  exposeId: subscription_register
+  versionConstraint: ^1.0.0
+  purpose: Column subscription_id is a foreign key into DP066, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.tc_revenue_assurance.fraud_case_register_v1
+  exposeId: fraud_case_register
+  versionConstraint: ^1.0.0
+  purpose: Column fraud_case_id is a foreign key into DP169, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_sales_orders.channel_sales_performance_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_sales_orders.dealer_sales_quality_weekly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_billing_revenue.capitalised_contract_cost_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_revenue_assurance.dealer_fraud_risk_score_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_revenue_assurance.new_connection_early_life_outcome_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_sales_orders.product_order_register_v1
+    exposeId: product_order_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_subscriptions.number_portability_request_register_v1
+    exposeId: number_portability_request_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_billing_revenue.invoice_register_v1
+    exposeId: invoice_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_sales_orders.dealer_commission_plan_v1
+    exposeId: dealer_commission_plan
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_sales_orders.sales_channel_and_dealer_register_v1
+    exposeId: sales_channel_and_dealer_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_sales_orders.product_order_line_v1
+    exposeId: product_order_line
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_sales_orders.order_cancellation_and_withdrawal_v1
+    exposeId: order_cancellation_and_withdrawal
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_subscriptions.subscription_register_v1
+    exposeId: subscription_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_revenue_assurance.fraud_case_register_v1
+    exposeId: fraud_case_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Commission administration rules, and order, cancellation, billing and porting records (dbt
+      on Databricks)
+    taxonomy-lineage: Commission administration and order systems -> DP048, DP049, DP050, DP052, DP055, DP066, DP075,
+      DP130, DP169 -> DP059 -> DP062; also read by DP063, DP152, DP194, DP514
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-sales
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp059_dealer_commission_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp059_dealer_commission_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-fraud-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-sales-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-sales_orders-pipeline
+    permissions:
+    - write
+    - insert
+    - update
