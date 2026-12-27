@@ -1,0 +1,731 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP160 | Billing, Revenue and Collections
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.billing_revenue.subscription_billed_revenue_by_bill_period (Delta)
+# Lineage   : DP131, DP130, DP035, DP066 -> DP160 -> DP161, DP166; also read by DP046
+# Grain     : One row per subscription per billing period, with revenue billed on it net of VAT by charge type, instalments shown apart
+# Standards : TM Forum TMF678 Customer Bill Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_billing_revenue.subscription_billed_revenue_by_bill_period_v1
+name: Subscription Billed Revenue by Bill Period
+description: One row per subscription per billing period, holding the revenue billed on that line net of VAT in
+  four components (recurring net of discounts, pay-per-use usage, out-of-bundle and roaming beyond allowance, one-off)
+  which sum to billed revenue. Device instalments sit in their own column and third-party charges are left out,
+  because neither is operator revenue. Rebuilt daily from applied charges and issued bills; a later credit or rebill
+  sets the restated flag. Segment revenue and ARPU (DP166) read it.
+domain: Billing, Revenue and Collections
+tags:
+- telecom
+- silver
+- domain-aggregated
+- billing-revenue
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp160
+  taxonomy-domain: billing_revenue
+  industry: telecom
+  layer: silver
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: tc-billing
+  business-value: Without one billed revenue row per line and bill period, ARPU and segment revenue are rebuilt
+    from invoices in each report, so the same month shows different revenue to finance, pricing and marketing analysts.
+  grain: One row per subscription per billing period, with revenue billed on it net of VAT by charge type, instalments
+    shown apart
+  consumers: billing-operations, revenue-assurance-analysts, finance-controllers, ai-agents
+  generated-by: industry-models
+  standards: TM Forum TMF678 Customer Bill Management
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-billing
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-billing'
+    oncall: tc-billing-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Billing, Revenue and Collections
+    subdomain: Bills and Charges
+    businessCapability: revenue billed per subscription and bill period, net of VAT, by charge type
+    valueStream: Revenue
+exposes:
+- exposeId: subscription_billed_revenue_by_bill_period
+  title: Subscription Billed Revenue by Bill Period
+  description: 'Without one billed revenue row per line and bill period, ARPU and segment revenue are rebuilt from
+    invoices in each report, so the same month shows different revenue to finance, pricing and marketing analysts.
+    Grain: One row per subscription per billing period, with revenue billed on it net of VAT by charge type, instalments
+    shown apart'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - billing-revenue
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: billing_revenue
+      table: subscription_billed_revenue_by_bill_period
+      region: eu-central-1
+      partitionBy:
+      - billing_period_end
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: subscription_bill_period_id
+      type: STRING
+      required: true
+      description: Surrogate key of one subscription's billed revenue for one bill period, minted by the billing
+        model. Format SBP-YYYY-MM-nnnnnnnnn.
+      sensitivity: internal
+      businessName: Subscription Bill Period ID
+      businessDefinition: Names one line of billed revenue so revenue is counted once per line and period, never
+        once per charge.
+      validationRules:
+      - type: regex
+        constraint: ^SBP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$
+        message: Value must match pattern ^SBP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: SBP-2026-11-000482117
+        synonyms: bill period revenue id; billed revenue key
+    - name: subscription_id
+      type: STRING
+      required: true
+      description: Product instance billed, from the Subscription Register; identifies the line the revenue belongs
+        to.
+      sensitivity: pii
+      businessName: Subscription ID
+      businessDefinition: Gives revenue per line, which is what ARPU and value models need; without it revenue can
+        only be reported per account.
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823117
+        synonyms: product instance; billed line
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: customer_account_id
+      type: STRING
+      required: true
+      description: Customer account the line is billed to, from the Customer Account Register.
+      sensitivity: pii
+      businessName: Customer Account ID
+      businessDefinition: Lets revenue roll up to the paying account, for example a household or business billed
+        on one account.
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00081234
+        synonyms: billing account; paying account
+        references: bronze.tc_customer.customer_account_register_v1.customer_account_id
+    - name: invoice_id
+      type: STRING
+      required: true
+      description: Bill that carried the charges for this period, from the Invoice Register.
+      sensitivity: internal
+      businessName: Invoice ID
+      businessDefinition: Ties revenue to the bill a customer received, the evidence for any billing query.
+      tags:
+      - foreign-key
+      labels:
+        example: INV-2026-11-004482117
+        synonyms: bill; invoice reference
+        references: bronze.tc_billing_revenue.invoice_register_v1.invoice_id
+    - name: billing_period_start
+      type: DATE
+      required: true
+      description: First day of the period billed on this bill, from the charge coverage dates.
+      sensitivity: internal
+      businessName: Billing Period Start
+      businessDefinition: Start of the period the revenue covers, so a partial first month is not counted as a full
+        one.
+      labels:
+        example: '2026-10-01'
+        synonyms: bill period start; period start
+    - name: billing_period_end
+      type: DATE
+      required: true
+      description: Last day of the period billed on this bill; the business as-of date of the row.
+      sensitivity: internal
+      businessName: Billing Period End
+      businessDefinition: The month or cycle the revenue is reported against; reports use this date to decide which
+        period a bill belongs to.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-31'
+        synonyms: period end; bill period end
+    - name: issue_date
+      type: DATE
+      required: true
+      description: Date the bill was issued, from the Invoice Register.
+      sensitivity: internal
+      businessName: Issue Date
+      businessDefinition: When the revenue was invoiced, which can differ from the period it covers by days or weeks.
+      labels:
+        example: '2026-11-02'
+        synonyms: bill date; invoice date
+    - name: billed_revenue_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Revenue billed on the line for the period, net of VAT, in EUR: the sum of the four revenue components.'
+      sensitivity: confidential
+      businessName: Billed Revenue Eur
+      businessDefinition: The revenue figure for ARPU and segment reporting; it excludes VAT and device instalments.
+      labels:
+        example: '42.50'
+        synonyms: billed revenue; revenue billed net of VAT
+    - name: recurring_charge_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Recurring charges billed for the period, net of VAT, in EUR.
+      sensitivity: confidential
+      businessName: Recurring Charge Eur
+      businessDefinition: The fixed monthly part of revenue, the base that price changes and promotions act on.
+      labels:
+        example: '35.00'
+        synonyms: recurring revenue; monthly charge
+    - name: usage_charge_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Domestic usage charges (DP131 USAGE) billed for the period on a pay-per-use offering, with no
+        allowance, net of VAT, in EUR
+      sensitivity: pii
+      businessName: Usage Charge Eur
+      businessDefinition: The part of revenue that moves with use on tariffs priced per use; per-line usage-derived
+        money, so it is personal and reaches marketing only through the DP021 gate.
+      labels:
+        example: '4.20'
+        synonyms: usage revenue; usage charges
+    - name: out_of_bundle_charge_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Charges beyond the allowance billed for the period, net of VAT, in EUR: DP131 USAGE on an offering
+        with an allowance, plus ROAMING'
+      sensitivity: pii
+      businessName: Out Of Bundle Charge Eur
+      businessDefinition: The revenue that bill-shock rules and roaming caps put at risk; personal, as it shows
+        use beyond the plan and travel abroad (the same name and meaning as DP122).
+      labels:
+        example: '2.80'
+        synonyms: out-of-bundle revenue; roaming overage
+    - name: one_off_charge_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: One-off charges billed for the period, net of VAT, in EUR, such as installation, equipment fees
+        and early termination.
+      sensitivity: confidential
+      businessName: One Off Charge Eur
+      businessDefinition: Revenue that does not repeat next month, so a one-off spike is not mistaken for a rise
+        in ARPU.
+      labels:
+        example: '0.00'
+        synonyms: one-off revenue; one-time charges
+    - name: instalment_billed_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Device instalments billed for the period, in EUR; shown apart because they repay a device and
+        are not revenue.
+      sensitivity: confidential
+      businessName: Instalment Billed Eur
+      businessDefinition: Cash the customer pays for a handset over time; reporting it as revenue would overstate
+        ARPU.
+      labels:
+        example: '18.00'
+        synonyms: device instalment; handset instalment
+    - name: restated_flag
+      type: BOOLEAN
+      required: true
+      description: True when a later credit or rebill changed a charge already billed in this period.
+      sensitivity: internal
+      businessName: Restated Flag
+      businessDefinition: Shows which bill periods will not match the first bill, so revenue reports can explain
+        the restatement.
+      labels:
+        example: 'false'
+        synonyms: restatement flag; rebilled flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: subscription_billed_revenue_by_bill_period_key_unique
+        type: uniqueness
+        selector: subscription_bill_period_id,subscription_id,billing_period_end
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (subscription_bill_period_id, subscription_id, billing_period_end) must be unique
+          per record.
+      - id: subscription_billed_revenue_by_bill_period_required_complete
+        type: completeness
+        selector: subscription_id,customer_account_id,invoice_id,billing_period_start,billing_period_end,issue_date,billed_revenue_eur,recurring_charge_eur,usage_charge_eur,out_of_bundle_charge_eur,one_off_charge_eur,instalment_billed_eur,restated_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: subscription_billed_revenue_by_bill_period_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: subscription_billed_revenue_by_bill_period_subscription_bill_period_id_valid
+        type: valid_values
+        selector: subscription_bill_period_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SBP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$.
+      - id: subscription_billed_revenue_by_bill_period_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: subscription_billed_revenue_by_bill_period_subscription_id_ref
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null subscription_id must exist in Subscription Register (DP066).
+      - id: subscription_billed_revenue_by_bill_period_customer_account_id_ref
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_account_id must exist in Customer Account Register (DP001).
+      - id: subscription_billed_revenue_by_bill_period_invoice_id_ref
+        type: valid_values
+        selector: invoice_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null invoice_id must exist in Invoice Register (DP130).
+      - id: subscription_billed_revenue_components_sum
+        type: accuracy
+        selector: billed_revenue_eur,recurring_charge_eur,usage_charge_eur,out_of_bundle_charge_eur,one_off_charge_eur
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: billed_revenue_eur equals recurring, usage, out-of-bundle and one-off charges to the cent;
+          otherwise a charge was counted twice or dropped from revenue.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-billing
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-billing-operations
+      - group:tc-revenue-assurance-analysts
+      - group:tc-finance-controllers
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-billing_revenue-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - subscription_id
+        - customer_account_id
+        - usage_charge_eur
+        - out_of_bundle_charge_eur
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-finance-controllers
+        columns:
+        - subscription_id
+        - customer_account_id
+        - usage_charge_eur
+        - out_of_bundle_charge_eur
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:tc-ai-agents
+        columns:
+        - subscription_id
+        - customer_account_id
+        - usage_charge_eur
+        - out_of_bundle_charge_eur
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Revenue billed per subscription and bill period, net of VAT, by charge type within the
+        Billing, Revenue and Collections domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: subscription_billed_revenue_by_bill_period_semantic_model
+    description: 'Business semantics of Subscription Billed Revenue by Bill Period (DP160) for analysts, BI tools
+      and AI agents. Grain: One row per subscription per billing period, with revenue billed on it net of VAT by
+      charge type, instalments shown apart Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible)
+      model.'
+    defaultAggTimeDimension: billing_period_end
+    entities:
+    - name: subscription_bill_period_id
+      type: primary
+      expr: subscription_bill_period_id
+      description: Primary key. One row per subscription per billing period, with revenue billed on it net of VAT
+        by charge type, instalments shown apart
+    - name: subscription_id
+      type: foreign
+      expr: subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Product
+        instance billed, from the Subscription Register; identifies the line the revenue belongs to.
+    - name: customer_account_id
+      type: foreign
+      expr: customer_account_id
+      description: References Customer Account Register (DP001); joins to its primary entity of the same name. Customer
+        account the line is billed to, from the Customer Account Register.
+    - name: invoice_id
+      type: foreign
+      expr: invoice_id
+      description: References Invoice Register (DP130); joins to its primary entity of the same name. Bill that
+        carried the charges for this period, from the Invoice Register.
+    dimensions:
+    - name: billing_period_end
+      type: time
+      expr: billing_period_end
+      description: Last day of the period billed on this bill; the business as-of date of the row.
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: line_period_count
+      description: Count of distinct subscription bill periods in the selected period.
+      agg: count_distinct
+      expr: subscription_bill_period_id
+      createMetric: false
+      aggTimeDimension: billing_period_end
+    - name: billed_revenue_total
+      description: Revenue billed net of VAT, summed over the selected bill periods, in EUR.
+      agg: sum
+      expr: billed_revenue_eur
+      createMetric: false
+      aggTimeDimension: billing_period_end
+    - name: usage_revenue_total
+      description: Usage charges billed, summed over the selected bill periods, in EUR.
+      agg: sum
+      expr: usage_charge_eur
+      createMetric: false
+      aggTimeDimension: billing_period_end
+    - name: out_of_bundle_revenue_total
+      description: Out-of-bundle and roaming charges beyond allowance, summed over the selected bill periods, in
+        EUR.
+      agg: sum
+      expr: out_of_bundle_charge_eur
+      createMetric: false
+      aggTimeDimension: billing_period_end
+    - name: instalment_billed_total
+      description: Device instalments billed, summed over the selected bill periods, in EUR; not revenue.
+      agg: sum
+      expr: instalment_billed_eur
+      createMetric: false
+      aggTimeDimension: billing_period_end
+    metrics:
+    - name: restated_line_period_count
+      description: Bill periods changed by a later credit or rebill.
+      type: simple
+      measure: line_period_count
+      filter: restated_flag = true
+      owner: tc-billing
+    - name: out_of_bundle_revenue_share
+      description: Share of billed revenue that came from out-of-bundle and roaming charges.
+      type: ratio
+      numerator: out_of_bundle_revenue_total
+      denominator: billed_revenue_total
+      owner: tc-billing
+    - name: average_billed_revenue_per_line_period
+      description: Average revenue billed per line per bill period, net of VAT, in EUR.
+      type: ratio
+      numerator: billed_revenue_total
+      denominator: line_period_count
+      owner: tc-billing
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per subscription per billing period, with revenue billed on it net of VAT by charge type, instalments
+        shown apart
+      ai-instructions: 'One row per line per bill period, as billed; it is not the revenue posted to the ledger.
+        Count distinct subscription_bill_period_id and never sum billed revenue across overlapping periods. Instalments
+        are not revenue. Rows are per-line usage-derived money: they reach marketing, CVM or churn scores only for
+        lines where DP021 holds the TRAFFIC_DATA_MARKETING grant, never through the marketing consent anchor.'
+      ai-example-questions: What was the average billed revenue per line in the October 2026 bill periods, net of
+        VAT? | How much device instalment was billed beside revenue in the November 2026 bill periods? | How many
+        bill periods this quarter were restated by a later credit or rebill?
+      ai-synonyms: Billed Revenue by Bill Period; Subscription Billed Revenue; Billed Revenue Register
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp160_subscription_billed_revenue_by_bill_period.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: bronze.tc_billing_revenue.applied_billing_charges_v1
+  exposeId: applied_billing_charges
+  versionConstraint: ^1.0.0
+  purpose: Applied charges, summed per subscription and bill period by charge type; instalment charges kept in their
+    own column.
+  tags:
+  - derivation-input
+- productId: bronze.tc_billing_revenue.invoice_register_v1
+  exposeId: invoice_register
+  versionConstraint: ^1.0.0
+  purpose: Invoice headers, read for the bill period, the issue date and the current version of each bill.
+  tags:
+  - derivation-input
+- productId: bronze.tc_product_catalogue.product_offering_price_v1
+  exposeId: product_offering_price
+  versionConstraint: ^1.0.0
+  purpose: 'Offering prices of the line''s offering: an ALLOWANCE price marks a plan with allowances, whose USAGE
+    charges are out of bundle.'
+  tags:
+  - derivation-input
+- productId: bronze.tc_subscriptions.subscription_register_v1
+  exposeId: subscription_register
+  versionConstraint: ^1.0.0
+  purpose: Column subscription_id is a foreign key into DP066, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.tc_customer.customer_account_register_v1
+  exposeId: customer_account_register
+  versionConstraint: ^1.0.0
+  purpose: Column customer_account_id is a foreign key into DP001, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_product_catalogue.offering_portfolio_and_legacy_plan_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_billing_revenue.bill_shock_and_bill_variance_monitor_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_billing_revenue.segment_revenue_and_arpu_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_billing_revenue.applied_billing_charges_v1
+    exposeId: applied_billing_charges
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_billing_revenue.invoice_register_v1
+    exposeId: invoice_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_product_catalogue.product_offering_price_v1
+    exposeId: product_offering_price
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_subscriptions.subscription_register_v1
+    exposeId: subscription_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_customer.customer_account_register_v1
+    exposeId: customer_account_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived from applied billing charges, the invoice register and offering
+      prices)
+    taxonomy-lineage: DP131, DP130, DP035, DP066 -> DP160 -> DP161, DP166; also read by DP046
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-billing
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp160_subscription_billed_revenue_by_bill_period.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp160_subscription_billed_revenue_by_bill_period.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-billing_revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update

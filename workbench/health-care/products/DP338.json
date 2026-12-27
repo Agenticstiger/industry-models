@@ -1,0 +1,311 @@
+{
+ "ref": "DP338",
+ "name": "Claim Diagnosis and Procedure Line",
+ "layer": "silver",
+ "schema_name": "payer",
+ "table": "claim_diagnosis_and_procedure_line",
+ "domain": "Coverage, Claims and Reimbursement",
+ "domain_code": "payer",
+ "subdomain": "Claims and Settlement",
+ "capability": "every diagnosis and procedure code on each claim version, as billed and audited",
+ "value_stream": "Fund Care Fairly",
+ "owner_team": "hc-payer-operations",
+ "grain": "One row per diagnosis or procedure code on a claim version (the first submission, each provider correction and the coding a medical audit decides), with its role, sequence, code-system version and restricted-category tag; current_version_flag marks the coding the claim is settled on.",
+ "description": "Every diagnosis and procedure code the fund receives on a claim, not only the principal diagnosis: for each claim version (first submission, provider correction, coding decided by medical audit) the code as sent, its role and sequence (FHIR Claim.diagnosis and Claim.procedure), code system and edition, its DP002 resolution and validity, the diagnosis qualifier and a restricted-category tag. DRG audits, risk-equalisation morbidity grouping and the EHDS Art 51(1)(e) claims dataset read it.",
+ "business_value": "With only a principal diagnosis on file the fund cannot test a DRG against its secondary codes, loses morbidity groups in risk equalisation, cannot show what an audit changed, and would release an EHDS claims dataset with most of the coding missing.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "claims-operations",
+  "payment-integrity-teams",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "claims-operations",
+  "payment-integrity-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Claim",
+  "WHO ICD-10 and ICD-11",
+  "Regulation (EU) 2025/327 (EHDS)"
+ ],
+ "topic": "health.payer-claims.claim-code-line.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Claims processing engine of the payer core system: the diagnosis and procedure segments of each claim version, parsed from the provider's claim message (DP330) or recorded from the medical audit's accepted coding, resolved against DP002 (coded-line events over Redpanda)",
+ "taxonomy_lineage": "Claims engine, DP330, DP341, DP002 -> DP338 -> DP357; also read by DP356",
+ "sectors": [
+  "payers"
+ ],
+ "partition_by": [
+  "version_date"
+ ],
+ "columns": [
+  {
+   "name": "claim_code_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CCL-[0-9]{12}$",
+   "desc": "Key of one code on one claim version, minted by the claims engine when the version's diagnosis and procedure segments are loaded; owned by this product, never reused",
+   "bd": "Lets audits, risk-equalisation checks and dataset releases cite the exact code and version they used; a correction or audit adds rows, so what was first billed is never overwritten.",
+   "example": "CCL-000418772311",
+   "syn": "claim code line id; claim diagnosis line; coded line key"
+  },
+  {
+   "name": "claim_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP341.claim_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CLM-[0-9]{10}$",
+   "desc": "Health Insurance Claims Register (DP341) key of the claim the code is billed on",
+   "bd": "Joins the coding to the claim's member, billing provider, route and amounts; every version of one claim's coding hangs on this one key.",
+   "example": "CLM-0004187723",
+   "syn": "claim; claim reference; claim number"
+  },
+  {
+   "name": "claim_message_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP330.claim_message_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CSM-[0-9]{12}$",
+   "desc": "Claim Submission Message Log (DP330) key of the provider message (invoice or correction) that carried this version's coding; null on AUDIT_DECISION versions, which the fund records itself",
+   "bd": "Proves what the provider actually sent and when, so a dispute over a code an audit removed or added is settled against the original message.",
+   "example": "CSM-000418722305",
+   "syn": "claim message; submission message; invoice message"
+  },
+  {
+   "name": "claim_version_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Claim versions are numbered from 1",
+   "desc": "Version of the claim's coding: 1 for the first submission, raised by one for each provider correction and each audit decision that changes the coding",
+   "bd": "Orders the codings of one claim, so analysts compare what was billed first with what was finally accepted and see how often providers correct before or after an audit.",
+   "example": "2",
+   "syn": "claim version; coding version; version number"
+  },
+  {
+   "name": "version_source",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ORIGINAL_SUBMISSION",
+    "PROVIDER_CORRECTION",
+    "AUDIT_DECISION"
+   ],
+   "desc": "Where this version's coding comes from: the provider's first claim message, a corrected or replacement claim message, or the coding the fund accepts after medical audit",
+   "bd": "ORIGINAL_SUBMISSION: the coding first billed; PROVIDER_CORRECTION: a corrected invoice; AUDIT_DECISION: the coding the audit accepts, recorded only when it differs from the version audited.",
+   "example": "AUDIT_DECISION"
+  },
+  {
+   "name": "code_role",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRINCIPAL_DIAGNOSIS",
+    "OTHER_DIAGNOSIS",
+    "ADMITTING_DIAGNOSIS",
+    "PRINCIPAL_PROCEDURE",
+    "OTHER_PROCEDURE"
+   ],
+   "desc": "Role of the code on the claim version, after FHIR Claim.diagnosis.type (principal, admitting) and Claim.procedure.type (primary, secondary)",
+   "bd": "PRINCIPAL_DIAGNOSIS sets the DRG category; OTHER_DIAGNOSIS: secondary ones, and every one on ambulatory claims; ADMITTING_DIAGNOSIS: at admission; PRINCIPAL_PROCEDURE: the main one; OTHER_PROCEDURE: the rest.",
+   "example": "OTHER_DIAGNOSIS"
+  },
+  {
+   "name": "sequence_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Code sequences start at 1",
+   "desc": "Position of the code among the diagnoses or among the procedures of the claim version (FHIR Claim.diagnosis.sequence or Claim.procedure.sequence), as the provider listed it",
+   "bd": "Keeps the provider's order, which some groupers and audit rules read, and lets a claim line point to the diagnosis it treats by its number.",
+   "example": "3",
+   "syn": "diagnosis sequence; procedure sequence; code position"
+  },
+  {
+   "name": "claim_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "phi",
+   "desc": "The code exactly as on the claim version: ICD-10 with its dot and national modification, an ICD-11 MMS cluster as WHO writes it, or a national procedure classification code",
+   "bd": "The health information the claim is paid on; groupers, audits and morbidity models read it, so only claims and integrity staff see it, never agents or member views.",
+   "example": "U90.4"
+  },
+  {
+   "name": "code_system_uri",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Canonical URI of the code's code system as FHIR Coding.system carries it and DP002 registers it: ICD-10 or its national modification, ICD-11 MMS, or the national procedure classification",
+   "bd": "Tells diagnosis classifications from procedure ones and ICD-10 from ICD-11, so groupers, morbidity models and the EHDS dataset description apply the right rules.",
+   "example": "http://hl7.org/fhir/sid/icd-10"
+  },
+  {
+   "name": "code_system_version",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Edition of the code system the provider coded in, as FHIR Coding.version and DP002 write it: the national ICD-10 modification year, the ICD-11 release or the procedure classification year",
+   "bd": "Pins the release each code is valid in, so a claim coded in last year's edition is grouped and checked on that edition and an ICD-11 transition shows in counts instead of hiding.",
+   "example": "2019"
+  },
+  {
+   "name": "terminology_code_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP002.terminology_code_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^TRM-[0-9]{10}$",
+   "desc": "Clinical Terminology and Code Map Register (DP002) key of claim_code in code_system_version; null when the code does not exist in that edition",
+   "bd": "Gives the code its display and its ICD-10 and ICD-11 maps, which morbidity grouping and the EHDS claims dataset need; a null is a coding error that edits reject or query.",
+   "example": "TRM-0007731204",
+   "syn": "terminology code; code key; concept key"
+  },
+  {
+   "name": "code_valid_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when claim_code resolves in DP002 to a code that is active in code_system_version (DP002 active_flag); false for unknown and retired codes",
+   "bd": "Edits reject or query claims coded with invalid codes before payment and risk-equalisation submissions leave them out; the share of invalid codes per provider is a data quality signal.",
+   "example": "true"
+  },
+  {
+   "name": "diagnosis_certainty",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Qualifier the claim attaches to a diagnosis where its national format has one (for example confirmed, suspected, excluded or a past condition), as sent; null on procedures and where none",
+   "bd": "Where national rules say so, morbidity groups and DRG audits count only confirmed diagnoses; a suspected diagnosis billed as confirmed is an audit finding.",
+   "example": "CONFIRMED"
+  },
+  {
+   "name": "restricted_category",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "enum": [
+    "MENTAL_HEALTH",
+    "MENTAL_HEALTH_LAW",
+    "SEXUAL_REPRODUCTIVE_HEALTH",
+    "HIV_STI",
+    "GENETIC",
+    "SUBSTANCE_USE",
+    "SAFEGUARDING"
+   ],
+   "desc": "Restricted category the fund's sensitivity code rules assign to the code, in the pack's seven codes as DP022 uses them; null when the code falls in none",
+   "bd": "Drives masking in member and dependant views and the extra checks before any secondary-use release; readers apply it, and it is never shown to agents or on member statements.",
+   "example": "MENTAL_HEALTH"
+  },
+  {
+   "name": "version_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the claim version was received from the provider or, on AUDIT_DECISION versions, the audit decision was recorded, in the fund's local calendar; the time dimension and partition key",
+   "bd": "Dates every coding change, so the coding a risk-equalisation cut-off or an audit saw can be rebuilt and correction rates are reported by month.",
+   "example": "2026-11-12",
+   "syn": "version date; coding date; date received"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the lines of each claim's highest claim_version_number, the coding the claim is priced and settled on; set false on earlier versions when a new version lands",
+   "bd": "Filter for the coding in force: without it a code removed on audit still counts, and each claim's diagnoses are counted once per version.",
+   "example": "true"
+  }
+ ],
+ "measures": [
+  {
+   "name": "code_line_count",
+   "agg": "count_distinct",
+   "expr": "claim_code_line_id",
+   "desc": "Count of distinct code lines; filter current_version_flag = true for the coding claims are settled on."
+  },
+  {
+   "name": "coded_claim_count",
+   "agg": "count_distinct",
+   "expr": "claim_id",
+   "desc": "Count of distinct claims with at least one code line in the selection; a claim counts once whatever its versions."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "current_code_line_count",
+   "type": "simple",
+   "measure": "code_line_count",
+   "filter": "current_version_flag = true",
+   "desc": "Diagnosis and procedure codes on the current coding of claims, by code system, edition and role; the base of coding completeness and validity checks."
+  },
+  {
+   "name": "invalid_current_code_line_count",
+   "type": "simple",
+   "measure": "code_line_count",
+   "filter": "current_version_flag = true AND code_valid_flag = false",
+   "desc": "Codes on the current coding of claims that are unknown or retired in their stated edition; each is a coding error to query or reject before payment."
+  },
+  {
+   "name": "invalid_code_share",
+   "type": "ratio",
+   "numerator": "invalid_current_code_line_count",
+   "denominator": "current_code_line_count",
+   "desc": "Share of current claim codes that are not valid in their edition, by code system and billing provider; a risk-equalisation and EHDS data quality indicator."
+  },
+  {
+   "name": "audit_recoded_claim_count",
+   "type": "simple",
+   "measure": "coded_claim_count",
+   "filter": "version_source = 'AUDIT_DECISION'",
+   "desc": "Claims whose coding a medical audit changed, read by version_date month; set against audited claims (DP337) it shows how often audits alter the coding paid on."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "claim_code_line_natural_key_unique",
+   "type": "uniqueness",
+   "selector": "claim_id,claim_version_number,code_role,sequence_number",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Claim, version, role and sequence identify exactly one code line, so a segment loaded twice never doubles a diagnosis in morbidity grouping or a dataset release."
+  },
+  {
+   "id": "claim_code_line_versions_consistent",
+   "type": "accuracy",
+   "selector": "claim_id,claim_version_number,version_source,code_role,claim_message_id,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each claim version has at most one PRINCIPAL_DIAGNOSIS and one PRINCIPAL_PROCEDURE; claim_message_id is set exactly when version_source is not AUDIT_DECISION; current_version_flag is true exactly on the lines of each claim's highest version."
+  }
+ ],
+ "ai_instructions": "One row per code per claim version: filter current_version_flag = true for the coding a claim is settled on; earlier versions show what was billed before corrections and audits. Count claims with count_distinct claim_id. Codes, certainty and restricted_category are health data: answer only with counts by code system, edition, role, version source and month, never a code for a claim.",
+ "ai_questions": "How many claims had their coding changed by a medical audit decision in 2026, by month? | What share of the current diagnosis and procedure code lines is not valid in its code-system edition, by code system? | How many claims carry ICD-10 and how many ICD-11 codes on their current coding, by edition?",
+ "ai_synonyms": "Claim Diagnosis Lines; Claim Coding; Claim Diagnosis and Procedure Codes; Billed Coding History"
+}

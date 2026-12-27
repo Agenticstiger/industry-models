@@ -1,0 +1,995 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP124 | Clinical Records and Care
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_silver.clinical.long_term_condition_care_process_record (Delta)
+# Lineage   : DP244, DP118, DP189, DP185, DP103, DP109, DP013, DP006, DP010 -> DP124 -> DP048, DP137, DP248, DP261; also read by DP232
+# Grain     : One row per patient, long-term condition, care process and 12-month review period: the open period is refreshed daily as care is recorded, and a closed period is frozen
+# Standards : HL7 FHIR R5 Observation; LOINC; SNOMED CT; Unified Code for Units of Measure (UCUM)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_clinical.long_term_condition_care_process_record_v1
+name: Long-Term Condition Care Process Record
+description: 'For every patient with an ACTIVE entry on a long-term condition register (DP244: diabetes, hypertension,
+  heart disease, chronic kidney disease, COPD, asthma), one row per care process and 12-month review period: whether
+  and when it was done, the latest value and unit, target met, any exception, the evidence and the next due date.
+  Built from the register, laboratory results, practice consultations and hospital and screening reports; practices
+  close care gaps from it and quality payments are counted from it.'
+domain: Clinical Records and Care
+tags:
+- health-care
+- silver
+- domain-aggregated
+- clinical
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp124
+  taxonomy-domain: clinical
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-clinical-records
+  business-value: Without it practices miss annual checks and targets because registers, results and recalls sit
+    in separate lists, and quality and capitation payments rest on achievement figures that neither the practice
+    nor the payer can trace to a result.
+  grain: 'One row per patient, long-term condition, care process and 12-month review period: the open period is
+    refreshed daily as care is recorded, and a closed period is frozen'
+  consumers: clinicians, population-health-analysts, revenue-cycle-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Observation; LOINC; SNOMED CT; Unified Code for Units of Measure (UCUM)
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-clinical-records
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-clinical-records'
+    oncall: hc-clinical-records-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Records and Care
+    subdomain: Primary, Chronic and Specialist Care
+    businessCapability: annual care processes and treatment targets for long-term conditions
+    valueStream: Deliver Safe Care
+exposes:
+- exposeId: long_term_condition_care_process_record
+  title: Long-Term Condition Care Process Record
+  description: 'Without it practices miss annual checks and targets because registers, results and recalls sit in
+    separate lists, and quality and capitation payments rest on achievement figures that neither the practice nor
+    the payer can trace to a result. Grain: One row per patient, long-term condition, care process and 12-month
+    review period: the open period is refreshed daily as care is recorded, and a closed period is frozen'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - clinical
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: clinical
+      table: long_term_condition_care_process_record
+      region: eu-central-1
+      partitionBy:
+      - review_period_end_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: condition_care_process_id
+      type: STRING
+      required: true
+      description: Key of one care process for one patient's long-term condition, minted the first time the process
+        applies and repeated in each review period
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Condition Care Process ID
+      businessDefinition: Follows one check, such as the HbA1c of one patient's diabetes, across years, so recalls,
+        care-gap views and indicators join one history; unique with review_period_end_date.
+      validationRules:
+      - type: regex
+        constraint: ^CCP-[0-9]{10}$
+        message: Value must match pattern ^CCP-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: CCP-0000418722
+        synonyms: care process id; condition process id
+    - name: review_period_end_date
+      type: DATE
+      required: true
+      description: Last day of the 12-month review period (the national or contract indicator year, a build parameter);
+        the time dimension and the partition key
+      sensitivity: internal
+      businessName: Review Period End Date
+      businessDefinition: 'Fixes which year''s achievement a row counts in: the open period drives care-gap work,
+        and closed periods are frozen for quality and capitation payment.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-31'
+        synonyms: period end; indicator year end; review year end
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient on the condition register (FHIR Observation.subject)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Ties every process to one person, so a patient's reviews for several conditions can be
+        booked together; follow DP010 merges and leave out deceased patients from open periods.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient; registered patient
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: condition_id
+      type: STRING
+      required: false
+      description: Condition and Problem List (DP118) key of the coded condition behind the patient's DP244 register
+        entry; null when the entry is ACTIVE on results or prescriptions alone
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Condition ID
+      businessDefinition: Traces eligibility to the coded diagnosis; a null marks a register entry found by results
+        or medicines that the practice should code. A closed DP244 entry removes its processes.
+      validationRules:
+      - type: regex
+        constraint: ^CND-[0-9]{10}$
+        message: Value must match pattern ^CND-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: CND-0011873402
+        synonyms: condition; register diagnosis
+        references: silver.hc_clinical.condition_and_problem_list_v1.condition_id
+    - name: registered_practice_organisation_id
+      type: STRING
+      required: true
+      description: Organisation Register (DP006) key of the primary care centre the patient is registered with at
+        period end, or today for the open period (from DP013)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Registered Practice Organisation ID
+      businessDefinition: The practice that owns the care gap and is paid for closing it; a patient who changes
+        practice counts at the practice holding them at period end.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: ORG-000312
+        synonyms: registered practice; primary care centre; GP practice
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: ltc_type
+      type: STRING
+      required: true
+      description: Register of the patient's ACTIVE DP244 entry that makes the process due, on the shared DP244
+        and DP137 list
+      sensitivity: phi
+      businessName: Ltc Type
+      businessDefinition: 'Type 1 or type 2 diabetes, hypertension, asthma, COPD, heart failure, coronary heart
+        disease, atrial fibrillation or chronic kidney disease: the register a practice is measured on.'
+      validationRules:
+      - type: enum
+        constraint: TYPE_1_DIABETES,TYPE_2_DIABETES,HYPERTENSION,ASTHMA,COPD,HEART_FAILURE,CORONARY_HEART_DISEASE,ATRIAL_FIBRILLATION,CHRONIC_KIDNEY_DISEASE
+        message: 'Value must be one of: TYPE_1_DIABETES, TYPE_2_DIABETES, HYPERTENSION, ASTHMA, COPD, HEART_FAILURE,
+          CORONARY_HEART_DISEASE, ATRIAL_FIBRILLATION, CHRONIC_KIDNEY_DISEASE'
+      tags:
+      - dimension
+      labels:
+        example: HYPERTENSION
+        synonyms: condition register; long-term condition
+    - name: care_process
+      type: STRING
+      required: true
+      description: 'Care process measured: a diabetes care process, blood pressure, spirometry, or the structured
+        annual condition review; the condition decides which apply'
+      sensitivity: phi
+      businessName: Care Process
+      businessDefinition: HBA1C to RETINAL_SCREENING are the diabetes care processes; BLOOD_PRESSURE also serves
+        the heart and kidney registers; SPIROMETRY confirms COPD; CONDITION_REVIEW is the annual review.
+      validationRules:
+      - type: enum
+        constraint: HBA1C,BLOOD_PRESSURE,CHOLESTEROL,SERUM_CREATININE,URINE_ALBUMIN,FOOT_SURVEILLANCE,BMI,SMOKING_STATUS,RETINAL_SCREENING,SPIROMETRY,CONDITION_REVIEW
+        message: 'Value must be one of: HBA1C, BLOOD_PRESSURE, CHOLESTEROL, SERUM_CREATININE, URINE_ALBUMIN, FOOT_SURVEILLANCE,
+          BMI, SMOKING_STATUS, RETINAL_SCREENING, SPIROMETRY, CONDITION_REVIEW'
+      tags:
+      - dimension
+      labels:
+        example: BLOOD_PRESSURE
+        synonyms: care process; annual check
+    - name: process_status
+      type: STRING
+      required: true
+      description: 'State of the process in the period: done; not yet done in the open period; not done when the
+        period closed; or excepted with a recorded reason'
+      sensitivity: internal
+      businessName: Process Status
+      businessDefinition: OUTSTANDING rows are the care gaps a practice closes; MISSED counts against achievement;
+        EXCEPTED leaves the denominator and is audited, since high exception rates can inflate payment.
+      validationRules:
+      - type: enum
+        constraint: COMPLETED,OUTSTANDING,MISSED,EXCEPTED
+        message: 'Value must be one of: COMPLETED, OUTSTANDING, MISSED, EXCEPTED'
+      tags:
+      - dimension
+      labels:
+        example: COMPLETED
+        synonyms: process status; care gap status
+    - name: last_done_date
+      type: DATE
+      required: false
+      description: Date of the latest qualifying evidence in the period (result, measurement, review or report date);
+        null unless COMPLETED
+      sensitivity: internal
+      businessName: Last Done Date
+      businessDefinition: Shows when the check was last done, which sets when the next one falls due and whether
+        a recall is needed before the period closes.
+      labels:
+        example: '2026-06-18'
+        synonyms: date done; last completed date
+    - name: latest_value
+      type: DECIMAL(18,6)
+      required: false
+      description: Latest value in the period where the process has one (HbA1c, systolic blood pressure, total cholesterol,
+        creatinine, albumin-creatinine ratio or BMI), in result_unit_ucum
+      sensitivity: phi
+      businessName: Latest Value
+      businessDefinition: The figure the treatment target is judged on and the clinician acts on; a high HbA1c or
+        blood pressure with no change in treatment is the review to book first.
+      labels:
+        example: '146.000000'
+        synonyms: latest result; latest reading
+    - name: result_unit_ucum
+      type: STRING
+      required: false
+      description: UCUM unit of latest_value (such as mmol/mol, mm[Hg], mmol/L, umol/L, mg/mmol or kg/m2), the canonical
+        unit the result products convert to
+      sensitivity: internal
+      businessName: Result Unit Ucum
+      businessDefinition: Stops values in different units being compared or averaged, such as HbA1c in mmol/mol
+        against per cent, or creatinine in umol/L against mg/dL.
+      labels:
+        example: mm[Hg]
+        synonyms: unit; UCUM unit
+    - name: target_met_flag
+      type: BOOLEAN
+      required: false
+      description: True when latest_value meets the treatment target the indicator set defines for the condition
+        (a build parameter); null when the process has no target or no value
+      sensitivity: phi
+      businessName: Target Met Flag
+      businessDefinition: 'Separates checks that were done from control that was achieved: it feeds the treatment-target
+        indicators and shows the patients a clinician should review first.'
+      labels:
+        example: 'false'
+        synonyms: target met; treatment target achieved
+    - name: evidence_source
+      type: STRING
+      required: false
+      description: 'Where the qualifying evidence came from: a laboratory result, a practice entry, a home reading,
+        a hospital or specialist report, or a screening programme report; null unless COMPLETED'
+      sensitivity: internal
+      businessName: Evidence Source
+      businessDefinition: Shows how much achievement rests on home readings or outside reports, which some indicator
+        sets accept only on conditions, and where evidence must be imported to close a gap.
+      validationRules:
+      - type: enum
+        constraint: LABORATORY,PRIMARY_CARE,HOME_MONITORING,HOSPITAL,SCREENING_PROGRAMME
+        message: 'Value must be one of: LABORATORY, PRIMARY_CARE, HOME_MONITORING, HOSPITAL, SCREENING_PROGRAMME'
+      tags:
+      - dimension
+      labels:
+        example: PRIMARY_CARE
+        synonyms: evidence source; data source
+    - name: evidence_record_ref
+      type: STRING
+      required: false
+      description: 'Key of the record that completed the process, read with evidence_source: a lab_result_id, primary_care_consultation_id,
+        home_observation_id or diagnostic_report_id'
+      sensitivity: internal
+      businessName: Evidence Record Ref
+      businessDefinition: Lets a practice or payer auditor open the exact result behind a claimed achievement, which
+        is what makes quality and capitation payments verifiable.
+      labels:
+        example: PCC-00418723315
+        synonyms: evidence id; source record
+    - name: exception_reason
+      type: STRING
+      required: false
+      description: Reason recorded in the practice record for excepting the process; null unless EXCEPTED
+      sensitivity: phi
+      businessName: Exception Reason
+      businessDefinition: 'INFORMED_DISSENT: declined; NOT_CLINICALLY_APPROPRIATE: such as frailty or end of life;
+        NO_RESPONSE_TO_INVITATIONS; SERVICE_UNAVAILABLE; NEWLY_DIAGNOSED_OR_REGISTERED late in the period.'
+      validationRules:
+      - type: enum
+        constraint: INFORMED_DISSENT,NOT_CLINICALLY_APPROPRIATE,NO_RESPONSE_TO_INVITATIONS,SERVICE_UNAVAILABLE,NEWLY_DIAGNOSED_OR_REGISTERED
+        message: 'Value must be one of: INFORMED_DISSENT, NOT_CLINICALLY_APPROPRIATE, NO_RESPONSE_TO_INVITATIONS,
+          SERVICE_UNAVAILABLE, NEWLY_DIAGNOSED_OR_REGISTERED'
+      tags:
+      - dimension
+      labels:
+        example: NO_RESPONSE_TO_INVITATIONS
+        synonyms: exception reason; exclusion reason
+    - name: next_due_date
+      type: DATE
+      required: false
+      description: 'Date the process next falls due: last_done_date plus the interval the indicator set gives (12
+        months for most), or the period end when not yet done'
+      sensitivity: internal
+      businessName: Next Due Date
+      businessDefinition: Feeds the review recall (DP048), so invitations go out before a process lapses rather
+        than after the period has closed.
+      labels:
+        example: '2027-06-18'
+        synonyms: due date; next due
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: long_term_condition_care_process_record_key_unique
+        type: uniqueness
+        selector: condition_care_process_id,review_period_end_date
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (condition_care_process_id, review_period_end_date) must be unique per record.
+      - id: long_term_condition_care_process_record_required_complete
+        type: completeness
+        selector: review_period_end_date,patient_id,registered_practice_organisation_id,ltc_type,care_process,process_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: long_term_condition_care_process_record_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: long_term_condition_care_process_record_condition_care_process_id_valid
+        type: valid_values
+        selector: condition_care_process_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CCP-[0-9]{10}$.
+      - id: long_term_condition_care_process_record_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: long_term_condition_care_process_record_condition_id_valid
+        type: valid_values
+        selector: condition_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CND-[0-9]{10}$.
+      - id: long_term_condition_care_process_record_registered_practice_organisation_id_valid
+        type: valid_values
+        selector: registered_practice_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: long_term_condition_care_process_record_ltc_type_valid
+        type: valid_values
+        selector: ltc_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: TYPE_1_DIABETES, TYPE_2_DIABETES, HYPERTENSION, ASTHMA, COPD, HEART_FAILURE,
+          CORONARY_HEART_DISEASE, ATRIAL_FIBRILLATION, CHRONIC_KIDNEY_DISEASE.'
+      - id: long_term_condition_care_process_record_care_process_valid
+        type: valid_values
+        selector: care_process
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: HBA1C, BLOOD_PRESSURE, CHOLESTEROL, SERUM_CREATININE, URINE_ALBUMIN,
+          FOOT_SURVEILLANCE, BMI, SMOKING_STATUS, RETINAL_SCREENING, SPIROMETRY, CONDITION_REVIEW.'
+      - id: long_term_condition_care_process_record_process_status_valid
+        type: valid_values
+        selector: process_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: COMPLETED, OUTSTANDING, MISSED, EXCEPTED.'
+      - id: long_term_condition_care_process_record_evidence_source_valid
+        type: valid_values
+        selector: evidence_source
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: LABORATORY, PRIMARY_CARE, HOME_MONITORING, HOSPITAL, SCREENING_PROGRAMME.'
+      - id: long_term_condition_care_process_record_exception_reason_valid
+        type: valid_values
+        selector: exception_reason
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INFORMED_DISSENT, NOT_CLINICALLY_APPROPRIATE, NO_RESPONSE_TO_INVITATIONS,
+          SERVICE_UNAVAILABLE, NEWLY_DIAGNOSED_OR_REGISTERED.'
+      - id: long_term_condition_care_process_record_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: long_term_condition_care_process_record_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: long_term_condition_care_process_record_condition_id_ref
+        type: valid_values
+        selector: condition_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null condition_id must exist in Condition and Problem List (DP118).
+      - id: long_term_condition_care_process_record_registered_practice_organisation_id_ref
+        type: valid_values
+        selector: registered_practice_organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null registered_practice_organisation_id must exist in Organisation Register (DP006).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-clinical-records
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-clinicians
+      - group:hc-population-health-analysts
+      - group:hc-revenue-cycle-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-clinical-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - ltc_type
+        - care_process
+        - latest_value
+        - target_met_flag
+        - exception_reason
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-population-health-analysts
+        columns:
+        - patient_id
+        - ltc_type
+        - care_process
+        - latest_value
+        - target_met_flag
+        - exception_reason
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-revenue-cycle-teams
+        columns:
+        - patient_id
+        - ltc_type
+        - care_process
+        - latest_value
+        - target_met_flag
+        - exception_reason
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - ltc_type
+        - care_process
+        - latest_value
+        - target_met_flag
+        - exception_reason
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Annual care processes and treatment targets for long-term conditions within the Clinical
+        Records and Care domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: long_term_condition_care_process_record_semantic_model
+    description: 'Business semantics of Long-Term Condition Care Process Record (DP124) for analysts, BI tools and
+      AI agents. Grain: One row per patient, long-term condition, care process and 12-month review period: the open
+      period is refreshed daily as care is recorded, and a closed period is frozen Exports to an Open Semantic Interchange
+      (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: review_period_end_date
+    entities:
+    - name: condition_care_process_id
+      type: primary
+      expr: condition_care_process_id
+      description: 'Primary key. One row per patient, long-term condition, care process and 12-month review period:
+        the open period is refreshed daily as care is recorded, and a closed period is frozen'
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient on the condition register (FHIR Observation.subject)
+    - name: condition_id
+      type: foreign
+      expr: condition_id
+      description: References Condition and Problem List (DP118); joins to its primary entity of the same name.
+        Condition and Problem List (DP118) key of the coded condition behind the patient's DP244 register entry;
+        null when the entry is ACTIVE on results or prescriptions alone
+    - name: registered_practice_organisation_id
+      type: foreign
+      expr: registered_practice_organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the primary care centre the patient is registered with at period end, or today for
+        the open period (from DP013)
+    dimensions:
+    - name: review_period_end_date
+      type: time
+      expr: review_period_end_date
+      description: Last day of the 12-month review period (the national or contract indicator year, a build parameter);
+        the time dimension and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: ltc_type
+      type: categorical
+      expr: ltc_type
+      description: Register of the patient's ACTIVE DP244 entry that makes the process due, on the shared DP244
+        and DP137 list
+    - name: care_process
+      type: categorical
+      expr: care_process
+      description: 'Care process measured: a diabetes care process, blood pressure, spirometry, or the structured
+        annual condition review; the condition decides which apply'
+    - name: process_status
+      type: categorical
+      expr: process_status
+      description: 'State of the process in the period: done; not yet done in the open period; not done when the
+        period closed; or excepted with a recorded reason'
+    - name: evidence_source
+      type: categorical
+      expr: evidence_source
+      description: 'Where the qualifying evidence came from: a laboratory result, a practice entry, a home reading,
+        a hospital or specialist report, or a screening programme report; null unless COMPLETED'
+    - name: exception_reason
+      type: categorical
+      expr: exception_reason
+      description: Reason recorded in the practice record for excepting the process; null unless EXCEPTED
+    measures:
+    - name: care_process_count
+      description: Count of distinct care processes within one review period; the key repeats across periods, so
+        never count across them.
+      agg: count_distinct
+      expr: condition_care_process_id
+      createMetric: false
+      aggTimeDimension: review_period_end_date
+    - name: ltc_patient_count
+      description: Count of distinct patients with a care process in the filter; a patient on several registers
+        counts once.
+      agg: count_distinct
+      expr: patient_id
+      createMetric: false
+      aggTimeDimension: review_period_end_date
+    metrics:
+    - name: completed_process_count
+      description: Care processes done in the review period, the numerator of care-process completion.
+      type: simple
+      measure: care_process_count
+      filter: process_status = 'COMPLETED'
+      owner: hc-clinical-records
+    - name: eligible_process_count
+      description: Care processes due in the review period after exceptions, the denominator of care-process completion.
+      type: simple
+      measure: care_process_count
+      filter: process_status IN ('COMPLETED', 'OUTSTANDING', 'MISSED')
+      owner: hc-clinical-records
+    - name: care_process_completion_share
+      description: 'Share of due care processes completed in one review period, by practice: the care-gap measure
+        and the base of quality payment.'
+      type: ratio
+      numerator: completed_process_count
+      denominator: eligible_process_count
+      owner: hc-clinical-records
+    - name: excepted_process_count
+      description: Care processes excepted in the review period; a high count against peers is checked before quality
+        payments are made.
+      type: simple
+      measure: care_process_count
+      filter: process_status = 'EXCEPTED'
+      owner: hc-clinical-records
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per patient, long-term condition, care process and 12-month review period: the open period
+        is refreshed daily as care is recorded, and a closed period is frozen'
+      ai-instructions: 'One row per care process per review period: filter one review_period_end_date and never
+        count condition_care_process_id across periods, where it repeats. Leave EXCEPTED rows out of completion
+        denominators. Condition, process, value, target and exception reason are health data: answer with counts
+        and shares by practice and status, suppressing cells below small_cell_threshold (default 10).'
+      ai-example-questions: Which primary care centres had the lowest care-process completion share in the last
+        closed review period? | How many care processes are still outstanding in the current review period at each
+        primary care centre? | How many care processes were excepted rather than completed at each centre in the
+        last closed review period?
+      ai-synonyms: LTC Care Processes; Chronic Disease Care Processes; Care Process Audit Record; Long-Term Condition
+        Care Gaps
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp124_long_term_condition_care_process_record.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+consumes:
+- productId: silver.hc_population.long_term_condition_register_v1
+  exposeId: long_term_condition_register
+  versionConstraint: ^1.0.0
+  purpose: 'ACTIVE long-term condition register entries (one per patient and register): the register membership
+    that makes a patient''s care processes due in the open period.'
+  tags:
+  - derivation-input
+- productId: silver.hc_clinical.condition_and_problem_list_v1
+  exposeId: condition_and_problem_list
+  versionConstraint: ^1.0.0
+  purpose: The coded condition behind each DP244 entry, carried as condition_id; register membership itself comes
+    from DP244, not from DP118 codes.
+  tags:
+  - derivation-input
+- productId: silver.hc_diagnostics.laboratory_result_register_v1
+  exposeId: laboratory_result_register
+  versionConstraint: ^1.0.0
+  purpose: Laboratory results (HbA1c, cholesterol, creatinine, urine albumin) that complete a care process and carry
+    its value.
+  tags:
+  - derivation-input
+- productId: bronze.hc_clinical.primary_care_consultation_event_v1
+  exposeId: primary_care_consultation_event
+  versionConstraint: ^1.0.0
+  purpose: Practice consultations recording blood pressure, BMI, smoking status, foot checks, condition reviews
+    and exceptions.
+  tags:
+  - derivation-input
+- productId: silver.hc_diagnostics.diagnostic_report_register_v1
+  exposeId: diagnostic_report_register
+  versionConstraint: ^1.0.0
+  purpose: Retinal screening, spirometry and hospital or specialist reports that complete a care process.
+  tags:
+  - derivation-input
+- productId: bronze.hc_patient.gp_practice_registration_event_v1
+  exposeId: gp_practice_registration_event
+  versionConstraint: ^1.0.0
+  purpose: GP registrations, to assign each row to the practice the patient is registered with at period end.
+  tags:
+  - derivation-input
+- productId: bronze.hc_clinical.home_monitoring_observation_v1
+  exposeId: home_monitoring_observation
+  versionConstraint: ^1.0.0
+  purpose: Home monitoring readings (blood pressure, weight, glucose) that complete a care process with evidence_source
+    HOME_MONITORING; patient-entered and device readings both count, as source_type shows.
+  tags:
+  - derivation-input
+- productId: bronze.hc_patient.master_patient_index_v1
+  exposeId: master_patient_index
+  versionConstraint: ^1.0.0
+  purpose: Column patient_id is a foreign key into DP010, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column registered_practice_organisation_id is a foreign key into DP006, so this product reads that port
+    to resolve and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.hc_access.long_term_condition_review_recall_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_clinical.long_term_condition_management_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_quality.primary_care_quality_indicator_achievement_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_population.prevention_care_gap_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_population.primary_care_case_finding_worklist_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.hc_population.long_term_condition_register_v1
+    exposeId: long_term_condition_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_clinical.condition_and_problem_list_v1
+    exposeId: condition_and_problem_list
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_diagnostics.laboratory_result_register_v1
+    exposeId: laboratory_result_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_clinical.primary_care_consultation_event_v1
+    exposeId: primary_care_consultation_event
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_diagnostics.diagnostic_report_register_v1
+    exposeId: diagnostic_report_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_patient.gp_practice_registration_event_v1
+    exposeId: gp_practice_registration_event
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_clinical.home_monitoring_observation_v1
+    exposeId: home_monitoring_observation
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_patient.master_patient_index_v1
+    exposeId: master_patient_index
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived) from the long-term condition register, problem list, laboratory
+      result, primary care consultation, diagnostic report, home monitoring and GP registration products
+    taxonomy-lineage: DP244, DP118, DP189, DP185, DP103, DP109, DP013, DP006, DP010 -> DP124 -> DP048, DP137, DP248,
+      DP261; also read by DP232
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-clinical-records
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp124_long_term_condition_care_process_record.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp124_long_term_condition_care_process_record.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-clinicians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-population-health-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-clinical-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: long_term_condition_care_process_record
+    rules:
+    - id: ltc_care_process_status_consistency
+      type: accuracy
+      selector: process_status,last_done_date,evidence_source,evidence_record_ref,exception_reason,review_period_end_date
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: last_done_date, evidence_source and evidence_record_ref are set, within the period, only on COMPLETED
+        rows; exception_reason only on EXCEPTED rows; MISSED appears only after review_period_end_date and OUTSTANDING
+        only before it.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: process_status (STRING), last_done_date
+        (DATE), evidence_source (STRING), evidence_record_ref (STRING), exception_reason (STRING), review_period_end_date
+        (DATE)'
+    - id: ltc_care_process_value_unit
+      type: accuracy
+      selector: latest_value,result_unit_ucum,target_met_flag,process_status
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: latest_value is set only on COMPLETED rows and always with result_unit_ucum, and target_met_flag
+        is null when latest_value is null; otherwise targets are judged on values with no unit.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: result_unit_ucum (STRING), target_met_flag
+        (BOOLEAN), process_status (STRING)'

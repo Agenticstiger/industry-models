@@ -1,0 +1,378 @@
+{
+ "ref": "DP120",
+ "name": "Sailing Deck Utilisation",
+ "layer": "gold",
+ "schema_name": "liner_network",
+ "table": "sailing_deck_utilisation",
+ "domain": "Liner Network, Booking and Equipment",
+ "domain_code": "liner_network",
+ "subdomain": "Ro-Ro and Ferry Freight",
+ "capability": "lane metres sold, carried and left empty on each departed ferry sailing",
+ "value_stream": "Commercial",
+ "owner_team": "sl-liner",
+ "grain": "One row per departed ro-ro or ferry sailing (a DP099 sailing in status DEPARTED), keyed on its sailing_id; figures final after departure, once late status corrections are in",
+ "description": "The after-departure scorecard of each ferry freight sailing: the freight lane metres it was sold for, the lane metres booked, carried, lost to no-shows and sailed empty, its deck utilisation, the units booked, carried, no-show, shut out and refused at check-in, and the booked freight of the units carried. Capacity and yield managers set each route's overbooking allowance from it. It is the group's own measure; no regulation defines it.",
+ "business_value": "Without one scorecard per sailing the desk overbooks by judgement: some sailings leave with empty lanes after no-shows while others shut out checked-in trailers, and nobody can show which routes need a larger or smaller allowance.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P2Y",
+ "refresh": "hourly",
+ "consumers": [
+  "capacity-and-yield-managers",
+  "liner-network-planners",
+  "pricing-managers",
+  "port-operations-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "UN/LOCODE"
+ ],
+ "upstream_systems": "Derived on Databricks from the Ro-Ro Sailing Register (DP099), the Ro-Ro Unit Booking Register (DP100) and the Ferry Freight Check-In Register (DP140), which the ferry reservation and terminal check-in systems feed",
+ "taxonomy_lineage": "Ferry reservation and check-in systems -> DP096, DP099, DP100, DP140 -> DP120 -> the ro-ro deck utilisation and overbooking use case and the ferry freight dashboards",
+ "sectors": [
+  "liner-shipping",
+  "short-sea-roro"
+ ],
+ "derived": true,
+ "build_schedule": "50 * * * *",
+ "build_desc": "Hourly dbt model on Databricks. It takes each DEPARTED sailing of DP099 with its route, departure port, date and freight lane metres, and sums its DP100 unit bookings by status: booked (not CANCELLED), carried (LOADED or DISCHARGED), NO_SHOW and SHUT_OUT, in units, sold lane metres and booked freight. It counts distinct bookings with a REFUSED check-in attempt in DP140. Sailings that departed in the last 7 days are rebuilt to take late status corrections; older rows are final.",
+ "consumes": [
+  [
+   "DP099",
+   "Departed sailings with their route, departure port, sailing date and the freight lane metres each was sold for, the capacity side of the scorecard."
+  ],
+  [
+   "DP100",
+   "Unit bookings of each sailing with status, sold lane metres and booked freight, summed into booked, carried, no-show and shut-out units and lane metres."
+  ],
+  [
+   "DP140",
+   "Check-in attempts with outcome REFUSED, counted per sailing so refusals at the lane are told apart from overbooking shut-outs."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "sailing_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "fk": "DP099.sailing_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SAIL-[0-9]{8}-[0-9]{4}$",
+   "desc": "Ro-Ro Sailing Register (DP099) key of the departed sailing; the product holds one row per sailing, so the sailing key is also its key",
+   "bd": "Joins the scorecard to the sailing's bookings, check-ins and deck plan; one row per departure means capacity, no-shows and shut-outs are counted once.",
+   "example": "SAIL-20261207-0412",
+   "syn": "sailing reference; departure id"
+  },
+  {
+   "name": "route_service_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP096.route_service_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^FRT-[0-9]{4}$",
+   "desc": "Ferry Route Register (DP096) key of the route the sailing ran on, copied from the Ro-Ro Sailing Register",
+   "bd": "Overbooking allowances are set per route and direction, so no-show, shut-out and empty-space patterns are compared route by route.",
+   "example": "FRT-0012",
+   "syn": "route; ferry route"
+  },
+  {
+   "name": "departure_unlocode",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "regex": "^[A-Z]{2}[A-Z2-9]{3}$",
+   "desc": "UN/LOCODE (5 characters) of the port the sailing left from, copied from the Ro-Ro Sailing Register",
+   "bd": "Tells the two directions of a route apart: no-shows and empty space differ by direction, so the allowance is set for each one.",
+   "example": "NLRTM",
+   "syn": "departure port; port of loading"
+  },
+  {
+   "name": "sailing_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Scheduled departure date of the sailing in the departure port's local time, copied from DP099 sailing_date; the as-of date and the partition key",
+   "bd": "Reports each sailing on the day it was due to leave, so weekday and seasonal no-show patterns are read as the timetable and customers see them.",
+   "example": "2026-12-07",
+   "syn": "departure date; sailing day; as of date"
+  },
+  {
+   "name": "freight_lane_metres_available",
+   "type": "DECIMAL(8,1)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Lane metres cannot be negative",
+   "desc": "Freight lane metres the sailing was sold for on the deck configuration it sailed with, after lanes held for passenger cars, copied from DP099",
+   "bd": "The capacity that utilisation, overbooking and empty space are measured against, never the ship's nominal lane metres.",
+   "example": "2450.0",
+   "syn": "freight capacity; lane metres offered"
+  },
+  {
+   "name": "booked_lane_metres",
+   "type": "DECIMAL(8,1)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Lane metres cannot be negative",
+   "desc": "Lane metres of the sailing's unit bookings that were not cancelled by the customer (DP100 status other than CANCELLED), on the lengths sold",
+   "bd": "Space the sailing was sold to at departure; above the capacity it is the overbooking the desk ran, safe only if no-shows covered the excess.",
+   "example": "2639.5",
+   "syn": "lane metres sold; live booked lane metres"
+  },
+  {
+   "name": "carried_lane_metres",
+   "type": "DECIMAL(8,1)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Lane metres cannot be negative",
+   "desc": "Lane metres of the sailing's unit bookings that were loaded (DP100 status LOADED or DISCHARGED), on the lengths sold",
+   "bd": "Space actually sailed with freight on it, the base the yield per lane metre is read on; it can pass capacity slightly where tariff lengths round up.",
+   "example": "2380.0",
+   "syn": "lane metres carried; loaded lane metres"
+  },
+  {
+   "name": "no_show_lane_metres",
+   "type": "DECIMAL(8,1)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Lane metres cannot be negative",
+   "desc": "Lane metres of the sailing's unit bookings that did not check in by the cut-off (DP100 status NO_SHOW), on the lengths sold",
+   "bd": "Space no-shows freed at the last minute: on a route and direction it sets how far the desk can safely overbook the next sailings.",
+   "example": "214.5",
+   "syn": "no-show lane metres; unshown booked space"
+  },
+  {
+   "name": "empty_lane_metres",
+   "type": "DECIMAL(8,1)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Empty lane metres cannot be negative",
+   "desc": "Freight lane metres the sailing left with no freight on: freight_lane_metres_available less carried_lane_metres, floored at zero",
+   "bd": "Space sailed empty, which better overbooking can sell; empty space on a sailing that also shut units out points at stowage limits, not the allowance.",
+   "example": "70.0",
+   "syn": "unused lane metres; empty space"
+  },
+  {
+   "name": "deck_utilisation_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Deck utilisation is between 0 and 100 per cent",
+   "desc": "Share of freight lane metres available that sailed with freight: 100 times (available less empty_lane_metres) divided by available; 0 when none was offered",
+   "bd": "How full one sailing left; read across sailings only as empty_lane_metre_share, since an average of percentages weighs a small ship like a large one.",
+   "example": "97.14",
+   "syn": "deck utilisation; load factor; lane metre utilisation"
+  },
+  {
+   "name": "booked_unit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A unit count cannot be negative",
+   "desc": "Unit bookings on the sailing that were not cancelled by the customer (DP100 status other than CANCELLED), one per roro_booking_id",
+   "bd": "Units the sailing had to expect at the cut-off; with the no-show and shut-out counts it shows how the overbooking played out in units.",
+   "example": "162",
+   "syn": "booked units; live unit bookings"
+  },
+  {
+   "name": "carried_unit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A unit count cannot be negative",
+   "desc": "Unit bookings on the sailing that were loaded (DP100 status LOADED or DISCHARGED), one per roro_booking_id",
+   "bd": "Freight units actually carried; with carried lane metres it shows whether the deck took long trucks or short trailers, which changes the yield.",
+   "example": "148",
+   "syn": "units carried; loaded units"
+  },
+  {
+   "name": "no_show_unit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A unit count cannot be negative",
+   "desc": "Unit bookings on the sailing that did not check in by the cut-off (DP100 status NO_SHOW)",
+   "bd": "Units the desk lost at the last minute; over booked units it gives the no-show rate the overbooking allowance is set against.",
+   "example": "11",
+   "syn": "no-shows; no-show units"
+  },
+  {
+   "name": "shut_out_unit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A unit count cannot be negative",
+   "desc": "Unit bookings on the sailing that checked in on time but were left behind by the operator (DP100 status SHUT_OUT)",
+   "bd": "The cost of overbooking too far: each one is a customer's trailer rolled to a later sailing after it reached the port.",
+   "example": "3",
+   "syn": "shut-outs; shut-out units; units left behind"
+  },
+  {
+   "name": "refused_check_in_unit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A unit count cannot be negative",
+   "desc": "Distinct unit bookings of the sailing with a REFUSED check-in attempt at the terminal (DP140 check_in_outcome_code), for papers, mass or height",
+   "bd": "DP100 books refused units as no-shows or shut-outs; the desk takes these out first, so a refusal is not read as overbooking that went too far.",
+   "example": "1",
+   "syn": "refused units; check-in refusals"
+  },
+  {
+   "name": "carried_freight_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Booked freight of carried units cannot be negative",
+   "desc": "Booked freight in EUR (base freight and booked surcharges) of the units carried, summed from DP100 freight_amount_eur; not the invoiced amount",
+   "bd": "Revenue the sailing carried; per carried lane metre it is the yield one more overbooked unit would earn on the route.",
+   "example": "162940.50",
+   "syn": "carried freight; booked revenue carried"
+  }
+ ],
+ "unique": [
+  "sailing_id"
+ ],
+ "partition_by": [
+  "sailing_date"
+ ],
+ "measures": [
+  {
+   "name": "sailing_count",
+   "agg": "count_distinct",
+   "expr": "sailing_id",
+   "desc": "Count of distinct departed sailings in the selection."
+  },
+  {
+   "name": "lane_metres_offered",
+   "agg": "sum",
+   "expr": "freight_lane_metres_available",
+   "desc": "Freight lane metres offered across the selected departed sailings."
+  },
+  {
+   "name": "booked_lane_metres_total",
+   "agg": "sum",
+   "expr": "booked_lane_metres",
+   "desc": "Lane metres booked and not cancelled across the selected sailings."
+  },
+  {
+   "name": "carried_lane_metres_total",
+   "agg": "sum",
+   "expr": "carried_lane_metres",
+   "desc": "Lane metres of the units carried across the selected sailings."
+  },
+  {
+   "name": "no_show_lane_metres_total",
+   "agg": "sum",
+   "expr": "no_show_lane_metres",
+   "desc": "Lane metres of no-show units across the selected sailings."
+  },
+  {
+   "name": "empty_lane_metres_total",
+   "agg": "sum",
+   "expr": "empty_lane_metres",
+   "desc": "Freight lane metres sailed empty across the selected sailings."
+  },
+  {
+   "name": "booked_units",
+   "agg": "sum",
+   "expr": "booked_unit_count",
+   "desc": "Unit bookings not cancelled across the selected sailings."
+  },
+  {
+   "name": "no_show_units",
+   "agg": "sum",
+   "expr": "no_show_unit_count",
+   "desc": "No-show units across the selected sailings."
+  },
+  {
+   "name": "shut_out_units",
+   "agg": "sum",
+   "expr": "shut_out_unit_count",
+   "desc": "Units shut out across the selected sailings."
+  },
+  {
+   "name": "refused_check_in_units",
+   "agg": "sum",
+   "expr": "refused_check_in_unit_count",
+   "desc": "Units refused at the check-in lane across the selected sailings."
+  },
+  {
+   "name": "carried_freight_eur_total",
+   "agg": "sum",
+   "expr": "carried_freight_amount_eur",
+   "desc": "Booked freight in EUR of the units carried across the selected sailings."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "empty_lane_metre_share",
+   "type": "ratio",
+   "numerator": "empty_lane_metres_total",
+   "denominator": "lane_metres_offered",
+   "desc": "Share of the freight lane metres offered on departed sailings that sailed with no freight on them: the space better overbooking can fill."
+  },
+  {
+   "name": "no_show_lane_metre_share",
+   "type": "ratio",
+   "numerator": "no_show_lane_metres_total",
+   "denominator": "booked_lane_metres_total",
+   "desc": "Share of booked lane metres whose units did not check in by the cut-off, by route and direction: the allowance the desk can overbook by."
+  },
+  {
+   "name": "shut_out_units_per_sailing",
+   "type": "ratio",
+   "numerator": "shut_out_units",
+   "denominator": "sailing_count",
+   "desc": "Units shut out per departed sailing, the cost of overbooking too far; read beside empty_lane_metre_share, which it trades against."
+  },
+  {
+   "name": "freight_yield_per_lane_metre_eur",
+   "type": "ratio",
+   "numerator": "carried_freight_eur_total",
+   "denominator": "carried_lane_metres_total",
+   "desc": "Booked freight in EUR per lane metre carried, by route: what each lane metre that overbooking fills is worth."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "sailing_deck_space_adds_up",
+   "type": "accuracy",
+   "selector": "freight_lane_metres_available,carried_lane_metres,empty_lane_metres,deck_utilisation_pct",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "empty_lane_metres equals freight_lane_metres_available less carried_lane_metres, floored at zero, and deck_utilisation_pct equals 100 times (available less empty) over available; a breach means capacity and loads of different sailings were mixed."
+  },
+  {
+   "id": "sailing_deck_units_add_up",
+   "type": "accuracy",
+   "selector": "booked_unit_count,carried_unit_count,no_show_unit_count,shut_out_unit_count,refused_check_in_unit_count",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "On a departed sailing booked_unit_count equals carried plus no-show plus shut-out units, and refused_check_in_unit_count is at most no-show plus shut-out units; a gap means bookings were left CONFIRMED or CHECKED_IN after departure."
+  }
+ ],
+ "ai_instructions": "One row per departed sailing; count distinct sailing_id. Sum lane metres and units, never average deck_utilisation_pct: use empty_lane_metre_share. A shut-out unit returns on a later sailing as a new booking, so never add booked units across sailings as demand. Refused check-ins sit inside no-shows and shut-outs. Freight is booked EUR and confidential: for capacity, network and pricing staff only.",
+ "ai_questions": "How many units were shut out per sailing on route FRT-0012 in November 2026, by departure port? | Which sailings from NLRTM last week left more than 200 lane metres empty although they had no-shows? | What was the booked freight per carried lane metre on each route in the fourth quarter of 2026?",
+ "ai_synonyms": "Sailing Deck Utilisation; Ferry Load Factor by Sailing; Lane Metre Utilisation; Sailing Overbooking Scorecard"
+}

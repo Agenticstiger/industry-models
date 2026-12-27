@@ -1,0 +1,276 @@
+{
+ "ref": "DP016",
+ "name": "Customer Account Hierarchy",
+ "layer": "silver",
+ "schema_name": "customer",
+ "table": "customer_account_hierarchy",
+ "domain": "Customer and Party",
+ "domain_code": "customer",
+ "subdomain": "Customers, Accounts and Brands",
+ "capability": "a flattened closure of every business account hierarchy for group billing and credit roll-ups",
+ "value_stream": "Customer",
+ "owner_team": "tc-customer",
+ "grain": "One row per account in a customer account hierarchy (an account with a parent or a child in DP001) and each of its ancestors, the account itself at depth 0 (a closure table), at the current state of the parent links; stand-alone accounts are left out.",
+ "description": "The closure table of the business customer account hierarchies: one row for each account in a hierarchy and for each of its ancestors up to the top account of its group. Each row gives the depth, the top account and its customer, the account's place in the tree, the ancestor's account type and status, the account path, and a flag where the source links loop. It is rebuilt daily from the current parent links in the Customer Account Register (TMF666 AccountRelationship).",
+ "business_value": "Without it group, division and cost-centre bills and group credit limits each walk the account tree again, a closed ancestor still heads live accounts unseen, and a loop in the source links goes unnoticed until an invoice is duplicated.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "billing-operations",
+  "revenue-assurance-analysts",
+  "customer-operations"
+ ],
+ "pii_readers": [
+  "billing-operations",
+  "customer-operations"
+ ],
+ "standards": [
+  "TM Forum TMF666 Account Management",
+  "TM Forum SID Customer"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that walks parent_customer_account_id on the current DP001 versions from every account that has a parent or a child up to its top account, writing one row per account and ancestor with its depth, the top account and its holder, the node role from the account's place in the tree, the ancestor's DP001 account_type and account_status, the account path, and a cycle flag where the walk loops; valid_from is the first DP001 record_date since which the account's current parent chain has held.",
+ "upstream_systems": "Derived daily from the Customer Account Register (DP001) and the Customer Register (DP002)",
+ "taxonomy_lineage": "DP001 (parent links, type and status) and DP002 (top account holder) -> DP016 -> group credit and consolidated business billing roll-ups; also read by DP162",
+ "consumes": [
+  [
+   "DP001",
+   "Current versions: parent_customer_account_id walked from each account up to its top account, and the account type and status of every ancestor."
+  ]
+ ],
+ "sectors": [
+  "business"
+ ],
+ "partition_by": [
+  "valid_from"
+ ],
+ "columns": [
+  {
+   "name": "account_hierarchy_link_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AHL-[0-9]{10}$",
+   "desc": "Link key for one account and one of its ancestors (format AHL-nnnnnnnnnn), assigned by the daily build and stable while the link stands",
+   "bd": "The reference a group billing or credit query cites for one ancestor link; a new key is issued only when a link is genuinely new.",
+   "example": "AHL-0004127881",
+   "syn": "link key; closure row key"
+  },
+  {
+   "name": "customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.customer_account_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Account Register (DP001) key of the descendant account, the one whose ancestors are listed",
+   "bd": "The account whose bills and limits roll up to each ancestor; it appears once per ancestor, so a roll-up joins on one ancestor at a time and never sums the same bill twice.",
+   "example": "TEL-ACC-00081234",
+   "syn": "account key; descendant account"
+  },
+  {
+   "name": "ancestor_customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.customer_account_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Account Register (DP001) key of an ancestor account; equal to customer_account_id on the depth 0 row",
+   "bd": "The account at this level above the descendant, the join a group or division total and a group credit limit roll up along.",
+   "example": "TEL-ACC-00080001",
+   "syn": "parent account key; ancestor key"
+  },
+  {
+   "name": "depth",
+   "type": "INTEGER",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "depth counts levels between the two accounts and is zero or more",
+   "sens": "internal",
+   "desc": "Number of levels between the descendant and the ancestor; 0 for the account itself, 1 for its parent, and so on up to the top",
+   "bd": "Separates the account from its direct parent and from the group top, so a division's total is read at depth 1 and the group's at the top depth.",
+   "example": "2",
+   "syn": "level; hierarchy depth"
+  },
+  {
+   "name": "top_customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.customer_account_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Account Register (DP001) key of the top account of the hierarchy the descendant sits in",
+   "bd": "Groups every account under one top account, the level at which a group's credit limit and consolidated bill are set and reviewed.",
+   "example": "TEL-ACC-00080001",
+   "syn": "group top account; root account"
+  },
+  {
+   "name": "top_customer_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP002.customer_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Register (DP002) key of the customer that holds the top account",
+   "bd": "Names the business that pays for the group, the party the credit, dunning and account team contact.",
+   "example": "TEL-CUS-00009001",
+   "syn": "group customer; holding customer"
+  },
+  {
+   "name": "node_role",
+   "type": "STRING",
+   "req": true,
+   "enum": [
+    "GROUP_TOP",
+    "DIVISION",
+    "CUSTOMER_COST_CENTRE",
+    "BILLING_LEAF"
+   ],
+   "dim": true,
+   "sens": "internal",
+   "desc": "Place of the descendant account in its tree, derived from the parent links: GROUP_TOP (no parent), DIVISION (one level below the top, with children), CUSTOMER_COST_CENTRE (deeper, with children) or BILLING_LEAF (no children)",
+   "bd": "Tells the account team which level it is working at: the group top holds the group credit limit, divisions and cost centres group accounts, and billing leaves are the accounts lines bill to.",
+   "example": "CUSTOMER_COST_CENTRE",
+   "syn": "hierarchy role; node type"
+  },
+  {
+   "name": "ancestor_account_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BILLING",
+    "PREPAID",
+    "CONVERGED_BILLING",
+    "HIERARCHY_NODE",
+    "SETTLEMENT"
+   ],
+   "desc": "DP001 account_type of the ancestor on its current version: BILLING, PREPAID, CONVERGED_BILLING, HIERARCHY_NODE or SETTLEMENT (the DP001 list unchanged)",
+   "bd": "A billed ancestor (BILLING or CONVERGED_BILLING) is where a group bill can consolidate; a HIERARCHY_NODE carries no charges and only groups accounts for reporting and credit.",
+   "example": "HIERARCHY_NODE",
+   "syn": "ancestor type; parent account type"
+  },
+  {
+   "name": "ancestor_account_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PENDING",
+    "ACTIVE",
+    "SUSPENDED",
+    "CLOSING",
+    "CLOSED",
+    "WRITTEN_OFF"
+   ],
+   "desc": "DP001 account_status of the ancestor on its current version (the DP001 list unchanged)",
+   "bd": "A CLOSED or WRITTEN_OFF ancestor above a live account means the group structure is stale: group bills and limits stop rolling up until the hierarchy is repaired.",
+   "example": "ACTIVE",
+   "syn": "ancestor status; parent account status"
+  },
+  {
+   "name": "hierarchy_path",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Customer account keys from the top account down to the descendant, separated by ' > '",
+   "bd": "Shows the whole chain of the group in one value, so a reviewer sees where an account sits without a recursive query.",
+   "example": "TEL-ACC-00080001 > TEL-ACC-00080410 > TEL-ACC-00081234",
+   "syn": "account path; hierarchy chain"
+  },
+  {
+   "name": "valid_from",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "First calendar day (the DP001 record_date) since which the account's current parent chain up to this ancestor has held; the business as-of date and the partition key",
+   "bd": "Shows how long the account has sat under this ancestor, so a group restructuring is seen in a credit review; the table holds today's tree only, and past trees are rebuilt from DP001 versions.",
+   "example": "2025-07-01",
+   "syn": "link start date; as of date"
+  },
+  {
+   "name": "cycle_detected_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True where the source parent links form a loop, so the walk to the top was cut and the path is incomplete",
+   "bd": "Marks hierarchies that need a data repair before any group roll-up is trusted, because a loop would double-count the accounts inside it.",
+   "example": "false",
+   "syn": "loop flag; data quality flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "link_count",
+   "agg": "count_distinct",
+   "expr": "account_hierarchy_link_id",
+   "desc": "Count of distinct account-to-ancestor links, including each account's own depth 0 link."
+  },
+  {
+   "name": "account_count",
+   "agg": "count_distinct",
+   "expr": "customer_account_id",
+   "desc": "Count of distinct accounts; filter depth = 0 so each account is counted once, not once per ancestor."
+  },
+  {
+   "name": "group_count",
+   "agg": "count_distinct",
+   "expr": "top_customer_account_id",
+   "desc": "Count of distinct account hierarchies (business groups), one per top account."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "hierarchy_account_count",
+   "type": "simple",
+   "measure": "account_count",
+   "filter": "depth = 0",
+   "desc": "Accounts that sit in a business account hierarchy today, each counted once on its own depth 0 row."
+  },
+  {
+   "name": "group_hierarchy_count",
+   "type": "simple",
+   "measure": "group_count",
+   "filter": "depth = 0",
+   "desc": "Business groups billed or credit-managed through an account hierarchy, one per top account; the reach of consolidated business billing."
+  },
+  {
+   "name": "cycle_flagged_account_count",
+   "type": "simple",
+   "measure": "account_count",
+   "filter": "depth = 0 AND cycle_detected_flag = true",
+   "desc": "Accounts whose parent links loop and need a data repair before any group roll-up is trusted."
+  },
+  {
+   "name": "stale_ancestor_link_count",
+   "type": "simple",
+   "measure": "link_count",
+   "filter": "depth > 0 AND ancestor_account_status IN ('CLOSED', 'WRITTEN_OFF')",
+   "desc": "Ancestor links that run through a closed or written-off account; each one is a hierarchy to repair before the next group bill."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "account_hierarchy_self_link_per_account",
+   "type": "accuracy",
+   "selector": "customer_account_id,ancestor_customer_account_id,depth",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every customer_account_id has exactly one depth 0 row whose ancestor_customer_account_id is itself, so each account appears in the closure at its own level once."
+  }
+ ],
+ "ai_instructions": "Current state only: one row per account in a hierarchy and each of its ancestors. Count accounts with depth = 0, never rows, and groups by top_customer_account_id. Roll amounts up one ancestor at a time; never add an amount across the ancestors of one account. Repair rows with cycle_detected_flag = true before any roll-up. Account keys are personal data: answer with counts.",
+ "ai_questions": "How many customer accounts sit inside a business group hierarchy today, by node role? | How many group hierarchies have a loop or a closed ancestor to repair? | Which top accounts head the largest groups by number of billing leaf accounts?",
+ "ai_synonyms": "Account Hierarchy Closure; Group Billing Tree; Account Ancestor Table; Consolidated Billing Hierarchy"
+}

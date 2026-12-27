@@ -1,0 +1,700 @@
+# FLUID data product contract - Energy and Utilities industry accelerator (schema v0.7.6)
+# Taxonomy  : DP050 | Metering and Meter Data
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic utility.metering.meter-installation.v1 -> Databricks Unity Catalog util_bronze.metering.meter_installation_history (Delta)
+# Lineage   : Meter operations system -> DP050 -> DP060, DP059, DP062
+# Grain     : One row per installation period of a meter at a metering point, from installation to removal
+# Standards : IEC 61968-9 (EndDevice to UsagePoint association); ENTSO-E Harmonised Electricity Market Role Model (meter operator)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.metering.meter_installation_history_v1
+name: Meter Installation History
+description: Every period a meter has been installed at a metering point, from commissioning to removal or exchange.
+  Each row holds the reasons for installation and removal, the register multiplier that turns raw counts into energy
+  and the work order that did the job. Readings arrive per device, so this history maps each device to its metering
+  point for any past day; exchange reads are register reads (DP051, DP060). Rows are CDC versions from the meter
+  operations system, so corrections keep their time.
+domain: Metering and Meter Data
+tags:
+- energy-utilities
+- bronze
+- source-aligned
+- metering
+- class-internal
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp050
+  taxonomy-domain: metering
+  industry: energy-utilities
+  layer: bronze
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: eu-metering
+  business-value: Without the installation history, a bill cannot show which meter measured a supply on a given
+    day, and a wrong multiplier or an unrecorded meter swap misstates consumption until someone notices.
+  grain: One row per installation period of a meter at a metering point, from installation to removal
+  consumers: meter-operations-planners, metering-data-analysts, asset-managers, ai-agents
+  generated-by: industry-models
+  standards: IEC 61968-9 (EndDevice to UsagePoint association); ENTSO-E Harmonised Electricity Market Role Model
+    (meter operator)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: eu-metering
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#eu-metering'
+    oncall: eu-metering-oncall
+  createdAt: '2026-11-20T00:00:00Z'
+  businessContext:
+    domain: Metering and Meter Data
+    subdomain: Meter installations
+    businessCapability: install periods of each meter at each metering point, with their multipliers
+    valueStream: Meter to Settlement
+exposes:
+- exposeId: meter_installation_history
+  title: Meter Installation History
+  description: 'Without the installation history, a bill cannot show which meter measured a supply on a given day,
+    and a wrong multiplier or an unrecorded meter swap misstates consumption until someone notices. Grain: One row
+    per installation period of a meter at a metering point, from installation to removal'
+  version: 1.0.0
+  kind: table
+  tags:
+  - energy-utilities
+  - bronze
+  - source-aligned
+  - metering
+  - class-internal
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: util_bronze
+      schema: metering
+      table: meter_installation_history
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: util_bronze
+  contract:
+    schema:
+    - name: meter_installation_id
+      type: STRING
+      required: true
+      description: Surrogate key of one installation period of a meter at a metering point, from installation to
+        removal
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Meter Installation ID
+      businessDefinition: Gives each install period its own identity, so the meter-to-point mapping for any past
+        day can be rebuilt from it.
+      tags:
+      - primary-key
+      labels:
+        example: MI-0118834-02
+        synonyms: installation id; install period id
+    - name: meter_id
+      type: STRING
+      required: true
+      description: Installed device, from the Meter Device Register (DP040)
+      sensitivity: internal
+      businessName: Meter ID
+      businessDefinition: Ties the period to one physical device, so a fault or a faulty batch of meters can be
+        followed to every point it served.
+      tags:
+      - foreign-key
+      labels:
+        example: QXM0012345678
+        synonyms: device id; meter serial; meter number
+        references: bronze.metering.meter_device_register_v1.meter_id
+    - name: metering_point_id
+      type: STRING
+      required: true
+      description: Metering point the meter served during the period, from the Metering Point Register (DP041)
+      sensitivity: internal
+      businessName: Metering Point ID
+      businessDefinition: Maps the device to the supply point it measures, so readings from the meter are billed
+        on the right point.
+      tags:
+      - foreign-key
+      labels:
+        example: EU-MP-871234567890123456
+        synonyms: metering point; supply point; EAN
+        references: bronze.metering.metering_point_register_v1.metering_point_id
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the meter operations system emitted for this record version
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: 'Lets current state be rebuilt: the latest version of each period, without DELETE rows,
+        which retract a period entered in error.'
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc operation; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Time the change was committed in the meter operations system, in UTC
+      sensitivity: internal
+      businessName: Changed At
+      businessDefinition: Orders the versions of one period, so the last committed correction is the one in force
+        and the time it was made is on record.
+      labels:
+        example: '2026-11-18T07:41:02Z'
+        synonyms: commit time; source change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date of the source change; the as-of date of the record and the partition key of the
+        history
+      sensitivity: internal
+      businessName: Record Date
+      businessDefinition: 'Answers which meter was at a point on a given day: take each period''s latest version
+        on or before that date.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-18'
+        synonyms: as-of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of the installation period by changed_at unless that version is a
+        DELETE; false on every earlier version, reset by the CDC merge
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Lets current counts read one row per installation period: an open period that was later
+        closed or corrected would otherwise count once for every version it ever had.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest version flag
+    - name: installed_ts
+      type: TIMESTAMP
+      required: true
+      description: Commissioning time of the meter at the metering point, in UTC
+      sensitivity: internal
+      businessName: Installed Ts
+      businessDefinition: Starts the period in which the meter's readings count, so the first reading from a new
+        meter is taken from this time.
+      labels:
+        example: '2026-09-03T08:30:00Z'
+        synonyms: commissioning time; install time
+    - name: removed_ts
+      type: TIMESTAMP
+      required: false
+      description: Removal time of the meter in UTC; empty while the meter is still installed
+      sensitivity: internal
+      businessName: Removed Ts
+      businessDefinition: Closes the period, so readings after it are not billed against this meter and the exchange
+        is evidenced.
+      labels:
+        example: '2026-11-02T10:15:00Z'
+        synonyms: removal time; uninstall time
+    - name: install_reason
+      type: STRING
+      required: true
+      description: 'Why the meter was installed: new connection, smart rollout, fault, recertification, theft or
+        damage, or customer request'
+      sensitivity: none
+      businessName: Install Reason
+      businessDefinition: Separates planned rollout work from repairs, so the cost and performance of each programme
+        are judged on their own.
+      validationRules:
+      - type: enum
+        constraint: NEW_CONNECTION,SMART_ROLLOUT,FAULT,RECERTIFICATION,THEFT_DAMAGE,CUSTOMER_REQUEST
+        message: 'Value must be one of: NEW_CONNECTION, SMART_ROLLOUT, FAULT, RECERTIFICATION, THEFT_DAMAGE, CUSTOMER_REQUEST'
+      tags:
+      - dimension
+      labels:
+        example: SMART_ROLLOUT
+        synonyms: installation reason; install cause
+    - name: removal_reason
+      type: STRING
+      required: false
+      description: 'Why the meter was removed, on the install_reason list where the meter was replaced: smart rollout,
+        fault, recertification, theft or damage, customer request; DISCONNECTION when removed for good; empty while
+        installed'
+      sensitivity: none
+      businessName: Removal Reason
+      businessDefinition: Separates planned rollout and recertification exchanges from repairs and permanent removals,
+        so each replacement programme is measured against its own plan and budget.
+      validationRules:
+      - type: enum
+        constraint: SMART_ROLLOUT,FAULT,RECERTIFICATION,THEFT_DAMAGE,CUSTOMER_REQUEST,DISCONNECTION
+        message: 'Value must be one of: SMART_ROLLOUT, FAULT, RECERTIFICATION, THEFT_DAMAGE, CUSTOMER_REQUEST, DISCONNECTION'
+      tags:
+      - dimension
+      labels:
+        example: SMART_ROLLOUT
+        synonyms: removal cause; exit reason
+    - name: register_multiplier
+      type: DECIMAL(10,4)
+      required: true
+      description: Current or voltage transformer ratio applied to the raw register values of this installation,
+        as a factor
+      sensitivity: internal
+      businessName: Register Multiplier
+      businessDefinition: Converts raw register counts into true energy at the point, so a wrong multiplier misstates
+        every bill on the installation.
+      labels:
+        example: '40.0000'
+        synonyms: transformer ratio; meter multiplier; CT ratio
+    - name: work_order_id
+      type: STRING
+      required: false
+      description: Field work order that installed or exchanged the meter, from the Work Order Register (DP264)
+      sensitivity: internal
+      businessName: Work Order ID
+      businessDefinition: Links an installation to the crew job that did it, so a disputed installation is traced
+        to its job, its date and its crew.
+      tags:
+      - foreign-key
+      labels:
+        example: WO-1118834
+        synonyms: job id; field job; work order
+        references: bronze.workforce.work_order_register_v1.work_order_id
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: meter_installation_history_key_unique
+        type: uniqueness
+        selector: meter_installation_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (meter_installation_id, changed_at) must be unique per record version (CDC).
+      - id: meter_installation_history_required_complete
+        type: completeness
+        selector: meter_id,metering_point_id,change_type,changed_at,record_date,current_version_flag,installed_ts,install_reason,register_multiplier
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: meter_installation_history_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: meter_installation_history_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: meter_installation_history_install_reason_valid
+        type: valid_values
+        selector: install_reason
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NEW_CONNECTION, SMART_ROLLOUT, FAULT, RECERTIFICATION, THEFT_DAMAGE,
+          CUSTOMER_REQUEST.'
+      - id: meter_installation_history_removal_reason_valid
+        type: valid_values
+        selector: removal_reason
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SMART_ROLLOUT, FAULT, RECERTIFICATION, THEFT_DAMAGE, CUSTOMER_REQUEST,
+          DISCONNECTION.'
+      - id: meter_installation_history_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: meter_installation_history_meter_id_ref
+        type: valid_values
+        selector: meter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null meter_id must exist in Meter Device Register (DP040).
+      - id: meter_installation_history_metering_point_id_ref
+        type: valid_values
+        selector: metering_point_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null metering_point_id must exist in Metering Point Register (DP041).
+      - id: meter_installation_history_work_order_id_ref
+        type: valid_values
+        selector: work_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null work_order_id must exist in Work Order Register (DP264).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: eu-metering
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:eu-meter-operations-planners
+      - group:eu-metering-data-analysts
+      - group:eu-asset-managers
+      - group:eu-ai-agents
+      - group:eu-data-stewards
+      - group:eu-ai-agent-gateway
+      writers:
+      - group:eu-bronze-metering-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Install periods of each meter at each metering point, with their multipliers within the
+        Metering and Meter Data domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: meter_installation_history_semantic_model
+    description: 'Business semantics of Meter Installation History (DP050) for analysts, BI tools and AI agents.
+      Grain: One row per installation period of a meter at a metering point, from installation to removal Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: meter_installation_id
+      type: primary
+      expr: meter_installation_id
+      description: Primary key. One row per installation period of a meter at a metering point, from installation
+        to removal
+    - name: meter_id
+      type: foreign
+      expr: meter_id
+      description: References Meter Device Register (DP040); joins to its primary entity of the same name. Installed
+        device, from the Meter Device Register (DP040)
+    - name: metering_point_id
+      type: foreign
+      expr: metering_point_id
+      description: References Metering Point Register (DP041); joins to its primary entity of the same name. Metering
+        point the meter served during the period, from the Metering Point Register (DP041)
+    - name: work_order_id
+      type: foreign
+      expr: work_order_id
+      description: References Work Order Register (DP264); joins to its primary entity of the same name. Field work
+        order that installed or exchanged the meter, from the Work Order Register (DP264)
+    dimensions:
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the meter operations system emitted for this record version
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date of the source change; the as-of date of the record and the partition key of the
+        history
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of the installation period by changed_at unless that version is a
+        DELETE; false on every earlier version, reset by the CDC merge
+    - name: install_reason
+      type: categorical
+      expr: install_reason
+      description: 'Why the meter was installed: new connection, smart rollout, fault, recertification, theft or
+        damage, or customer request'
+    - name: removal_reason
+      type: categorical
+      expr: removal_reason
+      description: 'Why the meter was removed, on the install_reason list where the meter was replaced: smart rollout,
+        fault, recertification, theft or damage, customer request; DISCONNECTION when removed for good; empty while
+        installed'
+    measures:
+    - name: installation_period_count
+      description: Count of distinct meter installation periods in the history.
+      agg: count_distinct
+      expr: meter_installation_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: active_installation_count
+      description: Installation periods open today (current versions), the meters in service at the metering points,
+        for fleet and compliance reporting.
+      type: simple
+      measure: installation_period_count
+      filter: removed_ts IS NULL AND current_version_flag = true
+      owner: eu-metering
+    - name: exchange_removal_count
+      description: Meters removed in planned rollout and recertification exchanges, the volume the replacement programmes
+        deliver against their plans.
+      type: simple
+      measure: installation_period_count
+      filter: removal_reason IN ('SMART_ROLLOUT', 'RECERTIFICATION') AND current_version_flag = true
+      owner: eu-metering
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per installation period of a meter at a metering point, from installation to removal
+      ai-instructions: 'CDC table, one row per version: current state filters current_version_flag = true; for a
+        past day take each meter_installation_id''s latest version on or before it. Count distinct meter_installation_id.
+        A multiplier applies only to its own installation. Exchange reads are DP051 and DP060 rows with read_reason
+        METER_EXCHANGE. Map meters to points here; never measure consumption here.'
+      ai-example-questions: Which meter was installed at a given metering point on 1 June 2026? | How many meters
+        were removed as faulty in 2026? | What register multiplier applied to a given installation?
+      ai-synonyms: meter install history; meter fitting history; meter asset history
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/dp050_meter_installation_history.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/README.md
+builds:
+- id: ingest-meter-installation-history
+  description: Continuously lands utility.metering.meter-installation.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table util_bronze.metering.meter_installation_history on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - meter_installation_history
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - utility.metering.meter-installation.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/util_bronze/metering/dlq/meter_installation_history
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: utility.metering.meter-installation.v1
+    kafka-cluster: utility-redpanda-events
+    consumer-group: forge-eu-meter-installation-history-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.metering.validated_interval_reads_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.metering.validated_register_reads_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.metering.heat_meter_remote_reading_compliance_tracker_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.metering.smart_meter_fleet_status_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Meter operations system (CDC over Redpanda)
+    taxonomy-lineage: Meter operations system -> DP050 -> DP060, DP059, DP062
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - eu-metering
+    - eu-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/dp050_meter_installation_history.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/energy-utilities/bronze/dp050_meter_installation_history.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-energy-market-and-network-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:eu-meter-operations-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-metering-data-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-asset-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:eu-bronze-metering-pipeline
+    permissions:
+    - write
+    - insert
+    - update

@@ -1,0 +1,252 @@
+{
+  "ref": "DP305",
+  "name": "Air Booking Request Stream",
+  "layer": "bronze",
+  "schema_name": "air_cargo",
+  "table": "air_booking_request_stream",
+  "domain": "Air Cargo",
+  "domain_code": "air_cargo",
+  "subdomain": "Air Waybills, Acceptance and ULDs",
+  "capability": "booking requests and airline answers for air cargo space",
+  "value_stream": "Operations",
+  "owner_team": "sl-air",
+  "grain": "One row per booking message exchanged with an airline for cargo space (the group's request, the airline's response, or the group's cancellation), with the message's own time; a response and a cancellation point at the request they answer",
+  "description": "Each booking message the group exchanges with an airline for cargo space on a dated flight: the request for space under a master shipment, the airline's response (accepted with the weight it will carry, waitlisted or rejected) and any cancellation. Each row holds the message time and type, the requesting party, the airline, the flight leg, the master, the requested or confirmed weight, the answer, the request it relates to and the master air waybill number: the trail of space asked for and granted.",
+  "business_value": "Without the booking trail, the group cannot prove it asked for the space it pays for, cannot see which requests airlines rejected, and cannot tell a customer why a shipment missed its flight.",
+  "criticality": "medium",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P7Y",
+  "refresh": "streaming",
+  "consumers": [
+    "air-cargo-operators",
+    "capacity-and-yield-managers",
+    "control-tower-analysts",
+    "ai-agents"
+  ],
+  "standards": [
+    "IATA ONE Record 3.3.0 (field names only)"
+  ],
+  "topic": "sl.airline-cargo.booking-message.v1",
+  "acquisition_mode": "streaming",
+  "upstream_systems": "Airline booking messages exchanged through the forwarding system and airline booking platforms (streaming over Redpanda), conformed to the Party Register",
+  "taxonomy_lineage": "Airline booking messages, DP398 -> DP305 -> the booking trail (no product reads it yet)",
+  "sectors": [
+    "air-cargo"
+  ],
+  "columns": [
+    {
+      "name": "request_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Group surrogate key of one booking message, a request, a response or a cancellation: ABR- plus the year and nine digits, never reused",
+      "bd": "The key a response, a cancellation or a desk query cites, so every answer and withdrawal is traced to the request it concerns.",
+      "example": "ABR-2026-000412771",
+      "syn": "booking request key; booking message id; request id",
+      "pk": true,
+      "regex": "^ABR-[0-9]{4}-[0-9]{9}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "message_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "internal",
+      "desc": "Time (UTC) the booking message was sent: the group's request or cancellation, or the airline's response.",
+      "bd": "Orders the request and its answer and shows how long an airline took to respond before the flight's cut-off.",
+      "example": "2026-12-07T13:20:45Z",
+      "syn": "message time; sent at; request time",
+      "tdim": true,
+      "granularity": "day"
+    },
+    {
+      "name": "message_type_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Kind of booking message, from the group's list defined here: the group's request for space, the airline's response to it, or the group's cancellation of it",
+      "bd": "REQUEST asks the airline for space; RESPONSE is the airline's answer; CANCELLATION withdraws a request or booked space. Requested and confirmed weights are never read from the same row.",
+      "example": "REQUEST",
+      "syn": "message type; booking message kind",
+      "dim": true,
+      "enum": [
+        "REQUEST",
+        "RESPONSE",
+        "CANCELLATION"
+      ]
+    },
+    {
+      "name": "related_request_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "regex": "^ABR-[0-9]{4}-[0-9]{9}$",
+      "desc": "request_id of the REQUEST this RESPONSE answers or this CANCELLATION withdraws, a plain self-reference set from the message; null on a REQUEST",
+      "bd": "Pairs each airline answer and cancellation with its request, so open requests, response times and rejection rates are measured per request, not per message.",
+      "example": "ABR-2026-000412770",
+      "syn": "answered request; original request"
+    },
+    {
+      "name": "requesting_party_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Party Register (DP398) key of the forwarder or customer that asked for the space.",
+      "bd": "Shows whose freight the space is for, so the airline's allocation and the group's chargeback reach the right customer.",
+      "example": "PTY-000412771",
+      "syn": "requesting party; forwarder; customer",
+      "fk": "DP398.party_id",
+      "regex": "^PTY-[0-9]{9}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "carrier_party_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Party Register key of the airline the booking message is addressed to or came from.",
+      "bd": "Splits booking outcomes by airline, the basis of the acceptance rate per airline and per lane.",
+      "example": "PTY-000418830",
+      "syn": "airline; carrier; operating carrier",
+      "fk": "DP398.party_id",
+      "regex": "^PTY-[0-9]{9}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "dated_flight_leg_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Dated flight leg the space is asked for, the flight's key in the Air Flight Leg Register (DP311), held here as an attribute.",
+      "bd": "Says which flight the space is for, so the requested weight is set against the flight's capacity and held space.",
+      "example": "DFL-20261207-000412",
+      "syn": "flight leg; dated flight; flight key",
+      "regex": "^DFL-[0-9]{8}-[0-9]{6}$"
+    },
+    {
+      "name": "master_shipment_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "regex": "^MSH-[0-9]{4}-[0-9]{6}$",
+      "desc": "Master shipment the space is booked for, the key of the Master Consolidation Register (DP233), held as a plain attribute because DP233 is silver; null until the desk opens the master",
+      "bd": "The consolidation or direct master the airline books under one master waybill, so space asked for and granted is set against the houses and weight the desk then sells on it.",
+      "example": "MSH-2026-004127",
+      "syn": "master; consolidation"
+    },
+    {
+      "name": "requested_weight_kg",
+      "type": "DECIMAL(18,3)",
+      "req": false,
+      "sens": "confidential",
+      "desc": "Weight asked for on a REQUEST, in kilograms, as the request states it; null on RESPONSE and CANCELLATION rows",
+      "bd": "The space the forwarder wants; set against the confirmed weight it shows how much asked-for space the airline did not grant.",
+      "example": "850.000",
+      "syn": "requested weight; weight asked for; space requested",
+      "range": ">= 0",
+      "range_msg": "A requested weight cannot be negative"
+    },
+    {
+      "name": "confirmed_weight_kg",
+      "type": "DECIMAL(18,3)",
+      "req": false,
+      "sens": "confidential",
+      "desc": "Weight the airline confirmed on an ACCEPTED RESPONSE, in kilograms; null on other rows",
+      "bd": "The space the group can rely on; a gap to the requested weight is space to re-book or to pay to carry another way.",
+      "example": "800.000",
+      "syn": "confirmed weight; accepted weight; granted space",
+      "range": ">= 0",
+      "range_msg": "A confirmed weight cannot be negative"
+    },
+    {
+      "name": "response_status_code",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Airline's answer on a RESPONSE row, from the group's list defined here; null on REQUEST and CANCELLATION rows",
+      "bd": "ACCEPTED grants space at the confirmed weight; WAITLISTED holds the request until space frees up; REJECTED refuses it. Waitlisted and rejected requests are the gaps the desk chases before cut-off.",
+      "example": "ACCEPTED",
+      "syn": "answer status; acceptance status; response",
+      "dim": true,
+      "enum": [
+        "ACCEPTED",
+        "WAITLISTED",
+        "REJECTED"
+      ]
+    },
+    {
+      "name": "air_waybill_number",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Master air waybill number the space is booked under, held as an attribute once the airline or the desk assigns one; never a join key",
+      "bd": "Matches a booking to the waybill it will travel under; a reference only, as the Air Waybill Register (DP312) keys waybills on air_waybill_id.",
+      "example": "000-12345675",
+      "syn": "waybill number; AWB number; master AWB",
+      "regex": "^[0-9]{3}-[0-9]{8}$"
+    }
+  ],
+  "partition_by": [
+    "message_at"
+  ],
+  "measures": [
+    {
+      "name": "message_count",
+      "agg": "count_distinct",
+      "expr": "request_id",
+      "desc": "Count of distinct booking messages in the selection."
+    },
+    {
+      "name": "answered_request_count",
+      "agg": "count_distinct",
+      "expr": "related_request_id",
+      "desc": "Count of distinct requests that the selected responses or cancellations relate to."
+    },
+    {
+      "name": "requested_kg_total",
+      "agg": "sum",
+      "expr": "requested_weight_kg",
+      "desc": "Kilograms asked for on the selected REQUEST messages; other rows hold no requested weight."
+    },
+    {
+      "name": "confirmed_kg_total",
+      "agg": "sum",
+      "expr": "confirmed_weight_kg",
+      "desc": "Kilograms airlines confirmed on the selected ACCEPTED responses; other rows hold no confirmed weight."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "request_message_count",
+      "type": "simple",
+      "measure": "message_count",
+      "filter": "message_type_code = 'REQUEST'",
+      "desc": "Space requests the group sent to airlines in the selection."
+    },
+    {
+      "name": "rejected_request_count",
+      "type": "simple",
+      "measure": "answered_request_count",
+      "filter": "message_type_code = 'RESPONSE' AND response_status_code = 'REJECTED'",
+      "desc": "Requests an airline turned down: space the group asked for and did not get."
+    },
+    {
+      "name": "rejected_request_share",
+      "type": "ratio",
+      "numerator": "rejected_request_count",
+      "denominator": "request_message_count",
+      "desc": "Share of space requests airlines turned down; read on a closed period, as recent requests may still be unanswered."
+    },
+    {
+      "name": "confirmed_to_requested_ratio",
+      "type": "ratio",
+      "numerator": "confirmed_kg_total",
+      "denominator": "requested_kg_total",
+      "desc": "Kilograms confirmed over kilograms requested; below 1 is space the desk must find elsewhere. Cancelled requests stay in the requested weight, so read it on a closed period."
+    }
+  ],
+  "ai_instructions": "One row per booking message as sent; never update a row. A RESPONSE or CANCELLATION points at its REQUEST through related_request_id. Requested weight is on REQUEST rows, confirmed weight on ACCEPTED responses. A request with no response is still open. air_waybill_number and master_shipment_id are references, not keys here. Answer only for the asking party's own bookings.",
+  "ai_questions": "How many space requests did the group send to each airline in November 2026, and how many did the airline reject? | Which requests for flight leg DFL-20261207-000412 have no airline response yet? | How many kilograms did the group request from one airline last month against kilograms the airline confirmed?",
+  "ai_synonyms": "air booking requests; airline booking messages; space requests"
+}

@@ -1,0 +1,327 @@
+{
+ "ref": "DP064",
+ "name": "Referral Triage Agent View",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "referral_triage_agent_view",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Referrals and Demand",
+ "capability": "one masked, summarised view per referral for clinical triage by clinicians and agents",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per referral awaiting or under clinical triage, role-masked for the triaging clinician and agent, as the current view at the triage view date.",
+ "description": "One masked view per referral awaiting or under clinical triage, for triaging clinicians and the AI triage agent. It summarises the reason for referral, recent results, active problems, current medicines and missing information, and adds a suggested priority and route with a confidence score. The clinician records the final decision, logged against the suggestion so overrides can be reviewed. Restricted segments are applied by DP022 labels and never shown, and the decision log supports AI Act human oversight.",
+ "business_value": "Without one masked view per referral, triage means opening several records for each referral, restricted content reaches the queue, and nobody can show whether the clinician or the agent made the triage call.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "clinicians",
+  "patient-administration",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinicians"
+ ],
+ "standards": [
+  "HL7 FHIR R5 ServiceRequest",
+  "Regulation (EU) 2024/1689 (AI Act)",
+  "Regulation (EU) 2025/327 (EHDS)"
+ ],
+ "upstream_systems": "Databricks lakehouse (hourly build) from the referral management system, the advice and guidance register and the clinical record, with the triage model registered in the AI system inventory",
+ "taxonomy_lineage": "DP006, DP008, DP010, DP011, DP022, DP030, DP034, DP118, DP144, DP185, DP383 -> DP064 -> clinician triage queue and triage agent",
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks at 15 minutes past the hour: takes each DP030 referral still awaiting triage (no triage_outcome yet) and each referral with a triage outcome in the last 24 hours; builds the reason, results, problems, medicines and missing-information summaries from DP030, DP034, DP118, DP185 and DP144, with restricted segments removed under the DP022 labels and the DP011 consent rules; scores the suggested priority and route with the registered triage model; copies the clinician decision from DP030 triage_outcome once recorded; and rewrites the row with the view date while the referral awaits triage or was decided in the last 24 hours. After that the row is kept as last written, so each suggestion stays beside the clinician's decision for override review.",
+ "consumes": [
+  [
+   "DP030",
+   "Referral state and triage outcome: the unit the view is built on and the source of clinician_decision."
+  ],
+  [
+   "DP034",
+   "Advice and guidance requests sent before the referral, for the reason summary and the missing-information check."
+  ],
+  [
+   "DP118",
+   "Consolidated conditions, for the active problems summary and the frailty and multimorbidity context."
+  ],
+  [
+   "DP144",
+   "Current active prescriptions, for the current medicines summary."
+  ],
+  [
+   "DP185",
+   "Recent diagnostic reports, for the recent results summary."
+  ],
+  [
+   "DP011",
+   "Consent and restriction records, read to apply the patient's restrictions to the summaries."
+  ],
+  [
+   "DP022",
+   "Sensitive segment labels, applied so restricted content never reaches the view."
+  ]
+ ],
+ "sectors": [
+  "outpatient"
+ ],
+ "partition_by": [
+  "triage_view_date"
+ ],
+ "columns": [
+  {
+   "name": "referral_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Referral Register (DP030) key of the referral awaiting or under triage; the view holds one row per referral and no key of its own",
+   "bd": "The referral is the unit the clinician decides on, so the view and the referral it summarises share one key.",
+   "example": "RF-0002217845",
+   "syn": "referral; triage referral",
+   "pk": true,
+   "fk": "DP030.referral_id",
+   "semanticType": "identifier",
+   "regex": "^RF-[0-9]{10}$"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Master Patient Index (DP010) key of the referred patient, following merges to the survivor; restricted segments are applied, not shown",
+   "bd": "Identifies whom the triage decision is about, so the clinician opens the right record from the view.",
+   "example": "PT-0004823117",
+   "syn": "patient; referred patient",
+   "fk": "DP010.patient_id",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$"
+  },
+  {
+   "name": "triage_view_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Local calendar date the view was last rebuilt from the referral and clinical sources; the time dimension and partition key",
+   "bd": "Shows how current the summary is, so a clinician does not triage on out-of-date results without knowing it.",
+   "example": "2026-12-14",
+   "syn": "view date; as of date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "receiving_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Organisation Register (DP006) key of the provider the referral is addressed to, whose triage queue the view sits in",
+   "bd": "Groups the triage queue by hospital, so each team works its own referrals and agents answer by hospital.",
+   "example": "ORG-000147",
+   "syn": "receiving organisation; triage hospital",
+   "fk": "DP006.organisation_id",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$"
+  },
+  {
+   "name": "specialty_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty or service the referral asks for",
+   "bd": "Routes the referral to the right clinical team for triage, the first thing the clinician checks.",
+   "example": "SPC-0110",
+   "syn": "specialty; service",
+   "fk": "DP008.specialty_id",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$"
+  },
+  {
+   "name": "referral_reason_summary",
+   "type": "STRING",
+   "req": true,
+   "sens": "phi",
+   "desc": "Reason for referral in plain language, summarised from the referral reason and free text, up to 300 characters, with restricted segments removed",
+   "bd": "Lets the clinician see why the patient was referred without reading the whole letter.",
+   "example": "Persistent cough for six weeks, ex-smoker, no red flags recorded",
+   "syn": "reason summary; referral reason"
+  },
+  {
+   "name": "recent_results_summary",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Summary of the patient's recent relevant laboratory and imaging reports from DP185, up to 300 characters, restricted segments removed",
+   "bd": "Shows whether results already answer the question, so the referral can go straight to a test or to advice.",
+   "example": "Chest X-ray 2 Dec 2026: no acute change reported",
+   "syn": "recent results; results summary"
+  },
+  {
+   "name": "active_problems",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Summary of the patient's active conditions from the condition list (DP118), up to 300 characters, restricted segments removed",
+   "bd": "Shows what else the patient has, so the triage accounts for multimorbidity and frailty.",
+   "example": "COPD; hypertension; osteoarthritis of the knee",
+   "syn": "problem summary; active problems"
+  },
+  {
+   "name": "current_medicines",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Summary of the patient's current active prescriptions from DP144 as medicine names and doses, restricted categories removed",
+   "bd": "Shows medicines that change the triage answer, such as an anticoagulant before a procedure.",
+   "example": "Ramipril 5 mg daily; inhaled salbutamol as needed",
+   "syn": "medicine summary; current medicines"
+  },
+  {
+   "name": "missing_information",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Gaps that stop a triage decision, such as no referral reason, no recent results or no contact details, as a short list",
+   "bd": "Tells the referrer what to send back, so the referral is not returned for avoidable reasons.",
+   "example": "no recent blood results; no referral reason",
+   "syn": "completeness gaps; missing items"
+  },
+  {
+   "name": "suggested_priority",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Priority the triage model suggests, from the DP030 referral_priority list, for the clinician to confirm or change",
+   "bd": "Puts the referrals that need urgent triage at the top of the queue; the clinician sets the final priority.",
+   "example": "URGENT",
+   "syn": "suggested urgency; suggested priority",
+   "dim": true,
+   "enum": [
+    "ROUTINE",
+    "URGENT",
+    "ASAP",
+    "STAT"
+   ]
+  },
+  {
+   "name": "suggested_route",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Triage outcome the model suggests, from the DP030 triage_outcome list; the clinician records the decision in clinician_decision",
+   "bd": "The route the suggestion would take the referral down, so the team sees the proposal before it is accepted or set aside.",
+   "example": "STRAIGHT_TO_TEST",
+   "syn": "suggested triage outcome; suggested route",
+   "dim": true,
+   "enum": [
+    "ACCEPTED",
+    "STRAIGHT_TO_TEST",
+    "ADVICE_RETURNED",
+    "REDIRECTED",
+    "RETURNED"
+   ]
+  },
+  {
+   "name": "suggestion_confidence",
+   "type": "DECIMAL(5,4)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Model confidence in suggested_priority and suggested_route, from 0 to 1, from the scoring model",
+   "bd": "Low confidence sends the referral to full manual triage rather than the suggestion.",
+   "example": "0.8200",
+   "syn": "confidence; model confidence",
+   "range": ">= 0 AND <= 1",
+   "range_msg": "a probability runs from 0 to 1"
+  },
+  {
+   "name": "clinician_decision",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Final triage outcome recorded by the triaging clinician, from the DP030 triage_outcome list; null until the clinician decides",
+   "bd": "The human decision that counts; every suggestion is logged against it, so overrides are visible.",
+   "example": "ACCEPTED",
+   "syn": "final decision; triage decision",
+   "dim": true,
+   "enum": [
+    "ACCEPTED",
+    "STRAIGHT_TO_TEST",
+    "ADVICE_RETURNED",
+    "REDIRECTED",
+    "RETURNED"
+   ]
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "AI System Inventory (DP383) key of the triage system that produced the suggestion",
+   "bd": "Ties every suggestion to its registered AI system, so the governance office can audit the model that set the queue order.",
+   "example": "AI-0042",
+   "syn": "triage system; AI system",
+   "fk": "DP383.ai_system_id",
+   "semanticType": "identifier",
+   "regex": "^AI-[0-9]{4}$"
+  },
+  {
+   "name": "ai_model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Release of the triage model that produced the suggestion, as deployed in the model registry and monitored in DP401",
+   "bd": "A new release starts a new baseline, so overrides are compared within one model release at a time.",
+   "example": "triage-rank-2.1.0",
+   "syn": "model version; model release"
+  }
+ ],
+ "measures": [
+  {
+   "name": "triage_referral_count",
+   "agg": "count_distinct",
+   "expr": "referral_id",
+   "desc": "Count of distinct referrals in the selection; the view holds one row per referral."
+  },
+  {
+   "name": "mean_suggestion_confidence",
+   "agg": "avg",
+   "expr": "suggestion_confidence",
+   "desc": "Mean model confidence across the selected suggestions; a mean, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "urgent_awaiting_triage_count",
+   "desc": "Referrals awaiting triage whose suggested priority is ASAP or STAT: the queue to clear first.",
+   "type": "simple",
+   "measure": "triage_referral_count",
+   "filter": "suggested_priority IN ('URGENT', 'ASAP', 'STAT') AND clinician_decision IS NULL"
+  },
+  {
+   "name": "decided_referral_count",
+   "desc": "Referrals with a clinician decision recorded, the base for the override share.",
+   "type": "simple",
+   "measure": "triage_referral_count",
+   "filter": "clinician_decision IS NOT NULL"
+  },
+  {
+   "name": "overridden_suggestion_count",
+   "desc": "Decided referrals where the clinician chose a different route from the suggestion.",
+   "type": "simple",
+   "measure": "triage_referral_count",
+   "filter": "clinician_decision IS NOT NULL AND clinician_decision <> suggested_route"
+  },
+  {
+   "name": "override_share",
+   "desc": "Share of decided referrals where the clinician set the suggestion aside; a high share means the model is not trusted or not right.",
+   "type": "ratio",
+   "numerator": "overridden_suggestion_count",
+   "denominator": "decided_referral_count"
+  }
+ ],
+ "ai_instructions": "One row per referral awaiting or under triage: count each referral once and read the suggestion only with its confidence. A suggestion is not a decision, so report clinician_decision separately. patient_id and the clinical summaries are restricted personal data: answer with counts by receiving organisation and never name or describe a patient.",
+ "ai_questions": "How many referrals awaiting triage have a suggested priority of ASAP or STAT, by receiving organisation? | What share of decided referrals had the clinician choose a route other than the suggested one? | How many referrals have no clinician decision yet, by suggested route?",
+ "ai_synonyms": "Referral Triage View; Triage Agent View; Referral Triage Queue"
+}

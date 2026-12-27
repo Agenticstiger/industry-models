@@ -1,0 +1,904 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP189 | Shipments, Documents and Visibility
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.shipments_visibility.shipment_milestone_events (Delta)
+# Lineage   : DP182, DP085, DP126, DP180, DP187, DP402 -> DP189 -> DP188, DP195, DP196, DP220; also read by DP197, DP199, DP246, DP302
+# Grain     : One row per milestone event per shipment leg, after de-duplication and ordering, with superseded estimates kept and flagged
+# Standards : DCSA Track and Trace 2.2.0; GS1 EPCIS 2.0.1
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_shipments_visibility.shipment_milestone_events_v1
+name: Shipment Milestone Events
+description: 'Conformed timeline of shipment milestones: one row per event on one shipment leg, de-duplicated and
+  ordered from the transport event stream, the group''s own equipment events and port call timestamps. Each row
+  carries the DCSA classifier (planned, estimated, actual or requested), the event code version, whether it is a
+  customer milestone, and a link to the estimate it supersedes, so the latest estimate is unambiguous. Every ETA
+  and exception reads it. Standards: DCSA Track and Trace 2.2.0; GS1 EPCIS 2.0.1.'
+domain: Shipments, Documents and Visibility
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- shipments-visibility
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp189
+  taxonomy-domain: shipments_visibility
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-shipments
+  business-value: Without one mastered event log per leg, the control tower, the customer portal and the customs
+    filing show different times for the same gate-in, and delay claims are argued from memory.
+  grain: One row per milestone event per shipment leg, after de-duplication and ordering, with superseded estimates
+    kept and flagged
+  consumers: control-tower-analysts, customer-service-agents, forwarding-operators, port-operations-managers
+  generated-by: industry-models
+  standards: DCSA Track and Trace 2.2.0; GS1 EPCIS 2.0.1
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-shipments
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-shipments'
+    oncall: sl-shipments-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Shipments, Documents and Visibility
+    subdomain: Events, Exceptions and Claims
+    businessCapability: one de-duplicated, ordered event timeline for every shipment leg
+    valueStream: Customer
+exposes:
+- exposeId: shipment_milestone_events
+  title: Shipment Milestone Events
+  description: 'Without one mastered event log per leg, the control tower, the customer portal and the customs filing
+    show different times for the same gate-in, and delay claims are argued from memory. Grain: One row per milestone
+    event per shipment leg, after de-duplication and ordering, with superseded estimates kept and flagged'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - shipments-visibility
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: shipments_visibility
+      table: shipment_milestone_events
+      region: eu-central-1
+      partitionBy:
+      - event_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: milestone_event_id
+      type: STRING
+      required: true
+      description: Surrogate key of one milestone event on one shipment leg, minted when the event is conformed
+      sensitivity: internal
+      businessName: Milestone Event ID
+      businessDefinition: The handle every ETA, exception and customer report uses for a single milestone, so one
+        event is never counted twice.
+      validationRules:
+      - type: regex
+        constraint: ^MEV-[0-9]{4}-[0-9]{9}$
+        message: Value must match pattern ^MEV-[0-9]{4}-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: MEV-2026-000412771
+        synonyms: milestone key; event key
+    - name: shipment_leg_id
+      type: STRING
+      required: true
+      description: Shipment Leg Register (DP180) key of the leg the milestone belongs to
+      sensitivity: internal
+      businessName: Shipment Leg ID
+      businessDefinition: 'The leg is the unit of delivery promise and of delay: this key says which leg of the
+        journey the event moved.'
+      validationRules:
+      - type: regex
+        constraint: ^LEG-[0-9]{8}-[0-9]{2}$
+        message: Value must match pattern ^LEG-[0-9]{8}-[0-9]{2}$
+      tags:
+      - foreign-key
+      labels:
+        example: LEG-00412771-02
+        synonyms: leg; journey leg
+        references: bronze.sl_shipments_visibility.shipment_leg_register_v1.shipment_leg_id
+    - name: shipment_id
+      type: STRING
+      required: true
+      description: Shipment Master (DP179) key of the shipment the leg serves
+      sensitivity: internal
+      businessName: Shipment ID
+      businessDefinition: Lets the customer's job read its own timeline across every leg and mode, without a second
+        lookup.
+      validationRules:
+      - type: regex
+        constraint: ^SHP-[0-9]{8}$
+        message: Value must match pattern ^SHP-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: SHP-00412771
+        synonyms: shipment; job
+        references: bronze.sl_shipments_visibility.shipment_master_v1.shipment_id
+    - name: event_code_version_id
+      type: STRING
+      required: true
+      description: Transport Event Code List (DP402) version of the milestone's code, the stable meaning of the
+        event
+      sensitivity: internal
+      businessName: Event Code Version ID
+      businessDefinition: Fixes what the milestone means (class, standard and whether it is a customer milestone),
+        so the same gate-in is read the same way in every report.
+      validationRules:
+      - type: regex
+        constraint: ^TEC-[0-9]{4}-[0-9]{2}$
+        message: Value must match pattern ^TEC-[0-9]{4}-[0-9]{2}$
+      tags:
+      - foreign-key
+      labels:
+        example: TEC-0041-02
+        synonyms: milestone code; event code
+        references: bronze.sl_reference.transport_event_code_list_v1.event_code_version_id
+    - name: event_classifier_code
+      type: STRING
+      required: true
+      description: 'DCSA classifier of the milestone time: PLN planned, EST estimated, ACT actual, REQ requested
+        (port-call timestamps only)'
+      sensitivity: none
+      businessName: Event Classifier Code
+      businessDefinition: Says whether the time is planned (PLN), estimated (EST), actual (ACT) or requested (REQ).
+        Only ACT proves the milestone happened; the others drive ETAs and must be replaced when they change.
+      validationRules:
+      - type: enum
+        constraint: PLN,EST,ACT,REQ
+        message: 'Value must be one of: PLN, EST, ACT, REQ'
+      tags:
+      - dimension
+      labels:
+        example: EST
+        synonyms: classifier; timestamp type; time kind
+    - name: event_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the milestone happened or is forecast to happen, per event_classifier_code
+      sensitivity: internal
+      businessName: Event At
+      businessDefinition: The clock for delay, dwell and on-time performance on the leg; an estimate that moves
+        changes this value through a new row.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-09T06:40:00Z'
+        synonyms: milestone time; event time; as of time
+    - name: location_id
+      type: STRING
+      required: false
+      description: Location Register (DP399) key of the place of the milestone, where the event has one
+      sensitivity: internal
+      businessName: Location ID
+      businessDefinition: Places the milestone on the group's facility list, so terminal, depot and airport events
+        are compared on like-for-like places.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{6}$
+        message: Value must match pattern ^LOC-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000412
+        synonyms: place; facility; event location
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: source_transport_event_id
+      type: STRING
+      required: false
+      description: Transport Event Stream (DP182) key of the raw event the milestone was built from; empty for milestones
+        built from equipment events or port calls
+      sensitivity: internal
+      businessName: Source Transport Event ID
+      businessDefinition: Lets an auditor trace a milestone back to the carrier's raw message when the time is disputed
+        or corrected.
+      validationRules:
+      - type: regex
+        constraint: ^TEV-[0-9]{9}$
+        message: Value must match pattern ^TEV-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: TEV-000412771
+        synonyms: source event; raw event key
+        references: bronze.sl_shipments_visibility.transport_event_stream_v1.transport_event_id
+    - name: equipment_event_id
+      type: STRING
+      required: false
+      description: Container Event Stream (DP085) key of the equipment event the milestone was built from, for the
+        group's own boxes
+      sensitivity: internal
+      businessName: Equipment Event ID
+      businessDefinition: Ties a gate, load or discharge milestone to the box's own event record, which is the evidence
+        for box-level claims.
+      tags:
+      - foreign-key
+      labels:
+        example: CEV-000412771
+        synonyms: equipment event; box event
+        references: bronze.sl_liner_network.container_event_stream_v1.equipment_event_id
+    - name: port_call_id
+      type: STRING
+      required: false
+      description: Port Call Register (DP126) key of the call the milestone belongs to, for vessel milestones
+      sensitivity: internal
+      businessName: Port Call ID
+      businessDefinition: Places a vessel's arrival and departure milestones on its call, so the port call and the
+        shipments it carries reconcile.
+      validationRules:
+      - type: regex
+        constraint: ^PC-[0-9]{4}-[0-9]{7}$
+        message: Value must match pattern ^PC-[0-9]{4}-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: PC-2026-0004127
+        synonyms: port call; call
+        references: bronze.sl_ports_terminals.port_call_register_v1.port_call_id
+    - name: supersedes_milestone_event_id
+      type: STRING
+      required: false
+      description: Milestone Event key of the earlier estimate or plan that this row replaces on the same leg; empty
+        for a first event
+      sensitivity: internal
+      businessName: Supersedes Milestone Event ID
+      businessDefinition: 'Makes the latest estimate unambiguous: a predicted arrival that moved is linked to the
+        one it replaced, so no one reads two ETAs as current.'
+      validationRules:
+      - type: regex
+        constraint: ^MEV-[0-9]{4}-[0-9]{9}$
+        message: Value must match pattern ^MEV-[0-9]{4}-[0-9]{9}$
+      labels:
+        example: MEV-2026-000412770
+        synonyms: replaces; prior milestone; superseded event
+    - name: latest_version_flag
+      type: BOOLEAN
+      required: true
+      description: True where this is the current row for the leg and milestone, not superseded by a later estimate
+      sensitivity: none
+      businessName: Latest Version Flag
+      businessDefinition: Filters the view to the current picture of each leg. Older estimates stay for audit and
+        for measuring how far ETAs moved.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current flag; latest flag
+    - name: customer_milestone_flag
+      type: BOOLEAN
+      required: true
+      description: True where the event code is a customer milestone in the Transport Event Code List (DP402)
+      sensitivity: none
+      businessName: Customer Milestone Flag
+      businessDefinition: Decides which events the customer sees in its tracking page, so internal steps never appear
+        as customer milestones.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: customer milestone; visible milestone
+    - name: recorded_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the group recorded this milestone row in the timeline
+      sensitivity: internal
+      businessName: Recorded At
+      businessDefinition: Shows when the group knew of a milestone, which decides whether a customer was told on
+        time.
+      labels:
+        example: '2026-12-09T06:52:00Z'
+        synonyms: recorded time; conformed time
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: shipment_milestone_events_key_unique
+        type: uniqueness
+        selector: milestone_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (milestone_event_id) must be unique per record.
+      - id: shipment_milestone_events_required_complete
+        type: completeness
+        selector: shipment_leg_id,shipment_id,event_code_version_id,event_classifier_code,event_at,latest_version_flag,customer_milestone_flag,recorded_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: shipment_milestone_events_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: shipment_milestone_events_milestone_event_id_valid
+        type: valid_values
+        selector: milestone_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MEV-[0-9]{4}-[0-9]{9}$.
+      - id: shipment_milestone_events_shipment_leg_id_valid
+        type: valid_values
+        selector: shipment_leg_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LEG-[0-9]{8}-[0-9]{2}$.
+      - id: shipment_milestone_events_shipment_id_valid
+        type: valid_values
+        selector: shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SHP-[0-9]{8}$.
+      - id: shipment_milestone_events_event_code_version_id_valid
+        type: valid_values
+        selector: event_code_version_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TEC-[0-9]{4}-[0-9]{2}$.
+      - id: shipment_milestone_events_event_classifier_code_valid
+        type: valid_values
+        selector: event_classifier_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PLN, EST, ACT, REQ.'
+      - id: shipment_milestone_events_location_id_valid
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{6}$.
+      - id: shipment_milestone_events_source_transport_event_id_valid
+        type: valid_values
+        selector: source_transport_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TEV-[0-9]{9}$.
+      - id: shipment_milestone_events_port_call_id_valid
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PC-[0-9]{4}-[0-9]{7}$.
+      - id: shipment_milestone_events_supersedes_milestone_event_id_valid
+        type: valid_values
+        selector: supersedes_milestone_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^MEV-[0-9]{4}-[0-9]{9}$.
+      - id: shipment_milestone_events_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: shipment_milestone_events_shipment_leg_id_ref
+        type: valid_values
+        selector: shipment_leg_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null shipment_leg_id must exist in Shipment Leg Register (DP180).
+      - id: shipment_milestone_events_shipment_id_ref
+        type: valid_values
+        selector: shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null shipment_id must exist in Shipment Master (DP179).
+      - id: shipment_milestone_events_event_code_version_id_ref
+        type: valid_values
+        selector: event_code_version_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null event_code_version_id must exist in Transport Event Code List (DP402).
+      - id: shipment_milestone_events_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Location Register (DP399).
+      - id: shipment_milestone_events_source_transport_event_id_ref
+        type: valid_values
+        selector: source_transport_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null source_transport_event_id must exist in Transport Event Stream (DP182).
+      - id: shipment_milestone_events_equipment_event_id_ref
+        type: valid_values
+        selector: equipment_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null equipment_event_id must exist in Container Event Stream (DP085).
+      - id: shipment_milestone_events_port_call_id_ref
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null port_call_id must exist in Port Call Register (DP126).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-shipments
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-control-tower-analysts
+      - group:sl-customer-service-agents
+      - group:sl-forwarding-operators
+      - group:sl-port-operations-managers
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-shipments_visibility-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: One de-duplicated, ordered event timeline for every shipment leg within the Shipments,
+        Documents and Visibility domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: shipment_milestone_events_semantic_model
+    description: 'Business semantics of Shipment Milestone Events (DP189) for analysts, BI tools and AI agents.
+      Grain: One row per milestone event per shipment leg, after de-duplication and ordering, with superseded estimates
+      kept and flagged Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_at
+    entities:
+    - name: milestone_event_id
+      type: primary
+      expr: milestone_event_id
+      description: Primary key. One row per milestone event per shipment leg, after de-duplication and ordering,
+        with superseded estimates kept and flagged
+    - name: shipment_leg_id
+      type: foreign
+      expr: shipment_leg_id
+      description: References Shipment Leg Register (DP180); joins to its primary entity of the same name. Shipment
+        Leg Register (DP180) key of the leg the milestone belongs to
+    - name: shipment_id
+      type: foreign
+      expr: shipment_id
+      description: References Shipment Master (DP179); joins to its primary entity of the same name. Shipment Master
+        (DP179) key of the shipment the leg serves
+    - name: event_code_version_id
+      type: foreign
+      expr: event_code_version_id
+      description: References Transport Event Code List (DP402); joins to its primary entity of the same name. Transport
+        Event Code List (DP402) version of the milestone's code, the stable meaning of the event
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Location
+        Register (DP399) key of the place of the milestone, where the event has one
+    - name: source_transport_event_id
+      type: foreign
+      expr: source_transport_event_id
+      description: References Transport Event Stream (DP182); joins to its primary entity of the same name. Transport
+        Event Stream (DP182) key of the raw event the milestone was built from; empty for milestones built from
+        equipment events or port calls
+    - name: equipment_event_id
+      type: foreign
+      expr: equipment_event_id
+      description: References Container Event Stream (DP085); joins to its primary entity of the same name. Container
+        Event Stream (DP085) key of the equipment event the milestone was built from, for the group's own boxes
+    - name: port_call_id
+      type: foreign
+      expr: port_call_id
+      description: References Port Call Register (DP126); joins to its primary entity of the same name. Port Call
+        Register (DP126) key of the call the milestone belongs to, for vessel milestones
+    dimensions:
+    - name: event_classifier_code
+      type: categorical
+      expr: event_classifier_code
+      description: 'DCSA classifier of the milestone time: PLN planned, EST estimated, ACT actual, REQ requested
+        (port-call timestamps only)'
+    - name: event_at
+      type: time
+      expr: event_at
+      description: Time (UTC) the milestone happened or is forecast to happen, per event_classifier_code
+      typeParams:
+        timeGranularity: hour
+    - name: latest_version_flag
+      type: categorical
+      expr: latest_version_flag
+      description: True where this is the current row for the leg and milestone, not superseded by a later estimate
+    - name: customer_milestone_flag
+      type: categorical
+      expr: customer_milestone_flag
+      description: True where the event code is a customer milestone in the Transport Event Code List (DP402)
+    measures:
+    - name: milestone_count
+      description: Count of distinct milestone rows in the selection, current and superseded; filter latest_version_flag
+        for the current picture.
+      agg: count_distinct
+      expr: milestone_event_id
+      createMetric: false
+      aggTimeDimension: event_at
+    - name: leg_count
+      description: Count of distinct shipment legs with a milestone in the selection.
+      agg: count_distinct
+      expr: shipment_leg_id
+      createMetric: false
+      aggTimeDimension: event_at
+    metrics:
+    - name: current_milestone_count
+      description: 'Milestones in their current form: the basis for every live timeline.'
+      type: simple
+      measure: milestone_count
+      filter: latest_version_flag = true
+      owner: sl-shipments
+    - name: customer_milestone_count
+      description: Current milestones the customer sees in its tracking page.
+      type: simple
+      measure: milestone_count
+      filter: latest_version_flag = true AND customer_milestone_flag = true
+      owner: sl-shipments
+    - name: estimated_milestone_count
+      description: Current milestones still only estimated, which the ETA logic must still confirm.
+      type: simple
+      measure: milestone_count
+      filter: latest_version_flag = true AND event_classifier_code = 'EST'
+      owner: sl-shipments
+    - name: estimated_milestone_share
+      description: Share of current milestones that are still estimates; high values mean the timeline is forecast
+        rather than confirmed.
+      type: ratio
+      numerator: estimated_milestone_count
+      denominator: current_milestone_count
+      owner: sl-shipments
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per milestone event per shipment leg, after de-duplication and ordering, with superseded estimates
+        kept and flagged
+      ai-instructions: One row per milestone event per shipment leg. Use latest_version_flag = true for the current
+        picture; other rows are superseded estimates or plans kept for audit. Count milestones with milestone_count
+        and legs with leg_count, never sum across rows. Show only customer_milestone_flag = true events to customers.
+        event_at is UTC; event_classifier_code ACT means the event happened.
+      ai-example-questions: What is the latest estimated arrival of leg LEG-00412771-02? | Which legs of shipment
+        SHP-00412771 still have an estimated, not actual, customer milestone? | How many current customer milestones
+        were recorded for one customer's shipments this week?
+      ai-synonyms: Milestone Timeline; Shipment Event Timeline; Track and Trace Milestones; Leg Milestone Log
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp189_shipment_milestone_events.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: bronze.sl_shipments_visibility.transport_event_stream_v1
+  exposeId: transport_event_stream
+  versionConstraint: ^1.0.0
+  purpose: Transport events as the sender reported them, de-duplicated and mapped to the shared milestone vocabulary
+  tags:
+  - derivation-input
+- productId: bronze.sl_liner_network.container_event_stream_v1
+  exposeId: container_event_stream
+  versionConstraint: ^1.0.0
+  purpose: Equipment events of the group's own boxes (gate, load, discharge), read as terminal and vessel milestones
+  tags:
+  - derivation-input
+- productId: silver.sl_shipments_visibility.shipment_equipment_assignment_v1
+  exposeId: shipment_equipment_assignment
+  versionConstraint: ^1.0.0
+  purpose: Maps each container event to the shipment and leg it serves
+  tags:
+  - derivation-input
+- productId: bronze.sl_ports_terminals.port_call_register_v1
+  exposeId: port_call_register
+  versionConstraint: ^1.0.0
+  purpose: Port call timestamps (ETA, ATA, ATD) that mark arrival and departure milestones
+  tags:
+  - derivation-input
+- productId: bronze.sl_shipments_visibility.shipment_leg_register_v1
+  exposeId: shipment_leg_register
+  versionConstraint: ^1.0.0
+  purpose: Column shipment_leg_id is a foreign key into DP180, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_shipments_visibility.shipment_master_v1
+  exposeId: shipment_master
+  versionConstraint: ^1.0.0
+  purpose: Column shipment_id is a foreign key into DP179, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.transport_event_code_list_v1
+  exposeId: transport_event_code_list
+  versionConstraint: ^1.0.0
+  purpose: Column event_code_version_id is a foreign key into DP402, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: Column location_id is a foreign key into DP399, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_shipments_visibility.shipment_exception_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_shipments_visibility.shipment_control_tower_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_shipments_visibility.shipment_leg_predicted_arrival_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_shipments_visibility.shipment_on_time_performance_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_shipments_visibility.transport_document_fraud_score_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_customs_trade.ics2_filing_quality_score_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.carrier_performance_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_rail_intermodal.modal_shift_performance_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_shipments_visibility.transport_event_stream_v1
+    exposeId: transport_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_liner_network.container_event_stream_v1
+    exposeId: container_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_shipments_visibility.shipment_equipment_assignment_v1
+    exposeId: shipment_equipment_assignment
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_ports_terminals.port_call_register_v1
+    exposeId: port_call_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_shipments_visibility.shipment_leg_register_v1
+    exposeId: shipment_leg_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_shipments_visibility.shipment_master_v1
+    exposeId: shipment_master
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.transport_event_code_list_v1
+    exposeId: transport_event_code_list
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Transport event stream (DP182), container equipment events of the group's own boxes, port
+      call register, joined in dbt hourly
+    taxonomy-lineage: DP182, DP085, DP126, DP180, DP187, DP402 -> DP189 -> DP188, DP195, DP196, DP220; also read
+      by DP197, DP199, DP246, DP302
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-shipments
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp189_shipment_milestone_events.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp189_shipment_milestone_events.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-control-tower-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customer-service-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-forwarding-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-port-operations-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-shipments_visibility-pipeline
+    permissions:
+    - write
+    - insert
+    - update

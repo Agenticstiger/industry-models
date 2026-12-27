@@ -1,0 +1,749 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP016 | Customer and Party
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.customer.customer_account_hierarchy (Delta)
+# Lineage   : DP001 (parent links, type and status) and DP002 (top account holder) -> DP016 -> group credit and consolidated business billing roll-ups; also read by DP162
+# Grain     : One row per account in a customer account hierarchy (an account with a parent or a child in DP001) and each of its ancestors, the account itself at depth 0 (a closure table), at the current state of the parent links; stand-alone accounts are left out.
+# Standards : TM Forum TMF666 Account Management; TM Forum SID Customer
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_customer.customer_account_hierarchy_v1
+name: Customer Account Hierarchy
+description: 'The closure table of the business customer account hierarchies: one row for each account in a hierarchy
+  and for each of its ancestors up to the top account of its group. Each row gives the depth, the top account and
+  its customer, the account''s place in the tree, the ancestor''s account type and status, the account path, and
+  a flag where the source links loop. It is rebuilt daily from the current parent links in the Customer Account
+  Register (TMF666 AccountRelationship).'
+domain: Customer and Party
+tags:
+- telecom
+- silver
+- domain-aggregated
+- customer
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp016
+  taxonomy-domain: customer
+  industry: telecom
+  layer: silver
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: tc-customer
+  business-value: Without it group, division and cost-centre bills and group credit limits each walk the account
+    tree again, a closed ancestor still heads live accounts unseen, and a loop in the source links goes unnoticed
+    until an invoice is duplicated.
+  grain: One row per account in a customer account hierarchy (an account with a parent or a child in DP001) and
+    each of its ancestors, the account itself at depth 0 (a closure table), at the current state of the parent links;
+    stand-alone accounts are left out.
+  consumers: billing-operations, revenue-assurance-analysts, customer-operations
+  generated-by: industry-models
+  standards: TM Forum TMF666 Account Management; TM Forum SID Customer
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-customer
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-customer'
+    oncall: tc-customer-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Customer and Party
+    subdomain: Customers, Accounts and Brands
+    businessCapability: a flattened closure of every business account hierarchy for group billing and credit roll-ups
+    valueStream: Customer
+exposes:
+- exposeId: customer_account_hierarchy
+  title: Customer Account Hierarchy
+  description: 'Without it group, division and cost-centre bills and group credit limits each walk the account tree
+    again, a closed ancestor still heads live accounts unseen, and a loop in the source links goes unnoticed until
+    an invoice is duplicated. Grain: One row per account in a customer account hierarchy (an account with a parent
+    or a child in DP001) and each of its ancestors, the account itself at depth 0 (a closure table), at the current
+    state of the parent links; stand-alone accounts are left out.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - customer
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: customer
+      table: customer_account_hierarchy
+      region: eu-central-1
+      partitionBy:
+      - valid_from
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: account_hierarchy_link_id
+      type: STRING
+      required: true
+      description: Link key for one account and one of its ancestors (format AHL-nnnnnnnnnn), assigned by the daily
+        build and stable while the link stands
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Account Hierarchy Link ID
+      businessDefinition: The reference a group billing or credit query cites for one ancestor link; a new key is
+        issued only when a link is genuinely new.
+      validationRules:
+      - type: regex
+        constraint: ^AHL-[0-9]{10}$
+        message: Value must match pattern ^AHL-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: AHL-0004127881
+        synonyms: link key; closure row key
+    - name: customer_account_id
+      type: STRING
+      required: true
+      description: Customer Account Register (DP001) key of the descendant account, the one whose ancestors are
+        listed
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Customer Account ID
+      businessDefinition: The account whose bills and limits roll up to each ancestor; it appears once per ancestor,
+        so a roll-up joins on one ancestor at a time and never sums the same bill twice.
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00081234
+        synonyms: account key; descendant account
+        references: bronze.tc_customer.customer_account_register_v1.customer_account_id
+    - name: ancestor_customer_account_id
+      type: STRING
+      required: true
+      description: Customer Account Register (DP001) key of an ancestor account; equal to customer_account_id on
+        the depth 0 row
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Ancestor Customer Account ID
+      businessDefinition: The account at this level above the descendant, the join a group or division total and
+        a group credit limit roll up along.
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00080001
+        synonyms: parent account key; ancestor key
+        references: bronze.tc_customer.customer_account_register_v1.customer_account_id
+    - name: depth
+      type: INTEGER
+      required: true
+      description: Number of levels between the descendant and the ancestor; 0 for the account itself, 1 for its
+        parent, and so on up to the top
+      sensitivity: internal
+      businessName: Depth
+      businessDefinition: Separates the account from its direct parent and from the group top, so a division's total
+        is read at depth 1 and the group's at the top depth.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: depth counts levels between the two accounts and is zero or more
+      labels:
+        example: '2'
+        synonyms: level; hierarchy depth
+    - name: top_customer_account_id
+      type: STRING
+      required: true
+      description: Customer Account Register (DP001) key of the top account of the hierarchy the descendant sits
+        in
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Top Customer Account ID
+      businessDefinition: Groups every account under one top account, the level at which a group's credit limit
+        and consolidated bill are set and reviewed.
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00080001
+        synonyms: group top account; root account
+        references: bronze.tc_customer.customer_account_register_v1.customer_account_id
+    - name: top_customer_id
+      type: STRING
+      required: true
+      description: Customer Register (DP002) key of the customer that holds the top account
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Top Customer ID
+      businessDefinition: Names the business that pays for the group, the party the credit, dunning and account
+        team contact.
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-CUS-00009001
+        synonyms: group customer; holding customer
+        references: bronze.tc_customer.customer_register_v1.customer_id
+    - name: node_role
+      type: STRING
+      required: true
+      description: 'Place of the descendant account in its tree, derived from the parent links: GROUP_TOP (no parent),
+        DIVISION (one level below the top, with children), CUSTOMER_COST_CENTRE (deeper, with children) or BILLING_LEAF
+        (no children)'
+      sensitivity: internal
+      businessName: Node Role
+      businessDefinition: 'Tells the account team which level it is working at: the group top holds the group credit
+        limit, divisions and cost centres group accounts, and billing leaves are the accounts lines bill to.'
+      validationRules:
+      - type: enum
+        constraint: GROUP_TOP,DIVISION,CUSTOMER_COST_CENTRE,BILLING_LEAF
+        message: 'Value must be one of: GROUP_TOP, DIVISION, CUSTOMER_COST_CENTRE, BILLING_LEAF'
+      tags:
+      - dimension
+      labels:
+        example: CUSTOMER_COST_CENTRE
+        synonyms: hierarchy role; node type
+    - name: ancestor_account_type
+      type: STRING
+      required: true
+      description: 'DP001 account_type of the ancestor on its current version: BILLING, PREPAID, CONVERGED_BILLING,
+        HIERARCHY_NODE or SETTLEMENT (the DP001 list unchanged)'
+      sensitivity: internal
+      businessName: Ancestor Account Type
+      businessDefinition: A billed ancestor (BILLING or CONVERGED_BILLING) is where a group bill can consolidate;
+        a HIERARCHY_NODE carries no charges and only groups accounts for reporting and credit.
+      validationRules:
+      - type: enum
+        constraint: BILLING,PREPAID,CONVERGED_BILLING,HIERARCHY_NODE,SETTLEMENT
+        message: 'Value must be one of: BILLING, PREPAID, CONVERGED_BILLING, HIERARCHY_NODE, SETTLEMENT'
+      tags:
+      - dimension
+      labels:
+        example: HIERARCHY_NODE
+        synonyms: ancestor type; parent account type
+    - name: ancestor_account_status
+      type: STRING
+      required: true
+      description: DP001 account_status of the ancestor on its current version (the DP001 list unchanged)
+      sensitivity: internal
+      businessName: Ancestor Account Status
+      businessDefinition: 'A CLOSED or WRITTEN_OFF ancestor above a live account means the group structure is stale:
+        group bills and limits stop rolling up until the hierarchy is repaired.'
+      validationRules:
+      - type: enum
+        constraint: PENDING,ACTIVE,SUSPENDED,CLOSING,CLOSED,WRITTEN_OFF
+        message: 'Value must be one of: PENDING, ACTIVE, SUSPENDED, CLOSING, CLOSED, WRITTEN_OFF'
+      tags:
+      - dimension
+      labels:
+        example: ACTIVE
+        synonyms: ancestor status; parent account status
+    - name: hierarchy_path
+      type: STRING
+      required: true
+      description: Customer account keys from the top account down to the descendant, separated by ' > '
+      sensitivity: pii
+      businessName: Hierarchy Path
+      businessDefinition: Shows the whole chain of the group in one value, so a reviewer sees where an account sits
+        without a recursive query.
+      labels:
+        example: TEL-ACC-00080001 > TEL-ACC-00080410 > TEL-ACC-00081234
+        synonyms: account path; hierarchy chain
+    - name: valid_from
+      type: DATE
+      required: true
+      description: First calendar day (the DP001 record_date) since which the account's current parent chain up
+        to this ancestor has held; the business as-of date and the partition key
+      sensitivity: internal
+      businessName: Valid From
+      businessDefinition: Shows how long the account has sat under this ancestor, so a group restructuring is seen
+        in a credit review; the table holds today's tree only, and past trees are rebuilt from DP001 versions.
+      tags:
+      - time-dimension
+      labels:
+        example: '2025-07-01'
+        synonyms: link start date; as of date
+    - name: cycle_detected_flag
+      type: BOOLEAN
+      required: true
+      description: True where the source parent links form a loop, so the walk to the top was cut and the path is
+        incomplete
+      sensitivity: internal
+      businessName: Cycle Detected Flag
+      businessDefinition: Marks hierarchies that need a data repair before any group roll-up is trusted, because
+        a loop would double-count the accounts inside it.
+      labels:
+        example: 'false'
+        synonyms: loop flag; data quality flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: customer_account_hierarchy_key_unique
+        type: uniqueness
+        selector: account_hierarchy_link_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (account_hierarchy_link_id) must be unique per record.
+      - id: customer_account_hierarchy_required_complete
+        type: completeness
+        selector: customer_account_id,ancestor_customer_account_id,depth,top_customer_account_id,top_customer_id,node_role,ancestor_account_type,ancestor_account_status,hierarchy_path,valid_from,cycle_detected_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: customer_account_hierarchy_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: customer_account_hierarchy_account_hierarchy_link_id_valid
+        type: valid_values
+        selector: account_hierarchy_link_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AHL-[0-9]{10}$.
+      - id: customer_account_hierarchy_node_role_valid
+        type: valid_values
+        selector: node_role
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: GROUP_TOP, DIVISION, CUSTOMER_COST_CENTRE, BILLING_LEAF.'
+      - id: customer_account_hierarchy_ancestor_account_type_valid
+        type: valid_values
+        selector: ancestor_account_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: BILLING, PREPAID, CONVERGED_BILLING, HIERARCHY_NODE, SETTLEMENT.'
+      - id: customer_account_hierarchy_ancestor_account_status_valid
+        type: valid_values
+        selector: ancestor_account_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PENDING, ACTIVE, SUSPENDED, CLOSING, CLOSED, WRITTEN_OFF.'
+      - id: customer_account_hierarchy_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: customer_account_hierarchy_customer_account_id_ref
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_account_id must exist in Customer Account Register (DP001).
+      - id: customer_account_hierarchy_ancestor_customer_account_id_ref
+        type: valid_values
+        selector: ancestor_customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null ancestor_customer_account_id must exist in Customer Account Register (DP001).
+      - id: customer_account_hierarchy_top_customer_account_id_ref
+        type: valid_values
+        selector: top_customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null top_customer_account_id must exist in Customer Account Register (DP001).
+      - id: customer_account_hierarchy_top_customer_id_ref
+        type: valid_values
+        selector: top_customer_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null top_customer_id must exist in Customer Register (DP002).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-customer
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-billing-operations
+      - group:tc-revenue-assurance-analysts
+      - group:tc-customer-operations
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-customer-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - customer_account_id
+        - ancestor_customer_account_id
+        - top_customer_account_id
+        - top_customer_id
+        - hierarchy_path
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-revenue-assurance-analysts
+        columns:
+        - customer_account_id
+        - ancestor_customer_account_id
+        - top_customer_account_id
+        - top_customer_id
+        - hierarchy_path
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: A flattened closure of every business account hierarchy for group billing and credit roll-ups
+        within the Customer and Party domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: customer_account_hierarchy_semantic_model
+    description: 'Business semantics of Customer Account Hierarchy (DP016) for analysts, BI tools and AI agents.
+      Grain: One row per account in a customer account hierarchy (an account with a parent or a child in DP001)
+      and each of its ancestors, the account itself at depth 0 (a closure table), at the current state of the parent
+      links; stand-alone accounts are left out. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: valid_from
+    entities:
+    - name: account_hierarchy_link_id
+      type: primary
+      expr: account_hierarchy_link_id
+      description: Primary key. One row per account in a customer account hierarchy (an account with a parent or
+        a child in DP001) and each of its ancestors, the account itself at depth 0 (a closure table), at the current
+        state of the parent links; stand-alone accounts are left out.
+    - name: customer_account_id
+      type: foreign
+      expr: customer_account_id
+      description: References Customer Account Register (DP001); joins to its primary entity of the same name. Customer
+        Account Register (DP001) key of the descendant account, the one whose ancestors are listed
+    - name: ancestor_customer_account_id
+      type: foreign
+      expr: ancestor_customer_account_id
+      description: References Customer Account Register (DP001); joins to its primary entity of the same name. Customer
+        Account Register (DP001) key of an ancestor account; equal to customer_account_id on the depth 0 row
+    - name: top_customer_account_id
+      type: foreign
+      expr: top_customer_account_id
+      description: References Customer Account Register (DP001); joins to its primary entity of the same name. Customer
+        Account Register (DP001) key of the top account of the hierarchy the descendant sits in
+    - name: top_customer_id
+      type: foreign
+      expr: top_customer_id
+      description: References Customer Register (DP002); joins to its primary entity of the same name. Customer
+        Register (DP002) key of the customer that holds the top account
+    dimensions:
+    - name: node_role
+      type: categorical
+      expr: node_role
+      description: 'Place of the descendant account in its tree, derived from the parent links: GROUP_TOP (no parent),
+        DIVISION (one level below the top, with children), CUSTOMER_COST_CENTRE (deeper, with children) or BILLING_LEAF
+        (no children)'
+    - name: ancestor_account_type
+      type: categorical
+      expr: ancestor_account_type
+      description: 'DP001 account_type of the ancestor on its current version: BILLING, PREPAID, CONVERGED_BILLING,
+        HIERARCHY_NODE or SETTLEMENT (the DP001 list unchanged)'
+    - name: ancestor_account_status
+      type: categorical
+      expr: ancestor_account_status
+      description: DP001 account_status of the ancestor on its current version (the DP001 list unchanged)
+    - name: valid_from
+      type: time
+      expr: valid_from
+      description: First calendar day (the DP001 record_date) since which the account's current parent chain up
+        to this ancestor has held; the business as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: link_count
+      description: Count of distinct account-to-ancestor links, including each account's own depth 0 link.
+      agg: count_distinct
+      expr: account_hierarchy_link_id
+      createMetric: false
+      aggTimeDimension: valid_from
+    - name: account_count
+      description: Count of distinct accounts; filter depth = 0 so each account is counted once, not once per ancestor.
+      agg: count_distinct
+      expr: customer_account_id
+      createMetric: false
+      aggTimeDimension: valid_from
+    - name: group_count
+      description: Count of distinct account hierarchies (business groups), one per top account.
+      agg: count_distinct
+      expr: top_customer_account_id
+      createMetric: false
+      aggTimeDimension: valid_from
+    metrics:
+    - name: hierarchy_account_count
+      description: Accounts that sit in a business account hierarchy today, each counted once on its own depth 0
+        row.
+      type: simple
+      measure: account_count
+      filter: depth = 0
+      owner: tc-customer
+    - name: group_hierarchy_count
+      description: Business groups billed or credit-managed through an account hierarchy, one per top account; the
+        reach of consolidated business billing.
+      type: simple
+      measure: group_count
+      filter: depth = 0
+      owner: tc-customer
+    - name: cycle_flagged_account_count
+      description: Accounts whose parent links loop and need a data repair before any group roll-up is trusted.
+      type: simple
+      measure: account_count
+      filter: depth = 0 AND cycle_detected_flag = true
+      owner: tc-customer
+    - name: stale_ancestor_link_count
+      description: Ancestor links that run through a closed or written-off account; each one is a hierarchy to repair
+        before the next group bill.
+      type: simple
+      measure: link_count
+      filter: depth > 0 AND ancestor_account_status IN ('CLOSED', 'WRITTEN_OFF')
+      owner: tc-customer
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per account in a customer account hierarchy (an account with a parent or a child in DP001)
+        and each of its ancestors, the account itself at depth 0 (a closure table), at the current state of the
+        parent links; stand-alone accounts are left out.
+      ai-instructions: 'Current state only: one row per account in a hierarchy and each of its ancestors. Count
+        accounts with depth = 0, never rows, and groups by top_customer_account_id. Roll amounts up one ancestor
+        at a time; never add an amount across the ancestors of one account. Repair rows with cycle_detected_flag
+        = true before any roll-up. Account keys are personal data: answer with counts.'
+      ai-example-questions: How many customer accounts sit inside a business group hierarchy today, by node role?
+        | How many group hierarchies have a loop or a closed ancestor to repair? | Which top accounts head the largest
+        groups by number of billing leaf accounts?
+      ai-synonyms: Account Hierarchy Closure; Group Billing Tree; Account Ancestor Table; Consolidated Billing Hierarchy
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp016_customer_account_hierarchy.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: bronze.tc_customer.customer_account_register_v1
+  exposeId: customer_account_register
+  versionConstraint: ^1.0.0
+  purpose: 'Current versions: parent_customer_account_id walked from each account up to its top account, and the
+    account type and status of every ancestor.'
+  tags:
+  - derivation-input
+- productId: bronze.tc_customer.customer_register_v1
+  exposeId: customer_register
+  versionConstraint: ^1.0.0
+  purpose: Column top_customer_id is a foreign key into DP002, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_billing_revenue.business_billing_hierarchy_roll_up_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_customer.customer_account_register_v1
+    exposeId: customer_account_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_customer.customer_register_v1
+    exposeId: customer_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived daily from the Customer Account Register (DP001) and the Customer Register (DP002)
+    taxonomy-lineage: DP001 (parent links, type and status) and DP002 (top account holder) -> DP016 -> group credit
+      and consolidated business billing roll-ups; also read by DP162
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-customer
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp016_customer_account_hierarchy.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp016_customer_account_hierarchy.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-customer-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-customer-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: customer_account_hierarchy
+    rules:
+    - id: account_hierarchy_self_link_per_account
+      type: accuracy
+      selector: customer_account_id,ancestor_customer_account_id,depth
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Every customer_account_id has exactly one depth 0 row whose ancestor_customer_account_id is itself,
+        so each account appears in the closure at its own level once.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: customer_account_id (STRING), ancestor_customer_account_id
+        (STRING)'

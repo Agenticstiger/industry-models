@@ -1,0 +1,330 @@
+{
+ "ref": "DP299",
+ "name": "Patient Coverage Verification Event",
+ "layer": "bronze",
+ "schema_name": "revenue",
+ "table": "patient_coverage_verification_event",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Charging, Billing and Claims",
+ "capability": "verifying a patient's coverage with the funder before care is billed",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per coverage or eligibility check the health system makes with a funder for a patient (at booking, pre-admission, arrival, during a stay or before billing), with the funder's final response, the coverage type confirmed, the co-payment exemption and the request and response times; published once the funder answers or the gateway times out, append-only, so a repeat check is a new row.",
+ "description": "Every coverage or eligibility check that registration and billing staff, or the patient administration system itself, make with a funder: patient and encounter, funder asked, member number quoted, stage and channel, service date, and the answer (outcome, cover in force, coverage type, co-payment exemption, error code). It is the provider's evidence that entitlement was checked (FHIR CoverageEligibilityRequest and Response), read by invoicing (DP311) and denial root-cause work (DP302).",
+ "business_value": "Without a recorded check, registration cannot show it verified cover before care, eligibility denials are appealed without evidence, patients insured elsewhere are billed to the wrong funder, and repeated registration errors are never traced to the stage or channel that made them.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "patient-administration",
+  "revenue-cycle-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration",
+  "revenue-cycle-teams"
+ ],
+ "restricted_readers": [
+  "patient-administration",
+  "revenue-cycle-teams"
+ ],
+ "masking": [
+  {
+   "column": "payer_member_number",
+   "strategy": "tokenize"
+  }
+ ],
+ "standards": [
+  "HL7 FHIR R5 CoverageEligibilityRequest",
+  "HL7 FHIR R5 CoverageEligibilityResponse",
+  "Regulation (EC) No 987/2009 Article 25",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.pas.coverage-check.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Patient administration system eligibility gateway: check requests and funder responses (online eligibility services, batch files, payer portals, calls and requests to competent institutions) as events over Redpanda",
+ "taxonomy_lineage": "PAS eligibility gateway -> DP299 -> DP302, DP311; also read by DP317",
+ "sectors": [
+  "hospitals",
+  "outpatient",
+  "emergency"
+ ],
+ "partition_by": [
+  "check_date"
+ ],
+ "columns": [
+  {
+   "name": "coverage_check_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CVC-[0-9]{11}$",
+   "desc": "Identifier of one coverage check, assigned by the eligibility gateway when the request is sent (FHIR CoverageEligibilityRequest.identifier); the response joins its request on it",
+   "bd": "Lets an eligibility denial be answered with the check that was made: which funder was asked, when and what it said. A repeat check gets a new id, so every answer stays on record.",
+   "example": "CVC-00041877215",
+   "syn": "eligibility check id; coverage verification id; eligibility request number"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient whose coverage was checked (FHIR CoverageEligibilityRequest.patient)",
+   "bd": "Ties every check to one person, so registration sees the patient's earlier answers and billing uses the latest confirmed funder; personal data, read only by registration and billing staff.",
+   "example": "PT-0004823117",
+   "syn": "patient number; enterprise patient id"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the admission, attendance or visit the check was made for, a planned encounter at booking; null when no encounter exists yet",
+   "bd": "Links the answer to the episode that will be billed, so the invoice goes to the funder confirmed for that stay and a later denial is matched to the check made for it.",
+   "example": "EN-20261030417",
+   "syn": "visit id; admission number; encounter number"
+  },
+  {
+   "name": "payer_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the funder asked: a statutory fund, a private insurer or a foreign competent institution (FHIR CoverageEligibilityRequest.insurer)",
+   "bd": "Says which funder confirmed or refused cover; foreign institutions are DP006 rows with their country and EESSI id, so cross-border patients are told apart by the funder's country.",
+   "example": "ORG-000158",
+   "syn": "funder; insurer; payer"
+  },
+  {
+   "name": "payer_member_number",
+   "type": "STRING",
+   "sens": "restricted",
+   "desc": "Member or insurance number the check quoted for the patient, read from the insurance card or entitlement document or keyed; a plain attribute, tokenised for every reader, never a join key",
+   "bd": "The funder's reference for the person, quoted again on the invoice and claim; a wrong or outdated number is a common cause of eligibility denials, so it is corrected at registration.",
+   "example": "IN-8812047731",
+   "syn": "insurance number; member number; statutory insurance number"
+  },
+  {
+   "name": "check_stage",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BOOKING",
+    "PRE_ADMISSION",
+    "ARRIVAL",
+    "DURING_STAY",
+    "PRE_BILLING"
+   ],
+   "desc": "Point of the patient journey the check was made at: BOOKING, PRE_ADMISSION assessment, ARRIVAL registration, DURING_STAY (long stay or new benefit period) or PRE_BILLING",
+   "bd": "BOOKING and PRE_ADMISSION checks leave time to fix a refusal before care, ARRIVAL checks catch changes since booking, and PRE_BILLING checks stop a claim to a funder that no longer covers.",
+   "example": "ARRIVAL",
+   "syn": "check point; verification stage"
+  },
+  {
+   "name": "check_channel",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ONLINE_SERVICE",
+    "BATCH_FILE",
+    "PAYER_PORTAL",
+    "TELEPHONE",
+    "INSTITUTION_REQUEST"
+   ],
+   "desc": "How the funder was asked: real-time ONLINE_SERVICE, BATCH_FILE, PAYER_PORTAL look-up, TELEPHONE, or INSTITUTION_REQUEST to a foreign competent institution via the local one (987/2009 Art 25)",
+   "bd": "Manual channels (portal, telephone, institution request) take longer and leave weaker evidence; their share by stage shows where an online check would prevent denials and save staff time.",
+   "example": "ONLINE_SERVICE",
+   "syn": "verification channel; check method"
+  },
+  {
+   "name": "check_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar date the check was requested, in the health system's time zone; the time dimension and the partition key",
+   "bd": "Counts checks by the day they were made; set against service_date it shows whether cover was checked before care or only afterwards, when a refusal can no longer be acted on.",
+   "example": "2026-11-04",
+   "syn": "check date; verification date"
+  },
+  {
+   "name": "requested_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the check request was sent to the funder (FHIR CoverageEligibilityRequest.created)",
+   "bd": "Starts the funder's response clock and orders repeat checks for one encounter, so billing takes the latest answer given before the invoice was raised.",
+   "example": "2026-11-04T07:42:18Z",
+   "syn": "request time; sent at"
+  },
+  {
+   "name": "responded_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the funder's response was received (FHIR CoverageEligibilityResponse.created); null when no response came before the gateway's timeout",
+   "bd": "Measures the funder's answer time; a null marks a check that was never answered, so the patient was registered on unverified cover and needs a recheck before billing.",
+   "example": "2026-11-04T07:42:21Z",
+   "syn": "response time; answered at"
+  },
+  {
+   "name": "service_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Date of service the coverage was asked for (FHIR CoverageEligibilityRequest.serviced[x]); the planned admission or appointment date for checks at booking",
+   "bd": "Cover is confirmed for a date: a booking check for a date past the coverage end, or a check made after the service, explains a later eligibility denial.",
+   "example": "2026-11-12",
+   "syn": "date of service; serviced date"
+  },
+  {
+   "name": "eligibility_response_outcome",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "QUEUED",
+    "COMPLETE",
+    "ERROR",
+    "PARTIAL"
+   ],
+   "desc": "Processing outcome the funder returned (FHIR CoverageEligibilityResponse.outcome, RemittanceOutcome codes in upper snake case); null when no response arrived",
+   "bd": "COMPLETE: processed in full; PARTIAL: in part; QUEUED: the funder deferred and no answer came before the timeout; ERROR: refused, usually for wrong patient or member details to correct.",
+   "example": "COMPLETE",
+   "syn": "eligibility outcome; response outcome"
+  },
+  {
+   "name": "coverage_in_force_flag",
+   "type": "BOOLEAN",
+   "sens": "internal",
+   "desc": "True when the funder confirmed coverage in force on the service date, false when it reported none (FHIR CoverageEligibilityResponse.insurance.inforce); null when not answered",
+   "bd": "The answer billing needs: false means the bill goes to another funder, to the patient, or against a document such as an EHIC; acting on it before care prevents an eligibility denial.",
+   "example": "true",
+   "syn": "coverage active; cover in force"
+  },
+  {
+   "name": "coverage_type",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "STATUTORY_HEALTH",
+    "STATUTORY_LONG_TERM_CARE",
+    "SUPPLEMENTARY",
+    "SUBSTITUTIVE_PRIVATE",
+    "S1_REGISTRATION"
+   ],
+   "desc": "Type of the coverage the funder confirmed, on the DP324 list (STATUTORY_HEALTH, STATUTORY_LONG_TERM_CARE, SUPPLEMENTARY, SUBSTITUTIVE_PRIVATE, S1_REGISTRATION); null when none is in force",
+   "bd": "Routes the bill: statutory health or long-term care cover to the fund, supplementary cover for extras, substitutive private cover to the insurer, an S1 registration to the local fund that holds it.",
+   "example": "STATUTORY_HEALTH",
+   "syn": "coverage class; insurance type"
+  },
+  {
+   "name": "cost_sharing_exemption_flag",
+   "type": "BOOLEAN",
+   "sens": "phi",
+   "desc": "True when the funder reported the patient exempt from co-payments on the service date, as DP324 names it; null when the response carried no exemption status",
+   "bd": "Stops the desk charging a co-payment the patient does not owe; an exemption can follow from a chronic illness or a pregnancy, so on a patient's row it is health data.",
+   "example": "false",
+   "syn": "co-payment exemption; cost-sharing exempt"
+  },
+  {
+   "name": "response_error_code",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Error or refusal code the funder returned when the check failed or cover was refused (FHIR CoverageEligibilityResponse.error.code), in the funder's or national code list; null otherwise",
+   "bd": "Explains a failed or negative check, such as an unknown member number or an ended membership, so registration fixes the cause before the same error reaches the claim.",
+   "example": "E2041",
+   "syn": "eligibility error code; refusal code"
+  }
+ ],
+ "measures": [
+  {
+   "name": "check_count",
+   "agg": "count_distinct",
+   "expr": "coverage_check_id",
+   "desc": "Count of distinct coverage checks in the selection; repeat checks for one encounter count separately."
+  },
+  {
+   "name": "checked_encounter_count",
+   "agg": "count_distinct",
+   "expr": "encounter_id",
+   "desc": "Count of distinct encounters with at least one coverage check in the selection."
+  },
+  {
+   "name": "checked_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct patients with at least one coverage check in the selection."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unconfirmed_check_count",
+   "type": "simple",
+   "measure": "check_count",
+   "filter": "coverage_in_force_flag = false OR coverage_in_force_flag IS NULL",
+   "desc": "Checks that did not confirm cover in force (a negative answer, an error or no response); each is a patient who may be billed to the wrong funder unless rechecked."
+  },
+  {
+   "name": "unconfirmed_check_share",
+   "type": "ratio",
+   "numerator": "unconfirmed_check_count",
+   "denominator": "check_count",
+   "desc": "Share of checks that did not confirm cover in force, by stage, channel or funder; the leading indicator of eligibility denials."
+  },
+  {
+   "name": "unanswered_check_count",
+   "type": "simple",
+   "measure": "check_count",
+   "filter": "responded_at IS NULL",
+   "desc": "Checks the funder never answered before the gateway's timeout; a spike for one funder or channel is an outage that leaves patients registered on unverified cover."
+  },
+  {
+   "name": "post_service_check_count",
+   "type": "simple",
+   "measure": "check_count",
+   "filter": "check_date > service_date",
+   "desc": "Checks made only after the date of service, too late to act on a refusal before care; by stage it shows where verification comes late."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "patient_coverage_verification_event_response_consistent",
+   "type": "accuracy",
+   "selector": "requested_at,responded_at,eligibility_response_outcome,coverage_in_force_flag,coverage_type",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "eligibility_response_outcome is null exactly when responded_at is null, responded_at is not before requested_at, and coverage_type is set only when coverage_in_force_flag is true; otherwise an unanswered check is read as confirmed cover."
+  },
+  {
+   "id": "patient_coverage_verification_event_online_answered",
+   "type": "completeness",
+   "selector": "check_channel,check_date,responded_at",
+   "threshold": 0.95,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "Each day at least 95% of ONLINE_SERVICE checks receive a response; a drop means a funder's eligibility service or the gateway is down and patients are being registered on unverified cover."
+  }
+ ],
+ "ai_instructions": "Append-only: one row per check, and a repeat check is a new row; count with count distinct coverage_check_id, and per encounter use the latest answer before billing. A null responded_at means no answer, never confirmed cover. patient_id, payer_member_number and the exemption flag are personal or health data: answer with counts by funder, stage, channel and day, and never list patients.",
+ "ai_questions": "What share of coverage checks in October 2026 did not confirm cover in force, by check stage? | How many online coverage checks went unanswered by each funder last week? | How many checks in October 2026 were made only after the date of service, by check channel?",
+ "ai_synonyms": "Eligibility Checks; Coverage Verification Log; Insurance Eligibility Events; Entitlement Checks"
+}

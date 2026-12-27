@@ -1,0 +1,789 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP327 | Warehousing and Contract Logistics
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.warehousing.warehouse_billing_activity_ledger (Delta)
+# Lineage   : Warehouse management system, DP229, DP319, DP322, DP325, DP326, DP328, DP331, DP334 -> DP327 -> DP338, DP458 (billed lines point at DP229 customer invoice lines)
+# Grain     : One row per billable activity line per client contract per day, in its current billing status
+# Standards : EN 16931
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_warehousing.warehouse_billing_activity_ledger_v1
+name: Warehouse Billing Activity Ledger
+description: 'The contract-logistics billing record: one row per billable activity line of one client contract on
+  one day, such as pallet-days of storage, handling, pick lines, value-added services or admin, and on open-book
+  contracts the month''s cost pass-through and management fee. Each line holds the rate line, billed quantity, contract
+  unit rate and amount in EUR, the record it came from, and whether it is unbilled, billed or disputed. Billed lines
+  link to their customer invoice line: the basis of contract revenue.'
+domain: Warehousing and Contract Logistics
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- warehousing
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp327
+  taxonomy-domain: warehousing
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-warehousing
+  business-value: Without a priced line per activity, unbilled storage days and handling go uninvoiced, an open-book
+    client cannot audit cost against activity, and a disputed charge has no source event to be settled against.
+  grain: One row per billable activity line per client contract per day, in its current billing status
+  consumers: finance-controllers, key-account-managers, warehouse-managers, ai-agents
+  generated-by: industry-models
+  standards: EN 16931
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-warehousing
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-warehousing'
+    oncall: sl-warehousing-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Warehousing and Contract Logistics
+    subdomain: Client Contracts, Billing and SLA
+    businessCapability: billable warehouse activity per client contract and day, priced at the contract rate card
+    valueStream: Operations
+exposes:
+- exposeId: warehouse_billing_activity_ledger
+  title: Warehouse Billing Activity Ledger
+  description: 'Without a priced line per activity, unbilled storage days and handling go uninvoiced, an open-book
+    client cannot audit cost against activity, and a disputed charge has no source event to be settled against.
+    Grain: One row per billable activity line per client contract per day, in its current billing status'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - warehousing
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: warehousing
+      table: warehouse_billing_activity_ledger
+      region: eu-central-1
+      partitionBy:
+      - activity_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: billing_activity_id
+      type: STRING
+      required: true
+      description: Group surrogate of one billable activity line of one contract on one day, minted by the billing
+        build (BAL and eight digits)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Billing Activity ID
+      businessDefinition: The key the invoice line and any dispute point at, so a charge on a client's invoice can
+        be traced to the activity that earned it.
+      validationRules:
+      - type: regex
+        constraint: ^BAL-[0-9]{8}$
+        message: Value must match pattern ^BAL-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: BAL-00412771
+        synonyms: billing line id; activity charge id; billable line id
+    - name: client_contract_id
+      type: STRING
+      required: true
+      description: Client contract whose rate card prices the activity, from the Client Contract Register
+      sensitivity: confidential
+      semanticType: identifier
+      businessName: Client Contract ID
+      businessDefinition: Ties each charge to the contract that allows it, so a charge with no rate on the contract
+        is caught before it reaches the invoice.
+      validationRules:
+      - type: regex
+        constraint: ^CCT-[0-9]{8}$
+        message: Value must match pattern ^CCT-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: CCT-00412771
+        synonyms: contract; client contract; service agreement
+        references: silver.sl_warehousing.client_contract_register_v1.client_contract_id
+    - name: warehouse_site_id
+      type: STRING
+      required: true
+      description: Warehouse site where the activity was performed, from the Warehouse Site Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Warehouse Site ID
+      businessDefinition: Shows the revenue each site earns from each client, so site pricing and the labour behind
+        it can be compared.
+      validationRules:
+      - type: regex
+        constraint: ^WHS-[0-9]{4}$
+        message: Value must match pattern ^WHS-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: WHS-0041
+        synonyms: site; warehouse
+        references: bronze.sl_warehousing.warehouse_site_register_v1.warehouse_site_id
+    - name: activity_date
+      type: DATE
+      required: true
+      description: Date the activity was performed, or for storage the day the pallet occupied the location, in
+        the site's local calendar
+      sensitivity: internal
+      businessName: Activity Date
+      businessDefinition: Sets the billing period. A storage day that is not priced on its own day is revenue lost
+        to the month it was missed.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30'
+        synonyms: service date; billing date; activity day
+    - name: rate_line_code
+      type: STRING
+      required: true
+      description: 'Rate line the activity is priced on: storage per pallet-day, inbound or outbound handling, pick
+        line, value-added service, admin, or an open-book contract''s cost pass-through or management fee'
+      sensitivity: internal
+      businessName: Rate Line Code
+      businessDefinition: One charge type per line, so storage, handling and VAS income is reported apart; COST_PASS_THROUGH
+        and MANAGEMENT_FEE bill an open-book contract's monthly cost statement and its fee.
+      validationRules:
+      - type: enum
+        constraint: STORAGE_PALLET_DAY,HANDLING_IN,HANDLING_OUT,PICK_LINE,VAS,ADMIN,COST_PASS_THROUGH,MANAGEMENT_FEE
+        message: 'Value must be one of: STORAGE_PALLET_DAY, HANDLING_IN, HANDLING_OUT, PICK_LINE, VAS, ADMIN, COST_PASS_THROUGH,
+          MANAGEMENT_FEE'
+      tags:
+      - dimension
+      labels:
+        example: PICK_LINE
+        synonyms: rate line; charge type; service line
+    - name: billed_quantity_units
+      type: DECIMAL(18,3)
+      required: true
+      description: 'Quantity billed in the rate line''s unit: pallet-days for storage, pallets or cases for handling,
+        pick lines for picking, jobs for VAS and admin, 1 for each open-book statement line'
+      sensitivity: confidential
+      businessName: Billed Quantity Units
+      businessDefinition: The count the client checks against its own orders and stock; a wrong quantity is the
+        first thing an open-book audit finds.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A billed quantity cannot be negative
+      labels:
+        example: '96.000'
+        synonyms: billed quantity; charged units; pallet-days
+    - name: unit_rate_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Contract rate per unit of the rate line in EUR, as the rate card states it on the activity date;
+        on an open-book statement line, the line's amount (the cost passed through, or the fee)
+      sensitivity: confidential
+      businessName: Unit Rate Eur
+      businessDefinition: The price the group agreed for one unit of service, so a rate changed in the system but
+        not in the contract is visible before it is billed.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A unit rate cannot be negative
+      labels:
+        example: '0.42'
+        synonyms: rate; price per unit; tariff
+    - name: amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Billable amount of the line in EUR: billed_quantity_units times unit_rate_eur, after any contract
+        minimum charge applied on the day'
+      sensitivity: confidential
+      businessName: Amount Eur
+      businessDefinition: The revenue the line earns and the figure billing, the client and the finance team all
+        agree on before an invoice is issued.
+      labels:
+        example: '40.32'
+        synonyms: line amount; billable amount; revenue EUR
+    - name: source_event_type_code
+      type: STRING
+      required: true
+      description: 'Type of record that triggered the line: a warehouse task, a goods receipt, a customer order,
+        a value-added service work order, a daily stock position, or an open-book cost statement'
+      sensitivity: internal
+      businessName: Source Event Type Code
+      businessDefinition: Shows which record a charge rests on, so a disputed charge is settled against the task,
+        order or cost statement line that proves it.
+      validationRules:
+      - type: enum
+        constraint: TASK,RECEIPT,ORDER,VAS_ORDER,STOCK_POSITION,COST_STATEMENT
+        message: 'Value must be one of: TASK, RECEIPT, ORDER, VAS_ORDER, STOCK_POSITION, COST_STATEMENT'
+      tags:
+      - dimension
+      labels:
+        example: TASK
+        synonyms: source type; event type
+    - name: source_event_ref
+      type: STRING
+      required: true
+      description: 'Key of that record in its owner''s format: DP322 task (WTE-), DP331 receipt (RCV-), DP326 order
+        (OUT-), DP334 VAS order (VAS-), DP328 stock line (STK-), or the ERP''s open-book statement line'
+      sensitivity: internal
+      businessName: Source Event Ref
+      businessDefinition: The audit trail from an invoice line back to the physical work or stock record, required
+        for an open-book audit.
+      labels:
+        example: WTE-0041277101
+        synonyms: source reference; task reference; order reference
+    - name: invoice_status_code
+      type: STRING
+      required: true
+      description: 'Billing status of the line: earned but not yet invoiced, invoiced on a customer invoice line,
+        or under dispute with the client'
+      sensitivity: internal
+      businessName: Invoice Status Code
+      businessDefinition: UNBILLED lines are the revenue leak to chase every month; DISPUTED lines are held out
+        of revenue until settled.
+      validationRules:
+      - type: enum
+        constraint: UNBILLED,BILLED,DISPUTED
+        message: 'Value must be one of: UNBILLED, BILLED, DISPUTED'
+      tags:
+      - dimension
+      labels:
+        example: UNBILLED
+        synonyms: billing status; invoice state
+    - name: customer_invoice_line_id
+      type: STRING
+      required: false
+      description: Customer invoice line the activity was billed on, from the Customer Invoice Register; null until
+        the line is billed
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Customer Invoice Line ID
+      businessDefinition: Closes the loop from the activity to the invoice, so a credit note reverses exactly the
+        charge it corrects.
+      validationRules:
+      - type: regex
+        constraint: ^CIN-[0-9]{4}-[0-9]{8}$
+        message: Value must match pattern ^CIN-[0-9]{4}-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: CIN-2026-00412771
+        synonyms: invoice line; billed line; sales line
+        references: silver.sl_forwarding_commercial.customer_invoice_register_v1.customer_invoice_line_id
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: warehouse_billing_activity_ledger_key_unique
+        type: uniqueness
+        selector: billing_activity_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (billing_activity_id) must be unique per record.
+      - id: warehouse_billing_activity_ledger_required_complete
+        type: completeness
+        selector: client_contract_id,warehouse_site_id,activity_date,rate_line_code,billed_quantity_units,unit_rate_eur,amount_eur,source_event_type_code,source_event_ref,invoice_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: warehouse_billing_activity_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: warehouse_billing_activity_ledger_billing_activity_id_valid
+        type: valid_values
+        selector: billing_activity_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^BAL-[0-9]{8}$.
+      - id: warehouse_billing_activity_ledger_client_contract_id_valid
+        type: valid_values
+        selector: client_contract_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CCT-[0-9]{8}$.
+      - id: warehouse_billing_activity_ledger_warehouse_site_id_valid
+        type: valid_values
+        selector: warehouse_site_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WHS-[0-9]{4}$.
+      - id: warehouse_billing_activity_ledger_rate_line_code_valid
+        type: valid_values
+        selector: rate_line_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: STORAGE_PALLET_DAY, HANDLING_IN, HANDLING_OUT, PICK_LINE, VAS, ADMIN,
+          COST_PASS_THROUGH, MANAGEMENT_FEE.'
+      - id: warehouse_billing_activity_ledger_source_event_type_code_valid
+        type: valid_values
+        selector: source_event_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: TASK, RECEIPT, ORDER, VAS_ORDER, STOCK_POSITION, COST_STATEMENT.'
+      - id: warehouse_billing_activity_ledger_invoice_status_code_valid
+        type: valid_values
+        selector: invoice_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: UNBILLED, BILLED, DISPUTED.'
+      - id: warehouse_billing_activity_ledger_customer_invoice_line_id_valid
+        type: valid_values
+        selector: customer_invoice_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CIN-[0-9]{4}-[0-9]{8}$.
+      - id: warehouse_billing_activity_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: warehouse_billing_activity_ledger_client_contract_id_ref
+        type: valid_values
+        selector: client_contract_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null client_contract_id must exist in Client Contract Register (DP325).
+      - id: warehouse_billing_activity_ledger_warehouse_site_id_ref
+        type: valid_values
+        selector: warehouse_site_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null warehouse_site_id must exist in Warehouse Site Register (DP319).
+      - id: warehouse_billing_activity_ledger_customer_invoice_line_id_ref
+        type: valid_values
+        selector: customer_invoice_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_invoice_line_id must exist in Customer Invoice Register (DP229).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-warehousing
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-finance-controllers
+      - group:sl-key-account-managers
+      - group:sl-warehouse-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-warehousing-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Billable warehouse activity per client contract and day, priced at the contract rate card
+        within the Warehousing and Contract Logistics domain only; outputs must respect the product's classification
+        and sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: warehouse_billing_activity_ledger_semantic_model
+    description: 'Business semantics of Warehouse Billing Activity Ledger (DP327) for analysts, BI tools and AI
+      agents. Grain: One row per billable activity line per client contract per day, in its current billing status
+      Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: activity_date
+    entities:
+    - name: billing_activity_id
+      type: primary
+      expr: billing_activity_id
+      description: Primary key. One row per billable activity line per client contract per day, in its current billing
+        status
+    - name: client_contract_id
+      type: foreign
+      expr: client_contract_id
+      description: References Client Contract Register (DP325); joins to its primary entity of the same name. Client
+        contract whose rate card prices the activity, from the Client Contract Register
+    - name: warehouse_site_id
+      type: foreign
+      expr: warehouse_site_id
+      description: References Warehouse Site Register (DP319); joins to its primary entity of the same name. Warehouse
+        site where the activity was performed, from the Warehouse Site Register
+    - name: customer_invoice_line_id
+      type: foreign
+      expr: customer_invoice_line_id
+      description: References Customer Invoice Register (DP229); joins to its primary entity of the same name. Customer
+        invoice line the activity was billed on, from the Customer Invoice Register; null until the line is billed
+    dimensions:
+    - name: activity_date
+      type: time
+      expr: activity_date
+      description: Date the activity was performed, or for storage the day the pallet occupied the location, in
+        the site's local calendar
+      typeParams:
+        timeGranularity: day
+    - name: rate_line_code
+      type: categorical
+      expr: rate_line_code
+      description: 'Rate line the activity is priced on: storage per pallet-day, inbound or outbound handling, pick
+        line, value-added service, admin, or an open-book contract''s cost pass-through or management fee'
+    - name: source_event_type_code
+      type: categorical
+      expr: source_event_type_code
+      description: 'Type of record that triggered the line: a warehouse task, a goods receipt, a customer order,
+        a value-added service work order, a daily stock position, or an open-book cost statement'
+    - name: invoice_status_code
+      type: categorical
+      expr: invoice_status_code
+      description: 'Billing status of the line: earned but not yet invoiced, invoiced on a customer invoice line,
+        or under dispute with the client'
+    measures:
+    - name: billable_activity_count
+      description: Count of distinct billable activity lines in the selection.
+      agg: count_distinct
+      expr: billing_activity_id
+      createMetric: false
+      aggTimeDimension: activity_date
+    - name: activity_amount_total_eur
+      description: Billable amount in EUR of the selected lines; the revenue earned by the activity, before any
+        dispute adjustment.
+      agg: sum
+      expr: amount_eur
+      createMetric: false
+      aggTimeDimension: activity_date
+    metrics:
+    - name: unbilled_amount_eur
+      description: Revenue earned in EUR but not yet invoiced, the leak finance chases each month.
+      type: simple
+      measure: activity_amount_total_eur
+      filter: invoice_status_code = 'UNBILLED'
+      owner: sl-warehousing
+    - name: disputed_amount_eur
+      description: Amount in EUR under dispute with the client, held out of revenue until settled.
+      type: simple
+      measure: activity_amount_total_eur
+      filter: invoice_status_code = 'DISPUTED'
+      owner: sl-warehousing
+    - name: unbilled_share
+      description: Share of earned activity revenue not yet invoiced; a high share means billing is lagging the
+        work.
+      type: ratio
+      numerator: unbilled_amount_eur
+      denominator: activity_amount_total_eur
+      owner: sl-warehousing
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per billable activity line per client contract per day, in its current billing status
+      ai-instructions: One row per billable activity line per contract per day. Sum amount_eur only, never unit_rate_eur
+        or billed_quantity_units across rate lines. Revenue excludes DISPUTED lines until settled. Open-book contracts
+        bill their month's costs on COST_PASS_THROUGH lines plus a MANAGEMENT_FEE line. Contract rates and amounts
+        are confidential; no personal data is held.
+      ai-example-questions: How much storage and handling revenue in EUR was still UNBILLED for client contracts
+        at the end of November 2026? | Which rate lines at site WHS-0041 have the most DISPUTED amount in Q4 2026?
+        | Which billed customer invoice line does activity BAL-00412771 link to, and what is its source task?
+      ai-synonyms: Contract Billing Activity; Warehouse Revenue Lines; Billable Activity Register; Open-Book Activity
+        Ledger
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp327_warehouse_billing_activity_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: bronze.sl_warehousing.warehouse_task_movement_stream_v1
+  exposeId: warehouse_task_movement_stream
+  versionConstraint: ^1.0.0
+  purpose: Receipts, putaways, picks and loads that trigger handling and pick-line charges.
+  tags:
+  - derivation-input
+- productId: silver.sl_warehousing.inbound_receipt_register_v1
+  exposeId: inbound_receipt_register
+  versionConstraint: ^1.0.0
+  purpose: Inbound receipts (inbound_receipt_id) that trigger per-receipt charges on RECEIPT lines.
+  tags:
+  - derivation-input
+- productId: silver.sl_warehousing.client_contract_register_v1
+  exposeId: client_contract_register
+  versionConstraint: ^1.0.0
+  purpose: Contract rate card, billing terms and commercial model that price each activity line.
+  tags:
+  - derivation-input
+- productId: silver.sl_warehousing.outbound_order_register_v1
+  exposeId: outbound_order_register
+  versionConstraint: ^1.0.0
+  purpose: Shipped outbound orders that trigger per-order charges (ORDER lines).
+  tags:
+  - derivation-input
+- productId: silver.sl_warehousing.value_added_service_order_register_v1
+  exposeId: value_added_service_order_register
+  versionConstraint: ^1.0.0
+  purpose: Completed chargeable value-added service work orders, priced on VAS lines with vas_work_order_id as source_event_ref.
+  tags:
+  - derivation-input
+- productId: silver.sl_warehousing.warehouse_inventory_register_v1
+  exposeId: warehouse_inventory_register
+  versionConstraint: ^1.0.0
+  purpose: Daily stock positions, the base of storage pallet-day lines.
+  tags:
+  - derivation-input
+- productId: bronze.sl_warehousing.warehouse_site_register_v1
+  exposeId: warehouse_site_register
+  versionConstraint: ^1.0.0
+  purpose: Column warehouse_site_id is a foreign key into DP319, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: silver.sl_forwarding_commercial.customer_invoice_register_v1
+  exposeId: customer_invoice_register
+  versionConstraint: ^1.0.0
+  purpose: Column customer_invoice_line_id is a foreign key into DP229, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_warehousing.client_sla_performance_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_warehousing.warehouse_contract_profitability_monthly_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_warehousing.warehouse_task_movement_stream_v1
+    exposeId: warehouse_task_movement_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_warehousing.inbound_receipt_register_v1
+    exposeId: inbound_receipt_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_warehousing.client_contract_register_v1
+    exposeId: client_contract_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_warehousing.outbound_order_register_v1
+    exposeId: outbound_order_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_warehousing.value_added_service_order_register_v1
+    exposeId: value_added_service_order_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_warehousing.warehouse_inventory_register_v1
+    exposeId: warehouse_inventory_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_warehousing.warehouse_site_register_v1
+    exposeId: warehouse_site_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_forwarding_commercial.customer_invoice_register_v1
+    exposeId: customer_invoice_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (daily dbt build from the task stream, receipts, outbound orders, VAS
+      work orders and stock positions, priced at the Client Contract Register rate card), with the ERP open-book
+      cost statement (landing zone) and the billed status from the customer invoicing system
+    taxonomy-lineage: Warehouse management system, DP229, DP319, DP322, DP325, DP326, DP328, DP331, DP334 -> DP327
+      -> DP338, DP458 (billed lines point at DP229 customer invoice lines)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-warehousing
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp327_warehouse_billing_activity_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp327_warehouse_billing_activity_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-key-account-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-warehouse-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-warehousing-pipeline
+    permissions:
+    - write
+    - insert
+    - update

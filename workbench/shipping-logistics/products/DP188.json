@@ -1,0 +1,70 @@
+{
+  "ref": "DP188",
+  "name": "Shipment Exception Register",
+  "layer": "silver",
+  "schema_name": "shipments_visibility",
+  "table": "shipment_exception_register",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Events, Exceptions and Claims",
+  "capability": "every delay, hold and exposure on a shipment, from detection to closure",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per exception per shipment leg, from detection to closure, current state",
+  "description": "Register of every exception on a shipment, from detection to closure: customs holds, cold-chain excursions, demurrage and detention exposure, port-call and leg delays, document gaps, damage and failed deliveries. Each row names the shipment, the leg where it applies, the source record (hold, excursion, charge or port call), the root cause from the group's governed cause catalogue, the estimated delay in hours, the party that must act, its status and its closing time. The control tower and forecasts read it.",
+  "business_value": "Customers pay for delay they cannot see. Without one coded exception log, the group cannot say which causes cost it most, and a hold or excursion is found by the customer before the group's own team.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P5Y",
+  "refresh": "hourly",
+  "consumers": ["control-tower-analysts", "customer-service-agents", "forwarding-operators", "port-operations-managers"],
+  "standards": ["DCSA Track and Trace 2.2.0"],
+  "derived": true,
+  "build_schedule": "0 * * * *",
+  "build_desc": "dbt model run hourly: opens one exception per problem on a shipment leg from its source (a DP205 hold, a DP313 excursion, a DP093 charge, a DP126 port-call delay, a leg late against its DP180 plan in DP189, or a DP402 exception event such as a roll-over, damage or failed delivery), sets exception_cause_code from the governed catalogue (port delays map the DP132 SMDG delay reason; UNDETERMINED until an analyst sets it), estimates impact_hours from the delay, and closes the row when the source clears (hold lifted, excursion disposed, charge settled, leg arrived) or the owning party closes it.",
+  "upstream_systems": "Milestone timeline and event code list, port call register and timestamps, customs hold register, cold-chain excursion register and demurrage charge register, joined in dbt hourly",
+  "taxonomy_lineage": "DP179, DP180, DP189, DP402, DP126, DP132, DP093, DP205, DP313, DP398 -> DP188 -> DP195, DP198; also read by DP197, DP239",
+  "sectors": ["forwarding-customs", "liner-shipping", "cross-industry", "air-cargo", "road-freight", "rail-intermodal", "short-sea-roro"],
+  "consumes": [
+    ["DP189", "Latest actual and estimated milestones per leg against the leg plan (DP180), read to open LEG_DELAY exceptions and to set impact_hours"],
+    ["DP402", "exception_event_flag and event_code of each milestone's code version: holds, damage, roll-overs and failed deliveries reported by carriers open an exception"],
+    ["DP126", "Port call actual and estimated times, read to open PORT_CALL_DELAY exceptions on the legs a delayed call carries"],
+    ["DP132", "SMDG delay reason sent with late port-call timestamps, mapped onto exception_cause_code"],
+    ["DP093", "Demurrage and detention charges raised on the job's boxes, read to open DEMURRAGE_DETENTION exceptions"],
+    ["DP205", "Open and lifted customs holds on the job or its boxes, read to open and close CUSTOMS_HOLD exceptions (customs_hold_id)"],
+    ["DP313", "Cold-chain excursions on the job's legs, read to open and close COLD_CHAIN_EXCURSION exceptions (cold_chain_excursion_id)"]
+  ],
+  "columns": [
+    {"name": "shipment_exception_id", "type": "STRING", "req": true, "pk": true, "sens": "internal", "desc": "Surrogate key of one exception on a shipment, from detection to closure (SHX- plus nine digits; distinct from DP313's EXC- excursion key)", "bd": "The handle for one problem on one shipment, so the same hold or delay is counted once in the cost of causes.", "example": "SHX-000412771", "regex": "^SHX-[0-9]{9}$", "syn": "exception key; issue key"},
+    {"name": "shipment_id", "type": "STRING", "req": true, "fk": "DP179.shipment_id", "sens": "internal", "regex": "^SHP-[0-9]{8}$", "desc": "Shipment Master (DP179) key of the shipment affected", "bd": "Puts the exception on the customer's job, so the customer is told about its own cargo and no one else's.", "example": "SHP-00412771", "syn": "shipment; job"},
+    {"name": "shipment_leg_id", "type": "STRING", "req": false, "fk": "DP180.shipment_leg_id", "sens": "internal", "regex": "^LEG-[0-9]{8}-[0-9]{2}$", "desc": "Shipment Leg Register (DP180) key of the leg affected; empty for an exception that is not tied to a leg, such as a document discrepancy", "bd": "Says which leg of the journey was delayed or held, so the cost is charged to the right carrier or mode.", "example": "LEG-00412771-02", "syn": "leg; journey leg"},
+    {"name": "exception_type_code", "type": "STRING", "req": true, "dim": true, "enum": ["CUSTOMS_HOLD", "COLD_CHAIN_EXCURSION", "DEMURRAGE_DETENTION", "PORT_CALL_DELAY", "LEG_DELAY", "DOCUMENT_DISCREPANCY", "CARGO_DAMAGE", "DELIVERY_FAILED", "OTHER"], "sens": "none", "desc": "Kind of exception, set by the source that opened it: a customs hold (DP205), a cold-chain excursion (DP313), D&D exposure (DP093), a port-call delay (DP126), a leg late against plan (DP189), a document gap, damage, a failed delivery, or other", "bd": "Groups exceptions by the team that owns them: CUSTOMS_HOLD, COLD_CHAIN_EXCURSION, DEMURRAGE_DETENTION, PORT_CALL_DELAY, LEG_DELAY (rolled or late leg), DOCUMENT_DISCREPANCY, CARGO_DAMAGE, DELIVERY_FAILED, OTHER.", "example": "PORT_CALL_DELAY", "syn": "exception kind; exception category"},
+    {"name": "exception_cause_code", "type": "STRING", "req": true, "dim": true, "sens": "none", "desc": "Root cause from the group's governed exception cause catalogue, which this product owns and the ports and shipments lanes share; port delays map the SMDG delay reason (DP132) onto it", "bd": "Border control, document gap, temperature, equipment fault, damage or loss, port congestion, terminal operations, weather, vessel schedule change, rolled cargo, missed connection, carrier capacity or no-show, customer not ready; UNDETERMINED until found.", "example": "PORT_CONGESTION", "syn": "cause; root cause; delay cause", "enum": ["CUSTOMS_OR_BORDER_CONTROL", "DOCUMENT_MISSING_OR_WRONG", "TEMPERATURE_OUT_OF_RANGE", "EQUIPMENT_FAULT", "CARGO_DAMAGE_OR_LOSS", "PORT_CONGESTION", "TERMINAL_OPERATIONS", "WEATHER", "VESSEL_SCHEDULE_CHANGE", "CARGO_ROLLED", "MISSED_CONNECTION", "CARRIER_CAPACITY_OR_NO_SHOW", "CUSTOMER_NOT_READY", "UNDETERMINED"]},
+    {"name": "detected_at", "type": "TIMESTAMP", "req": true, "tdim": true, "granularity": "hour", "sens": "internal", "desc": "Time (UTC) the exception was detected; the as-of time and the partition key", "bd": "Starts the clock for the customer promise and for how long a problem stayed open before anyone acted.", "example": "2026-12-05T11:45:00Z", "syn": "detected time; as of time; open time"},
+    {"name": "impact_hours", "type": "DECIMAL(10,2)", "req": false, "range": ">= 0", "range_msg": "Impact hours are zero or positive", "sens": "internal", "desc": "Estimated delay the exception caused to the leg or the shipment, in hours", "bd": "Puts a number on the cost of a delay so the causes that cost the most can be ranked; a planned estimate until the exception closes.", "example": "18.50", "syn": "delay hours; hours lost; delay"},
+    {"name": "owner_party_id", "type": "STRING", "req": true, "fk": "DP398.party_id", "sens": "confidential", "regex": "^PTY-[0-9]{9}$", "desc": "Party Register (DP398) key of the party that must act: the group's own entity or the counterparty", "bd": "Names who must clear the exception, so it does not sit unowned while the customer waits.", "example": "PTY-000418830", "syn": "owner; responsible party; who must act"},
+    {"name": "exception_status_code", "type": "STRING", "req": true, "dim": true, "enum": ["OPEN", "MITIGATED", "CLOSED"], "sens": "none", "desc": "Status of the exception: OPEN, MITIGATED (the impact is reduced but not cleared) or CLOSED", "bd": "OPEN exceptions are the live workload. MITIGATED ones still need follow-up. CLOSED ones are the basis for cause reporting.", "example": "OPEN", "syn": "status; state"},
+    {"name": "closed_at", "type": "TIMESTAMP", "req": false, "sens": "internal", "desc": "Time (UTC) the exception was closed, when it is closed", "bd": "Ends the clock for the exception, so the time each cause takes to clear can be measured.", "example": "2026-12-06T08:00:00Z", "syn": "closing time; close time"},
+    {"name": "port_call_id", "type": "STRING", "req": false, "fk": "DP126.port_call_id", "sens": "internal", "regex": "^PC-[0-9]{4}-[0-9]{7}$", "desc": "Port Call Register (DP126) key of the call that caused a port-call delay, where there is one", "bd": "Links a port delay to the vessel call it belongs to, so the cost falls on the call and not only on the shipment.", "example": "PC-2026-0004127", "syn": "port call; call"},
+    {"name": "dd_charge_id", "type": "STRING", "req": false, "fk": "DP093.dd_charge_id", "sens": "confidential", "regex": "^DDC-[0-9]{9}$", "desc": "Demurrage and Detention Charge Register (DP093) key of the charge that is the exposure, where there is one", "bd": "Ties a box charge to the exception that caused it, so the charge is disputed or recovered against the right cause.", "example": "DDC-000412771", "syn": "demurrage charge; detention charge; box charge"},
+    {"name": "customs_hold_id", "type": "STRING", "req": false, "fk": "DP205.customs_hold_id", "sens": "internal", "semanticType": "identifier", "regex": "^HLD-[0-9]{8}$", "desc": "Customs Hold Register (DP205) key of the border hold behind a CUSTOMS_HOLD exception; null on other types. The hold's reason and risk outcome stay in DP205", "bd": "Ties the exception to the one hold that must be lifted, so the exception closes when the authority releases the goods and never on a guess.", "example": "HLD-00412771", "syn": "customs hold; border hold; hold id"},
+    {"name": "cold_chain_excursion_id", "type": "STRING", "req": false, "fk": "DP313.excursion_id", "sens": "internal", "semanticType": "identifier", "regex": "^EXC-[0-9]{9}$", "desc": "Cold Chain Excursion Register (DP313) key of the temperature excursion behind a COLD_CHAIN_EXCURSION exception; null on other types", "bd": "Links the exception to the logged excursion and its disposition, so a quarantined or destroyed consignment is reported against the right shipment and cause.", "example": "EXC-000412771", "syn": "temperature excursion; cold chain excursion; excursion id"}
+  ],
+  "partition_by": ["detected_at"],
+  "measures": [
+    {"name": "exception_count", "agg": "count_distinct", "expr": "shipment_exception_id", "desc": "Count of distinct exceptions in the selection, open, mitigated and closed."},
+    {"name": "impact_hours", "agg": "sum", "expr": "impact_hours", "desc": "Sum of estimated delay hours across the selected exceptions; an estimate, and not additive across overlapping exceptions on one leg."}
+  ],
+  "metrics": [
+    {"name": "open_exception_count", "type": "simple", "measure": "exception_count", "filter": "exception_status_code = 'OPEN'", "desc": "Exceptions still open: the live workload of the control tower."},
+    {"name": "open_exception_impact_hours", "type": "simple", "measure": "impact_hours", "filter": "exception_status_code = 'OPEN'", "desc": "Estimated delay hours still open, to rank what needs action first."},
+    {"name": "open_exception_share", "type": "ratio", "numerator": "open_exception_count", "denominator": "exception_count", "desc": "Share of exceptions still open."}
+  ],
+  "ai_instructions": "One row per exception per shipment leg in its current state. Count exceptions with exception_count; never sum impact_hours as a total cost, since overlapping exceptions on one leg double count. Rank causes on exception_cause_code (the governed catalogue). Hold reasons and risk outcomes stay in DP205: never infer them. owner_party_id and dd_charge_id are commercial data: answer only within the asking customer's own shipments.",
+  "ai_questions": "Which exceptions are open on shipment SHP-00412771, and who must act on each? | Which root causes cost the most estimated delay hours this quarter? | How many customs hold exceptions on open shipments have been open for more than five days?",
+  "ai_synonyms": "Exception Log; Shipment Issue Register; Hold and Delay Register; Control Tower Exceptions",
+  "extra_dq": [
+    {"id": "shipment_exception_source_key_by_type", "type": "accuracy", "selector": "exception_type_code,customs_hold_id,cold_chain_excursion_id,dd_charge_id", "threshold": 0.999, "operator": ">=", "severity": "warn", "description": "CUSTOMS_HOLD rows carry customs_hold_id, COLD_CHAIN_EXCURSION rows cold_chain_excursion_id and DEMURRAGE_DETENTION rows dd_charge_id, and no other type carries them; an exception without its source record cannot be closed when the source clears."}
+  ]
+}

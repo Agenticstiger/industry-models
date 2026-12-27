@@ -1,0 +1,269 @@
+{
+ "ref": "DP082",
+ "name": "Customer Interruption Ledger",
+ "layer": "silver",
+ "schema_name": "grid",
+ "table": "customer_interruption_ledger",
+ "domain": "Electricity Grid and System Operations",
+ "domain_code": "grid",
+ "subdomain": "Reliability",
+ "capability": "Per-connection interruption and restoration record for reliability reporting",
+ "value_stream": "Secure and Reliable Supply",
+ "owner_team": "eu-grid-operations",
+ "grain": "One row per metering point interrupted in an outage, from its interruption to its own restoration.",
+ "description": "Per-connection record of every supply interruption: each metering point cut off by a network outage, with the outage class, the time its supply was lost and restored, its duration, and how restoration was confirmed (outage model, smart-meter power-on or customer call). It flags exceptional events and guaranteed-standard breaches with the compensation due. Built hourly from outage and smart-meter events, it is the source of customer interruptions and minutes lost under IEEE 1366.",
+ "business_value": "Without per-connection durations the group can only estimate its interruption incentive from feeder averages, and each missed guaranteed-standard payment becomes a direct, avoidable cash cost.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "reliability-engineers",
+  "storm-response-planners",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "standards": [
+  "IEEE 1366-2022",
+  "EN 50160 (supply interruption classes)",
+  "CEER-ECRB Benchmarking Report on the Quality of Electricity and Gas Supply (continuity of supply)"
+ ],
+ "upstream_systems": "Outage management system and smart-meter head-end events (derived in Databricks)",
+ "taxonomy_lineage": "OMS + DP049, DP066, DP083 -> DP082 -> DP094, DP096",
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that lists the metering points affected by each outage, sets restored times and durations from smart-meter power-on events and the outage model, and applies the national guaranteed-standard limits and payments, held as a dated rule table in the model, per connection.",
+ "consumes": [
+  [
+   "DP083",
+   "Feeder and phase each interrupted point sits on, so the outage can be traced to the circuit that failed."
+  ],
+  [
+   "DP049",
+   "Smart-meter power-on events that confirm restoration at each point, the evidence behind restoration_source."
+  ]
+ ],
+ "partition_by": [
+  "interrupted_date"
+ ],
+ "measures": [
+  {
+   "name": "customer_interruption_count",
+   "agg": "count_distinct",
+   "expr": "customer_interruption_id",
+   "desc": "Count of distinct customer interruption records, one per metering point per outage."
+  },
+  {
+   "name": "customer_minutes_lost",
+   "agg": "sum",
+   "expr": "duration_minutes",
+   "desc": "Customer minutes lost: restored minus interrupted minutes, summed over the selected connections."
+  },
+  {
+   "name": "compensation_due_eur",
+   "agg": "sum",
+   "expr": "compensation_due_eur",
+   "desc": "Guaranteed-standard compensation owed, summed over the selected connections, in EUR."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "incentive_customer_minutes_lost",
+   "type": "simple",
+   "measure": "customer_minutes_lost",
+   "filter": "exceptional_event_flag = false AND outage_class = 'UNPLANNED_LONG'",
+   "desc": "Customer minutes lost in unplanned long interruptions outside exceptional events; the figure the reliability incentive is measured on."
+  },
+  {
+   "name": "non_exceptional_interruption_count",
+   "type": "simple",
+   "measure": "customer_interruption_count",
+   "filter": "exceptional_event_flag = false AND outage_class = 'UNPLANNED_LONG'",
+   "desc": "Customer interruptions from unplanned long outages outside exceptional events, the interruption count for incentive reporting."
+  },
+  {
+   "name": "guaranteed_standard_breach_count",
+   "type": "simple",
+   "measure": "customer_interruption_count",
+   "filter": "guaranteed_standard_breach_flag = true",
+   "desc": "Connections restored beyond the guaranteed-standard time, each one a compensation payment."
+  },
+  {
+   "name": "average_minutes_per_interruption",
+   "type": "ratio",
+   "numerator": "customer_minutes_lost",
+   "denominator": "customer_interruption_count",
+   "desc": "Average minutes off supply per interruption across all events, for operational review."
+  }
+ ],
+ "ai_instructions": "One row per metering point per outage. A null restored_utc means the connection is still interrupted, so exclude it from durations. For incentive figures keep outage_class = 'UNPLANNED_LONG' and exclude exceptional_event_flag = true. Report counts and minutes by feeder or area, never lists of metering points or premises.",
+ "ai_questions": "Which outages breached the guaranteed restoration standard, and what compensation is due for each? | Which feeders lost the most customer minutes this quarter, excluding exceptional events? | How many connections were interrupted in the latest storm, and how many are still off supply?",
+ "ai_synonyms": "CI and CML Ledger; Interruption Record; Customer Minutes Lost; Guaranteed Standards Ledger",
+ "sectors": [
+  "distribution"
+ ],
+ "columns": [
+  {
+   "name": "customer_interruption_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one metering point's interruption within one outage",
+   "bd": "Identifies one customer interruption, the unit that interruption incentives, guaranteed-standard payments and storm reviews are counted in.",
+   "example": "CI-OMS-2026-0418237-000412",
+   "syn": "interruption id; CI record",
+   "pk": true
+  },
+  {
+   "name": "outage_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Network outage event in which the metering point lost supply, from the network outage events",
+   "bd": "Links each interruption to one incident, so incident counts, storm reviews and reliability indices use the same outage definition.",
+   "example": "OMS-2026-0418237",
+   "syn": "outage reference; incident id",
+   "fk": "DP066.outage_id"
+  },
+  {
+   "name": "metering_point_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Metering point of the interrupted connection, from the metering point register",
+   "bd": "The connection that lost supply; per-connection durations, not feeder averages, are what the interruption incentive is measured on.",
+   "example": "EU-MP-871234567890123456",
+   "syn": "metering point; connection point; supply point",
+   "fk": "DP041.metering_point_id"
+  },
+  {
+   "name": "premise_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Premise supplied by the interrupted metering point, from the premise register",
+   "bd": "Places the interruption at a real address, so restoration crews and priority-service visits reach the right property.",
+   "example": "PRM-000421873",
+   "syn": "address id; premise key",
+   "fk": "DP010.premise_id"
+  },
+  {
+   "name": "feeder_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Distribution feeder supplying the point at the time of the outage, from the feeder register",
+   "bd": "Lets reliability reviews roll customer interruptions up to the feeder that failed, which drives reinforcement and automation decisions.",
+   "example": "FDR-MV-0412-07",
+   "syn": "circuit id; feeder",
+   "fk": "DP065.feeder_id"
+  },
+  {
+   "name": "outage_class",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "dim": true,
+   "enum": [
+    "PLANNED",
+    "UNPLANNED_LONG",
+    "UNPLANNED_SHORT"
+   ],
+   "desc": "Class of the outage the interruption belongs to, from Network Outage Events (DP066): PLANNED, UNPLANNED_LONG or UNPLANNED_SHORT",
+   "bd": "Incentive minutes and interruptions count unplanned long interruptions only; planned and short ones are reported apart.",
+   "example": "UNPLANNED_LONG",
+   "syn": "interruption class; outage type"
+  },
+  {
+   "name": "interrupted_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the metering point lost supply in this outage",
+   "bd": "Starts the clock for the interruption incentive and for the guaranteed-standard restoration deadline.",
+   "example": "2026-11-04T06:42:00Z",
+   "syn": "interruption start; outage start"
+  },
+  {
+   "name": "restored_utc",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "UTC time supply was confirmed restored at the metering point; null while still interrupted",
+   "bd": "Stops the clock: restoration time against the guaranteed standard, and the input to duration and customer minutes lost.",
+   "example": "2026-11-04T08:11:00Z",
+   "syn": "restoration time; power-on time"
+  },
+  {
+   "name": "interrupted_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Local calendar day on which supply was lost, used to partition and report by day",
+   "bd": "The reporting day for regulatory reliability indices and storm reviews, so an interruption is always counted on the day it began.",
+   "example": "2026-11-04",
+   "syn": "interruption date; outage day",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "duration_minutes",
+   "type": "DECIMAL(10,2)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Minutes between the restored and interrupted times; null while the connection is still out",
+   "bd": "Customer minutes lost are the sum of these durations, the measure the reliability incentive is paid on.",
+   "example": "89.00",
+   "syn": "outage minutes; interruption duration"
+  },
+  {
+   "name": "restoration_source",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "How restoration was confirmed: outage model estimate, smart-meter power-on event or customer confirmation",
+   "bd": "A modelled restoration is an estimate and a smart-meter power-on is evidence; the mix shows how much of the incentive rests on evidence.",
+   "example": "SMART_METER_POWER_ON",
+   "syn": "restoration evidence; restoration basis",
+   "dim": true,
+   "enum": [
+    "OMS_MODEL",
+    "SMART_METER_POWER_ON",
+    "CUSTOMER_CONFIRMED"
+   ]
+  },
+  {
+   "name": "exceptional_event_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the interruption is classed as an exceptional event and excluded from the incentive indices",
+   "bd": "Exceptional events are removed from the incentive calculation under the regulator's rules; leaving them in distorts the performance figure.",
+   "example": "false",
+   "syn": "exceptional event; excluded event flag",
+   "dim": true
+  },
+  {
+   "name": "guaranteed_standard_breach_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when restoration took longer than the national guaranteed-standard time for this connection",
+   "bd": "Each breach triggers a compensation payment to the customer, so the flag drives the payment run and the guaranteed-standard report.",
+   "example": "false",
+   "syn": "guaranteed standard breach; GSS breach flag",
+   "dim": true
+  },
+  {
+   "name": "compensation_due_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Compensation owed to the customer under the guaranteed standard, in EUR; zero where no breach occurred",
+   "bd": "The cash cost of each breach. It is paid to customers and reported to the regulator, so it must reconcile to the payment run.",
+   "example": "40.00",
+   "syn": "guaranteed standard compensation; GSS payment"
+  }
+ ]
+}

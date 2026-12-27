@@ -1,0 +1,676 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP298 | Network Operations and Assurance
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.network_operations.transport_link_utilisation_hourly (Delta)
+# Lineage   : DP252, DP279 -> DP298 -> transport capacity planning and congestion alerts (no R1 reader); also read by DP257, DP358
+# Grain     : One row per topology link per hour
+# Standards : TM Forum TMF628 Performance Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_network_operations.transport_link_utilisation_hourly_v1
+name: Transport Link Utilisation Hourly
+description: 'One row per transport link per hour: capacity in that hour, the mean, 95th percentile and peak utilisation
+  of the busier direction, packets discarded and errored across both ends, minutes the link was up, and whether
+  the hour was the link''s daily busy hour. Built hourly from the topology link register (DP252) and the interface
+  traffic counters (DP279), so planners and the operations centre read one governed load per link instead of raw
+  counters. It drives upgrade timing and congestion alerts.'
+domain: Network Operations and Assurance
+tags:
+- telecom
+- silver
+- domain-aggregated
+- network-operations
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp298
+  taxonomy-domain: network_operations
+  industry: telecom
+  layer: silver
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P2Y
+  owner-team: tc-network-operations
+  business-value: Without a governed hourly load per link, capacity upgrades are timed on guesses and congestion
+    is found by customers, so a link can run hot for weeks before anyone orders more capacity.
+  grain: One row per topology link per hour
+  consumers: network-planners, noc-engineers, ai-agents
+  generated-by: industry-models
+  standards: TM Forum TMF628 Performance Management
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-network-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-network-operations'
+    oncall: tc-network-operations-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Network Operations and Assurance
+    subdomain: Network Performance and Service Levels
+    businessCapability: hourly governed load and discards per transport link
+    valueStream: Resource
+exposes:
+- exposeId: transport_link_utilisation_hourly
+  title: Transport Link Utilisation Hourly
+  description: 'Without a governed hourly load per link, capacity upgrades are timed on guesses and congestion is
+    found by customers, so a link can run hot for weeks before anyone orders more capacity. Grain: One row per topology
+    link per hour'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - network-operations
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: internal
+    retention: P2Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: network_operations
+      table: transport_link_utilisation_hourly
+      region: eu-central-1
+      partitionBy:
+      - utilisation_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: link_utilisation_id
+      type: STRING
+      required: true
+      description: Surrogate key of one topology link in one hour, built from the link and the hour
+      sensitivity: internal
+      businessName: Link Utilisation ID
+      businessDefinition: Gives each link-hour its own record, so a congestion alert or an upgrade request traces
+        to the exact hour measured.
+      validationRules:
+      - type: regex
+        constraint: ^LUH-[0-9]{10}-[0-9]{7}$
+        message: Value must match pattern ^LUH-[0-9]{10}-[0-9]{7}$
+      tags:
+      - primary-key
+      labels:
+        example: LUH-2026112114-0004127
+        synonyms: link hour key; utilisation id
+    - name: topology_link_id
+      type: STRING
+      required: true
+      description: Topology link measured, from the Network Topology Link Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Topology Link ID
+      businessDefinition: Ties the load to the link's capacity and endpoints, so an upgrade is ordered for the link
+        that is actually full.
+      tags:
+      - foreign-key
+      labels:
+        example: TL-0000412877
+        synonyms: link; topology link
+        references: silver.tc_network_resources.network_topology_link_register_v1.topology_link_id
+    - name: hour_start
+      type: TIMESTAMP
+      required: true
+      description: Start of the measured hour in UTC; with utilisation_date it places each load figure in its hour
+      sensitivity: internal
+      businessName: Hour Start
+      businessDefinition: Dates each load figure to its hour, so busy-hour and peak analysis line up across links.
+      labels:
+        example: '2026-11-21T14:00:00Z'
+        synonyms: hour; as of time
+    - name: utilisation_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of hour_start; the time dimension and partition key, as DP281 keys its cell-hours
+      sensitivity: internal
+      businessName: Utilisation Date
+      businessDefinition: Lets daily, weekly and monthly load be read and partitions pruned by day, without converting
+        hour timestamps.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-21'
+        synonyms: date; utilisation day
+    - name: capacity_gbps
+      type: DECIMAL(12,3)
+      required: true
+      description: Link capacity in the hour, in gigabits per second, for the busier direction
+      sensitivity: internal
+      businessName: Capacity Gbps
+      businessDefinition: The denominator of every utilisation figure, so a capacity change shows up in the load
+        before it shows up in the alarms.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '100.000'
+        synonyms: link capacity; bandwidth
+    - name: mean_utilisation_pct
+      type: DECIMAL(5,2)
+      required: true
+      description: Mean utilisation of the busier direction over the hour, as a percentage of capacity; a rate,
+        never summed
+      sensitivity: internal
+      businessName: Mean Utilisation %
+      businessDefinition: The typical load on the link through the hour, the figure planners compare with their
+        capacity rules.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 100'
+        message: utilisation is a percentage from 0 to 100
+      labels:
+        example: '41.20'
+        synonyms: mean utilisation; average load
+    - name: p95_utilisation_pct
+      type: DECIMAL(5,2)
+      required: true
+      description: 95th percentile of the hour's 15-minute samples for the busier direction, as a percentage of
+        capacity; a rate, never summed
+      sensitivity: internal
+      businessName: P95 Utilisation %
+      businessDefinition: The load the link carries for all but the busiest five percent of samples, the standard
+        test for whether it needs more capacity.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 100'
+        message: utilisation is a percentage from 0 to 100
+      labels:
+        example: '78.90'
+        synonyms: p95 utilisation; 95th percentile load
+    - name: peak_utilisation_pct
+      type: DECIMAL(5,2)
+      required: true
+      description: Highest 15-minute sample in the hour for the busier direction, as a percentage of capacity; a
+        rate, never summed
+      sensitivity: internal
+      businessName: Peak Utilisation %
+      businessDefinition: Shows the worst moment inside the hour, which decides whether customers felt a slowdown
+        even when the average looked fine.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 100'
+        message: utilisation is a percentage from 0 to 100
+      labels:
+        example: '92.10'
+        synonyms: peak utilisation; highest sample
+    - name: discards_count
+      type: BIGINT
+      required: true
+      description: Packets discarded in the hour across both ends of the link
+      sensitivity: internal
+      businessName: Discards Count
+      businessDefinition: Counts packets the link had to throw away, the clearest sign that traffic was being lost
+        to congestion.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '3812'
+        synonyms: packet discards; dropped packets
+    - name: errors_count
+      type: BIGINT
+      required: true
+      description: Errored packets in the hour across both ends of the link
+      sensitivity: internal
+      businessName: Errors Count
+      businessDefinition: Points at physical faults such as a dirty connector or a failing optic, which a capacity
+        upgrade would not fix.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '41'
+        synonyms: packet errors; errored packets
+    - name: up_minutes
+      type: INTEGER
+      required: true
+      description: Minutes in the hour the link was operationally up, from 0 to 60
+      sensitivity: internal
+      businessName: Up Minutes
+      businessDefinition: Shows how long the link was down, so load figures from a part-hour outage are not read
+        as a full hour of traffic.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 60'
+        message: up minutes run from 0 to 60 in an hour
+      labels:
+        example: '60'
+        synonyms: minutes up; uptime minutes
+    - name: busy_hour_flag
+      type: BOOLEAN
+      required: true
+      description: True when this hour is the link's daily busy hour, the hour with the highest mean utilisation
+        that day
+      sensitivity: internal
+      businessName: Busy Hour Flag
+      businessDefinition: Lets planners read each link at its own peak, not at a common hour that suits some links
+        and misses others.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: busy hour; peak hour flag
+    - name: link_layer_code
+      type: STRING
+      required: true
+      description: 'Layer of the link from the Network Topology Link Register (DP252): FIBRE, OPTICAL, MICROWAVE,
+        ETHERNET, IP_MPLS or PON'
+      sensitivity: none
+      businessName: Link Layer Code
+      businessDefinition: 'Reads load where it sits: a hot IP link needs a capacity change, a congested microwave
+        hop a radio upgrade or fibre, and the layers are never mixed.'
+      validationRules:
+      - type: enum
+        constraint: FIBRE,OPTICAL,MICROWAVE,ETHERNET,IP_MPLS,PON
+        message: 'Value must be one of: FIBRE, OPTICAL, MICROWAVE, ETHERNET, IP_MPLS, PON'
+      tags:
+      - dimension
+      labels:
+        example: IP_MPLS
+        synonyms: link layer; transport layer
+    - name: link_role_code
+      type: STRING
+      required: false
+      description: 'Role of the link from the Network Topology Link Register (DP252): ACCESS_UPLINK, AGGREGATION,
+        BACKHAUL, FRONTHAUL, CORE or INTERCONNECT'
+      sensitivity: none
+      businessName: Link Role Code
+      businessDefinition: Tells a backbone link that carries many sites from a single backhaul link, which sets
+        how urgent a congestion alert is.
+      validationRules:
+      - type: enum
+        constraint: ACCESS_UPLINK,AGGREGATION,BACKHAUL,FRONTHAUL,CORE,INTERCONNECT
+        message: 'Value must be one of: ACCESS_UPLINK, AGGREGATION, BACKHAUL, FRONTHAUL, CORE, INTERCONNECT'
+      tags:
+      - dimension
+      labels:
+        example: AGGREGATION
+        synonyms: link type; topology role
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: transport_link_utilisation_hourly_key_unique
+        type: uniqueness
+        selector: link_utilisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (link_utilisation_id) must be unique per record.
+      - id: transport_link_utilisation_hourly_required_complete
+        type: completeness
+        selector: topology_link_id,hour_start,utilisation_date,capacity_gbps,mean_utilisation_pct,p95_utilisation_pct,peak_utilisation_pct,discards_count,errors_count,up_minutes,busy_hour_flag,link_layer_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: transport_link_utilisation_hourly_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: transport_link_utilisation_hourly_link_utilisation_id_valid
+        type: valid_values
+        selector: link_utilisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LUH-[0-9]{10}-[0-9]{7}$.
+      - id: transport_link_utilisation_hourly_link_layer_code_valid
+        type: valid_values
+        selector: link_layer_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: FIBRE, OPTICAL, MICROWAVE, ETHERNET, IP_MPLS, PON.'
+      - id: transport_link_utilisation_hourly_link_role_code_valid
+        type: valid_values
+        selector: link_role_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ACCESS_UPLINK, AGGREGATION, BACKHAUL, FRONTHAUL, CORE, INTERCONNECT.'
+      - id: transport_link_utilisation_hourly_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: transport_link_utilisation_hourly_topology_link_id_ref
+        type: valid_values
+        selector: topology_link_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null topology_link_id must exist in Network Topology Link Register (DP252).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-network-operations
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-network-planners
+      - group:tc-noc-engineers
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-network_operations-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Hourly governed load and discards per transport link within the Network Operations and
+        Assurance domain only; outputs must respect the product's classification and sovereignty policy, and no
+        customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: transport_link_utilisation_hourly_semantic_model
+    description: 'Business semantics of Transport Link Utilisation Hourly (DP298) for analysts, BI tools and AI
+      agents. Grain: One row per topology link per hour Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: utilisation_date
+    entities:
+    - name: link_utilisation_id
+      type: primary
+      expr: link_utilisation_id
+      description: Primary key. One row per topology link per hour
+    - name: topology_link_id
+      type: foreign
+      expr: topology_link_id
+      description: References Network Topology Link Register (DP252); joins to its primary entity of the same name.
+        Topology link measured, from the Network Topology Link Register
+    dimensions:
+    - name: utilisation_date
+      type: time
+      expr: utilisation_date
+      description: Calendar date (UTC) of hour_start; the time dimension and partition key, as DP281 keys its cell-hours
+      typeParams:
+        timeGranularity: day
+    - name: busy_hour_flag
+      type: categorical
+      expr: busy_hour_flag
+      description: True when this hour is the link's daily busy hour, the hour with the highest mean utilisation
+        that day
+    - name: link_layer_code
+      type: categorical
+      expr: link_layer_code
+      description: 'Layer of the link from the Network Topology Link Register (DP252): FIBRE, OPTICAL, MICROWAVE,
+        ETHERNET, IP_MPLS or PON'
+    - name: link_role_code
+      type: categorical
+      expr: link_role_code
+      description: 'Role of the link from the Network Topology Link Register (DP252): ACCESS_UPLINK, AGGREGATION,
+        BACKHAUL, FRONTHAUL, CORE or INTERCONNECT'
+    measures:
+    - name: link_hour_count
+      description: Count of distinct link-hours in the selected period.
+      agg: count_distinct
+      expr: link_utilisation_id
+      createMetric: false
+      aggTimeDimension: utilisation_date
+    - name: discards_total
+      description: Packets discarded summed over the selected link-hours.
+      agg: sum
+      expr: discards_count
+      createMetric: false
+      aggTimeDimension: utilisation_date
+    - name: errors_total
+      description: Errored packets summed over the selected link-hours.
+      agg: sum
+      expr: errors_count
+      createMetric: false
+      aggTimeDimension: utilisation_date
+    metrics:
+    - name: busy_hour_link_count
+      description: Link-hours that were the link's daily busy hour, the rows a peak-load review reads.
+      type: simple
+      measure: link_hour_count
+      filter: busy_hour_flag = true
+      owner: tc-network-operations
+    - name: discard_link_hour_count
+      description: Link-hours in which packets were discarded.
+      type: simple
+      measure: link_hour_count
+      filter: discards_count > 0
+      owner: tc-network-operations
+    - name: discard_link_hour_share
+      description: Share of link-hours with packet discards, a measure of how often links ran out of room.
+      type: ratio
+      numerator: discard_link_hour_count
+      denominator: link_hour_count
+      owner: tc-network-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per topology link per hour
+      ai-instructions: 'One row per topology link per hour. Read utilisation as a rate: never sum or average the
+        mean, p95 or peak percentages across links or hours to one figure. For a busy-hour view, take rows with
+        busy_hour_flag = true and read each link at its own peak. Count link-hours with count distinct link_utilisation_id,
+        and sum discards and errors across hours. The counters carry no customer or subscriber data, so answers
+        may be shared at link level.'
+      ai-example-questions: Which transport links had the highest 95th percentile utilisation in their busy hour
+        in November 2026? | How many link-hours in the last 7 days recorded packet discards? | Which CORE links
+        had peak utilisation above 90 percent in more than three hours a day?
+      ai-synonyms: Link Load Hourly; Transport Utilisation; Backhaul Load Register
+  lifecycle:
+    state: preview
+    retention: P2Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp298_transport_link_utilisation_hourly.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: bronze.tc_network_operations.transport_interface_traffic_counters_v1
+  exposeId: transport_interface_traffic_counters
+  versionConstraint: ^1.0.0
+  purpose: 15-minute counter samples of the link's a-end and b-end interfaces (DP252), rolled up to link-hours for
+    utilisation, discards and errors.
+  tags:
+  - derivation-input
+- productId: silver.tc_network_resources.network_topology_link_register_v1
+  exposeId: network_topology_link_register
+  versionConstraint: ^1.0.0
+  purpose: Column topology_link_id is a foreign key into DP252, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_network_resources.site_backhaul_connectivity_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_network_planning.transport_capacity_exhaustion_forecast_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_network_operations.transport_interface_traffic_counters_v1
+    exposeId: transport_interface_traffic_counters
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.tc_network_resources.network_topology_link_register_v1
+    exposeId: network_topology_link_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Interface traffic counters (streaming, 15-minute samples), conformed hourly into link-hours
+      (dbt)
+    taxonomy-lineage: DP252, DP279 -> DP298 -> transport capacity planning and congestion alerts (no R1 reader);
+      also read by DP257, DP358
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-network-operations
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P2Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp298_transport_link_utilisation_hourly.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp298_transport_link_utilisation_hourly.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-network-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-noc-engineers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-network_operations-pipeline
+    permissions:
+    - write
+    - insert
+    - update

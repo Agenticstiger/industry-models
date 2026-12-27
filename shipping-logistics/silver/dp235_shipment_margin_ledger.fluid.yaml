@@ -1,0 +1,814 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP235 | Forwarding, Pricing and Commercial
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.forwarding_commercial.shipment_margin_ledger (Delta)
+# Lineage   : Forwarding TMS, DP179, DP232, DP233, DP226, DP231, DP229, DP407 -> DP235 -> DP245; also read by DP239, DP247, DP248
+# Grain     : One row per job (house shipment) per charge line, in its latest margin status, keyed on the job charge line
+# Standards : ISO 4217 (currency codes); UN/ECE Recommendation 19 (transport mode codes)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_forwarding_commercial.shipment_margin_ledger_v1
+name: Shipment Margin Ledger
+description: 'One row per forwarding job charge line, buy or sell, in its latest margin status: the estimated amount
+  from the Job Charge Register, the accrued cost for buy lines not yet invoiced, and the final amount once the matching
+  invoice arrives, all in EUR. Each line carries its shipment, master shipment, transport mode, counterparty and
+  a signed margin contribution, with disbursements and cancelled lines kept out of margin. Air, sea and road margin
+  sit in one ledger, measured the same way.'
+domain: Forwarding, Pricing and Commercial
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- forwarding-commercial
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp235
+  taxonomy-domain: forwarding_commercial
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-commercial
+  business-value: Without margin measured per charge line, leakage is found after the close, a job's margin is known
+    only when the last carrier bill arrives, and air, sea and road margins are reported on different bases.
+  grain: One row per job (house shipment) per charge line, in its latest margin status, keyed on the job charge
+    line
+  consumers: pricing-managers, finance-controllers, key-account-managers, ai-agents
+  generated-by: industry-models
+  standards: ISO 4217 (currency codes); UN/ECE Recommendation 19 (transport mode codes)
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-commercial
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-commercial'
+    oncall: sl-commercial-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Forwarding, Pricing and Commercial
+    subdomain: Margin and Profitability
+    businessCapability: margin per job charge line, estimated then accrued then final, across air, sea and road
+    valueStream: Commercial
+exposes:
+- exposeId: shipment_margin_ledger
+  title: Shipment Margin Ledger
+  description: 'Without margin measured per charge line, leakage is found after the close, a job''s margin is known
+    only when the last carrier bill arrives, and air, sea and road margins are reported on different bases. Grain:
+    One row per job (house shipment) per charge line, in its latest margin status, keyed on the job charge line'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - forwarding-commercial
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: forwarding_commercial
+      table: shipment_margin_ledger
+      region: eu-central-1
+      partitionBy:
+      - recognition_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: job_charge_id
+      type: STRING
+      required: true
+      description: Job charge line of the Job Charge Register this margin row is built from; one margin row for
+        each charge line
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Job Charge ID
+      businessDefinition: Ties every margin figure to the priced charge line it came from, so a margin can be re-performed
+        line by line.
+      validationRules:
+      - type: regex
+        constraint: ^JCH-[0-9]{10}$
+        message: Value must match pattern ^JCH-[0-9]{10}$
+      tags:
+      - primary-key
+      - foreign-key
+      labels:
+        example: JCH-0004127710
+        synonyms: job charge id; charge line id
+        references: silver.sl_forwarding_commercial.job_charge_register_v1.job_charge_id
+    - name: shipment_id
+      type: STRING
+      required: true
+      description: Shipment (house job) the charge line belongs to, from the Shipment Master
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shipment ID
+      businessDefinition: Groups the charge lines into the job whose margin the sales team and the pricing team
+        review.
+      tags:
+      - foreign-key
+      labels:
+        example: SHP-00412771
+        synonyms: job; house shipment
+        references: bronze.sl_shipments_visibility.shipment_master_v1.shipment_id
+    - name: master_shipment_id
+      type: STRING
+      required: false
+      description: Master shipment the charge is shared across, for a consolidated buy or sell; null for a charge
+        on one house job
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Master Shipment ID
+      businessDefinition: Shows which consolidation a shared cost belongs to, so groupage margin is measured on
+        the master and not double counted.
+      tags:
+      - foreign-key
+      labels:
+        example: MSH-2026-004127
+        synonyms: master consolidation; master shipment
+        references: silver.sl_forwarding_commercial.master_consolidation_register_v1.master_shipment_id
+    - name: charge_side
+      type: STRING
+      required: true
+      description: Whether the charge line is a cost the group pays (BUY) or a price it charges the customer (SELL)
+      sensitivity: internal
+      businessName: Charge Side
+      businessDefinition: Lets margin be built as sell less buy on the same job, rather than netting costs and revenues
+        without a side.
+      validationRules:
+      - type: enum
+        constraint: BUY,SELL
+        message: 'Value must be one of: BUY, SELL'
+      tags:
+      - dimension
+      labels:
+        example: SELL
+        synonyms: charge side; buy or sell
+    - name: charge_code
+      type: STRING
+      required: true
+      description: Group charge code of the line, the same code the Job Charge Register carries
+      sensitivity: internal
+      businessName: Charge Code
+      businessDefinition: Shows which charge drives the margin, such as freight, a surcharge or a handling fee.
+      labels:
+        example: OCEAN_FREIGHT
+        synonyms: charge type; margin charge code
+    - name: transport_mode_code
+      type: STRING
+      required: true
+      description: UN/ECE Recommendation 19 (DP418 list) one-digit mode of the job's main leg (1 sea, 2 rail, 3
+        road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known)
+      sensitivity: none
+      businessName: Transport Mode Code
+      businessDefinition: Lets air, sea and road margin be compared on one basis, which the air desk and the road
+        forwarding team need side by side.
+      validationRules:
+      - type: enum
+        constraint: 1,2,3,4,5,6,7,8,9
+        message: 'Value must be one of: 1, 2, 3, 4, 5, 6, 7, 8, 9'
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: '1'
+        synonyms: mode; transport mode
+        references: bronze.sl_reference.transport_mode_code_list_v1.transport_mode_code
+    - name: counterparty_party_id
+      type: STRING
+      required: true
+      description: 'Party Register (DP398) key of the other party to the charge: the carrier or supplier for a buy,
+        the customer for a sell'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Counterparty Party ID
+      businessDefinition: Shows who the margin is earned from or paid to, the basis of customer profitability and
+        of carrier cost analysis.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000412771
+        synonyms: counterparty; customer or carrier
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: margin_status
+      type: STRING
+      required: true
+      description: 'Latest status of the line''s amount: estimated from the job price, accrued for an unbilled buy,
+        or final once the matching invoice is in'
+      sensitivity: internal
+      businessName: Margin Status
+      businessDefinition: Tells the reader how firm the margin is; a job that is still ESTIMATED can move when its
+        carrier bill arrives.
+      validationRules:
+      - type: enum
+        constraint: ESTIMATED,ACCRUED,FINAL
+        message: 'Value must be one of: ESTIMATED, ACCRUED, FINAL'
+      tags:
+      - dimension
+      labels:
+        example: ACCRUED
+        synonyms: margin status; amount status
+    - name: disbursement_flag
+      type: BOOLEAN
+      required: true
+      description: True when the line is a disbursement passed on at cost; it is kept in the ledger but contributes
+        nothing to margin
+      sensitivity: internal
+      businessName: Disbursement Flag
+      businessDefinition: Keeps money the group only passes through, such as a port fee paid for the customer, out
+        of the margin the business is judged on.
+      labels:
+        example: 'false'
+        synonyms: disbursement; pass-through flag
+    - name: recognition_date
+      type: DATE
+      required: true
+      description: Date the charge line is recognised, the as-of date and the partition key
+      sensitivity: internal
+      businessName: Recognition Date
+      businessDefinition: Places the margin in the period the charge was earned or incurred, so the monthly margin
+        report matches the close.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-28'
+        synonyms: recognition date; booking date
+    - name: estimated_amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Expected amount of the line in EUR, from the Job Charge Register at the rate on its recognition
+        date
+      sensitivity: confidential
+      businessName: Estimated Amount Eur
+      businessDefinition: The price the job was quoted and costed at, the figure margin is first judged against
+        before any bill arrives.
+      labels:
+        example: '1712.04'
+        synonyms: estimated amount; expected EUR
+    - name: accrued_amount_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Accrued carrier cost in EUR for a buy line not yet invoiced, from the Carrier Accrual Ledger;
+        null otherwise
+      sensitivity: confidential
+      businessName: Accrued Amount Eur
+      businessDefinition: The month-end cost the close has booked for a buy line, so the margin reflects work done
+        even before the bill is in.
+      labels:
+        example: '1712.04'
+        synonyms: accrued amount; accrued cost EUR
+    - name: final_amount_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: 'Amount of the line in EUR once a matching invoice is in: the matched carrier invoice for a buy,
+        the customer invoice for a sell; null while estimated'
+      sensitivity: confidential
+      businessName: Final Amount Eur
+      businessDefinition: The actual cost or revenue the margin is finally settled on, which replaces the estimate
+        when the invoice is matched.
+      labels:
+        example: '1700.00'
+        synonyms: final amount; invoiced EUR
+    - name: margin_contribution_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Signed margin of the line in EUR: a sell adds its latest amount, a buy subtracts it, and a disbursement
+        is zero'
+      sensitivity: confidential
+      businessName: Margin Contribution Eur
+      businessDefinition: The line's share of job margin, so margin is the sum of contributions and leakage shows
+        on the line that caused it.
+      labels:
+        example: '1712.04'
+        synonyms: margin contribution; margin amount EUR; signed margin
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: shipment_margin_ledger_key_unique
+        type: uniqueness
+        selector: job_charge_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (job_charge_id) must be unique per record.
+      - id: shipment_margin_ledger_required_complete
+        type: completeness
+        selector: shipment_id,charge_side,charge_code,transport_mode_code,counterparty_party_id,margin_status,disbursement_flag,recognition_date,estimated_amount_eur,margin_contribution_eur
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: shipment_margin_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: shipment_margin_ledger_job_charge_id_valid
+        type: valid_values
+        selector: job_charge_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^JCH-[0-9]{10}$.
+      - id: shipment_margin_ledger_charge_side_valid
+        type: valid_values
+        selector: charge_side
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: BUY, SELL.'
+      - id: shipment_margin_ledger_transport_mode_code_valid
+        type: valid_values
+        selector: transport_mode_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: 1, 2, 3, 4, 5, 6, 7, 8, 9.'
+      - id: shipment_margin_ledger_margin_status_valid
+        type: valid_values
+        selector: margin_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ESTIMATED, ACCRUED, FINAL.'
+      - id: shipment_margin_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: shipment_margin_ledger_job_charge_id_ref
+        type: valid_values
+        selector: job_charge_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null job_charge_id must exist in Job Charge Register (DP232).
+      - id: shipment_margin_ledger_shipment_id_ref
+        type: valid_values
+        selector: shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null shipment_id must exist in Shipment Master (DP179).
+      - id: shipment_margin_ledger_master_shipment_id_ref
+        type: valid_values
+        selector: master_shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null master_shipment_id must exist in Master Consolidation Register (DP233).
+      - id: shipment_margin_ledger_transport_mode_code_ref
+        type: valid_values
+        selector: transport_mode_code
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null transport_mode_code must exist in Transport Mode Code List (DP418).
+      - id: shipment_margin_ledger_counterparty_party_id_ref
+        type: valid_values
+        selector: counterparty_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null counterparty_party_id must exist in Party Register (DP398).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-commercial
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-pricing-managers
+      - group:sl-finance-controllers
+      - group:sl-key-account-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-forwarding_commercial-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Margin per job charge line, estimated then accrued then final, across air, sea and road
+        within the Forwarding, Pricing and Commercial domain only; outputs must respect the product's classification
+        and sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: shipment_margin_ledger_semantic_model
+    description: 'Business semantics of Shipment Margin Ledger (DP235) for analysts, BI tools and AI agents. Grain:
+      One row per job (house shipment) per charge line, in its latest margin status, keyed on the job charge line
+      Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: recognition_date
+    entities:
+    - name: job_charge_id
+      type: primary
+      expr: job_charge_id
+      description: Primary key. One row per job (house shipment) per charge line, in its latest margin status, keyed
+        on the job charge line
+    - name: shipment_id
+      type: foreign
+      expr: shipment_id
+      description: References Shipment Master (DP179); joins to its primary entity of the same name. Shipment (house
+        job) the charge line belongs to, from the Shipment Master
+    - name: master_shipment_id
+      type: foreign
+      expr: master_shipment_id
+      description: References Master Consolidation Register (DP233); joins to its primary entity of the same name.
+        Master shipment the charge is shared across, for a consolidated buy or sell; null for a charge on one house
+        job
+    - name: transport_mode_code
+      type: foreign
+      expr: transport_mode_code
+      description: References Transport Mode Code List (DP418); joins to its primary entity of the same name. UN/ECE
+        Recommendation 19 (DP418 list) one-digit mode of the job's main leg (1 sea, 2 rail, 3 road, 4 air, 5 mail,
+        6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known)
+    - name: counterparty_party_id
+      type: foreign
+      expr: counterparty_party_id
+      description: 'References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the other party to the charge: the carrier or supplier for a buy, the customer for a sell'
+    dimensions:
+    - name: charge_side
+      type: categorical
+      expr: charge_side
+      description: Whether the charge line is a cost the group pays (BUY) or a price it charges the customer (SELL)
+    - name: margin_status
+      type: categorical
+      expr: margin_status
+      description: 'Latest status of the line''s amount: estimated from the job price, accrued for an unbilled buy,
+        or final once the matching invoice is in'
+    - name: recognition_date
+      type: time
+      expr: recognition_date
+      description: Date the charge line is recognised, the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: margin_line_count
+      description: Count of distinct job charge lines in the selected population, buy and sell alike.
+      agg: count_distinct
+      expr: job_charge_id
+      createMetric: false
+      aggTimeDimension: recognition_date
+    - name: job_count
+      description: Count of distinct jobs (house shipments) with at least one charge line in the selected population.
+      agg: count_distinct
+      expr: shipment_id
+      createMetric: false
+      aggTimeDimension: recognition_date
+    - name: margin_contribution_eur_total
+      description: Sum of signed margin contributions in EUR; the margin of the selected jobs, meaningful only at
+        a stated margin_status.
+      agg: sum
+      expr: margin_contribution_eur
+      createMetric: false
+      aggTimeDimension: recognition_date
+    metrics:
+    - name: final_net_margin_eur
+      description: Margin on lines whose amounts are final and not disbursements, the margin the business reports
+        once the invoices are matched.
+      type: simple
+      measure: margin_contribution_eur_total
+      filter: margin_status = 'FINAL' AND disbursement_flag = false
+      owner: sl-commercial
+    - name: final_margin_line_count
+      description: Charge lines whose amounts are final, the lines whose margin will not move on a later bill.
+      type: simple
+      measure: margin_line_count
+      filter: margin_status = 'FINAL'
+      owner: sl-commercial
+    - name: final_line_share
+      description: Share of charge lines whose margin is final; a low share means the margin is still largely estimated.
+      type: ratio
+      numerator: final_margin_line_count
+      denominator: margin_line_count
+      owner: sl-commercial
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per job (house shipment) per charge line, in its latest margin status, keyed on the job charge
+        line
+      ai-instructions: 'One row per job charge line in its latest margin status. Cancelled lines and disbursements
+        are left out of margin. Margin of a job is the sum of margin_contribution_eur over its lines, read only
+        as final when margin_status is FINAL. Sum EUR columns only, never mix estimated_amount_eur with final_amount_eur
+        for the same line, and count distinct job_charge_id. Margin is confidential: output it to pricing, finance
+        and key account staff only.'
+      ai-example-questions: What was the final margin on shipment SHP-00412771 once all carrier invoices matched?
+        | Which jobs had the largest buy lines still at estimated status in the third quarter of 2026? | How many
+        sell lines in transport mode 4 have a negative final margin contribution?
+      ai-synonyms: Job Margin Ledger; Shipment Profitability; Margin Lines; Charge Margin Ledger
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp235_shipment_margin_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: silver.sl_forwarding_commercial.job_charge_register_v1
+  exposeId: job_charge_register
+  versionConstraint: ^1.0.0
+  purpose: 'Expected buy and sell per charge line: the estimated amount, the job and the counterparty.'
+  tags:
+  - derivation-input
+- productId: silver.sl_forwarding_commercial.carrier_accrual_ledger_v1
+  exposeId: carrier_accrual_ledger
+  versionConstraint: ^1.0.0
+  purpose: Accrued carrier cost for buy lines not yet invoiced at the period end.
+  tags:
+  - derivation-input
+- productId: silver.sl_forwarding_commercial.freight_invoice_register_v1
+  exposeId: freight_invoice_register
+  versionConstraint: ^1.0.0
+  purpose: Matched carrier invoice lines that give the final buy amount.
+  tags:
+  - derivation-input
+- productId: silver.sl_forwarding_commercial.customer_invoice_register_v1
+  exposeId: customer_invoice_register
+  versionConstraint: ^1.0.0
+  purpose: Customer invoice lines that give the final sell amount.
+  tags:
+  - derivation-input
+- productId: bronze.sl_reference.currency_and_exchange_rate_reference_v1
+  exposeId: currency_and_exchange_rate_reference
+  versionConstraint: ^1.0.0
+  purpose: ECB euro reference rates (rate type ECB_REFERENCE) on the invoice date, used to convert customer invoice
+    lines in other currencies to EUR.
+  tags:
+  - derivation-input
+- productId: bronze.sl_shipments_visibility.shipment_master_v1
+  exposeId: shipment_master
+  versionConstraint: ^1.0.0
+  purpose: Column shipment_id is a foreign key into DP179, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_forwarding_commercial.master_consolidation_register_v1
+  exposeId: master_consolidation_register
+  versionConstraint: ^1.0.0
+  purpose: Column master_shipment_id is a foreign key into DP233, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.transport_mode_code_list_v1
+  exposeId: transport_mode_code_list
+  versionConstraint: ^1.0.0
+  purpose: Column transport_mode_code is a foreign key into DP418, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column counterparty_party_id is a foreign key into DP398, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_forwarding_commercial.cost_to_serve_allocation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.lane_margin_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.customer_profitability_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_forwarding_commercial.margin_leakage_alert_stream_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.sl_forwarding_commercial.job_charge_register_v1
+    exposeId: job_charge_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_forwarding_commercial.carrier_accrual_ledger_v1
+    exposeId: carrier_accrual_ledger
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_forwarding_commercial.freight_invoice_register_v1
+    exposeId: freight_invoice_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_forwarding_commercial.customer_invoice_register_v1
+    exposeId: customer_invoice_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_reference.currency_and_exchange_rate_reference_v1
+    exposeId: currency_and_exchange_rate_reference
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_shipments_visibility.shipment_master_v1
+    exposeId: shipment_master
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_forwarding_commercial.master_consolidation_register_v1
+    exposeId: master_consolidation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.transport_mode_code_list_v1
+    exposeId: transport_mode_code_list
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived daily in dbt from the Job Charge Register (DP232), the Carrier Accrual Ledger (DP226),
+      the Freight Invoice Register (DP231) and the Customer Invoice Register (DP229)
+    taxonomy-lineage: Forwarding TMS, DP179, DP232, DP233, DP226, DP231, DP229, DP407 -> DP235 -> DP245; also read
+      by DP239, DP247, DP248
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-commercial
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp235_shipment_margin_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp235_shipment_margin_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-pricing-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-key-account-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-forwarding_commercial-pipeline
+    permissions:
+    - write
+    - insert
+    - update

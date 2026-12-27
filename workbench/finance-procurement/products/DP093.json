@@ -1,0 +1,347 @@
+{
+ "ref": "DP093",
+ "name": "VAT Return Line",
+ "layer": "gold",
+ "schema_name": "tax",
+ "table": "vat_return_line",
+ "domain": "Tax and E-invoicing",
+ "domain_code": "tax",
+ "subdomain": "VAT and Indirect Tax",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "VAT returns as prepared and filed, box by box and version by version",
+ "value_stream": "Tax Right, Reported Fast",
+ "owner_team": "fin-tax",
+ "grain": "One row per VAT return, box and version: one box of one version (the original or an amendment) of a periodic, annual or special scheme return of one group registration and tax period, from preparation to filing, merged to its latest state.",
+ "description": "Every box of the VAT returns the group's registrations file: periodic, annual and One Stop Shop returns, the original and each amendment, from preparation to filing. Each row holds the amount declared in the return currency, the base or VAT the period's invoice-line determinations give for the box, the version's status, filing time, preparer and approver. It is the record of VAT declared (Council Directive 2006/112/EC Arts 250 to 261) that the ledger reconciliation and tax audits start from.",
+ "business_value": "Without the returns as filed, box by box and version by version, the group cannot show an inspector what it declared, which amendment changed what or who approved it, and boxes the invoice lines do not support are found only in the audit.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "tax-teams",
+  "accounting-teams",
+  "internal-auditors",
+  "external-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "tax-teams",
+  "internal-auditors",
+  "external-auditors"
+ ],
+ "standards": [
+  "Council Directive 2006/112/EC (VAT Directive)"
+ ],
+ "upstream_systems": "Tax compliance and filing tool: each return version's boxes, status, filing acknowledgement and sign-off, exported per registration and tax period; conformed in the Databricks lakehouse (derived)",
+ "taxonomy_lineage": "Tax compliance tool, DP054, DP074, DP082 -> DP093 -> DP094",
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "Daily dbt model on Databricks: lands every return version the tax compliance tool holds, box by box, with status, filing time and sign-off; sums the period's DP082 determinations of the registration into each box through the tool's tax-code-to-box map (signed as DP082 holds them, so credit notes net off; a self-assessed reverse charge into both its VAT-due and deductible boxes; other currencies at the rate VAT law allows from DP054); marks the version that stands.",
+ "consumes": [
+  [
+   "DP082",
+   "The period's VAT determinations of the registration (base, VAT, code, direction, document type, tax point), summed into each box through the tool's box map."
+  ],
+  [
+   "DP054",
+   "ECB_REFERENCE rates (or the national rate where the law sets one) that translate determinations in other currencies into the return currency."
+  ]
+ ],
+ "wide_reason": "17 columns: a box is read only within its return version, so the row carries the version key, number, status and standing flag beside the box and its type; the determined amount ties each box to the invoice lines; the filing time and the D6 preparer and approver are the audit evidence.",
+ "partition_by": [
+  "period_end_date"
+ ],
+ "measures": [
+  {
+   "name": "return_line_count",
+   "agg": "count_distinct",
+   "expr": "vat_return_line_id",
+   "desc": "Count of distinct return boxes in the selected rows."
+  },
+  {
+   "name": "return_count",
+   "agg": "count_distinct",
+   "expr": "vat_return_ref",
+   "desc": "Count of distinct return versions in the selected rows; one per return when filtered on current_version_flag = true."
+  },
+  {
+   "name": "box_amount_total",
+   "agg": "sum",
+   "expr": "box_amount",
+   "desc": "Declared box amounts in the selected rows; meaningful only within one currency_code and one vat_box_type_code, on standing versions."
+  },
+  {
+   "name": "determined_amount_total",
+   "agg": "sum",
+   "expr": "determined_amount",
+   "desc": "Invoice-line amounts behind the selected boxes; read beside box_amount_total within one currency_code and one vat_box_type_code."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "filed_net_vat_balance",
+   "type": "simple",
+   "measure": "box_amount_total",
+   "filter": "current_version_flag = true AND vat_return_status_code = 'FILED' AND vat_box_type_code = 'NET_VAT_BALANCE'",
+   "desc": "Net VAT declared payable (positive) or refundable (negative) per registration and tax period, in the return currency; the cash the filed returns commit the group to."
+  },
+  {
+   "name": "filed_return_count",
+   "type": "simple",
+   "measure": "return_count",
+   "filter": "current_version_flag = true AND vat_return_status_code = 'FILED'",
+   "desc": "Returns filed, one per registration, return type and tax period, counted on the version that stands."
+  },
+  {
+   "name": "amended_return_count",
+   "type": "simple",
+   "measure": "return_count",
+   "filter": "current_version_flag = true AND vat_return_status_code = 'FILED' AND return_version_number > 1",
+   "desc": "Filed returns whose standing version is an amendment, by registration and year; each is an error found after filing."
+  },
+  {
+   "name": "amended_return_share",
+   "type": "ratio",
+   "numerator": "amended_return_count",
+   "denominator": "filed_return_count",
+   "desc": "Share of filed returns later amended, by registration, country and year; the quality KPI of the return process and a signal of audit exposure. A rate, never summed."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "vat_return_sign_off_segregated",
+   "type": "accuracy",
+   "selector": "vat_return_status_code,prepared_by_worker_id,approved_by_worker_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "APPROVED, FILED and REJECTED versions name prepared_by_worker_id and approved_by_worker_id, and the two differ (rule D6)."
+  },
+  {
+   "id": "vat_return_one_standing_version",
+   "type": "accuracy",
+   "selector": "tax_registration_id,vat_return_type_code,period_end_date,return_version_number,vat_return_status_code,current_version_flag,filed_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Per tax_registration_id, vat_return_type_code and period_end_date, current_version_flag is true on one version only, the highest FILED one where any is filed; filed_at is set exactly on FILED and REJECTED versions."
+  }
+ ],
+ "ai_instructions": "One row per box of one return version. For declared VAT read current_version_flag = true and vat_return_status_code = 'FILED'; never add versions, ANNUAL to PERIODIC returns or boxes of different vat_box_type_code, and add amounts only within one currency_code. Worker ids are withheld. An agent explains and drafts; a named tax manager approves and files.",
+ "ai_questions": "What net VAT did each German registration declare for November 2026? | Which returns filed in 2026 were amended, and which boxes changed between versions? | Which boxes of the latest returns differ most from the amounts their invoice-line determinations give?",
+ "ai_synonyms": "VAT Return Boxes; Filed VAT Returns; VAT Declaration Lines; Indirect Tax Return Detail",
+ "columns": [
+  {
+   "name": "vat_return_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^VRL-[A-Z0-9]{2,8}-[A-Z]{2}-[A-Z_]{3,24}-[0-9]{8}-[PAS]-V[0-9]{2}-[A-Z0-9]{1,12}$",
+   "desc": "Key of one box of one return version: VRL-, the body of its vat_return_ref (registration, period end, return type letter, version) and the box code; minted by the build",
+   "bd": "Names one declared figure, so the ledger reconciliation, an amendment and an inspector's query all point at the same box of the same version.",
+   "example": "VRL-DE01-DE-VAT-20261130-P-V01-66",
+   "syn": "VAT return line id; return box key"
+  },
+  {
+   "name": "vat_return_ref",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^VRT-[A-Z0-9]{2,8}-[A-Z]{2}-[A-Z_]{3,24}-[0-9]{8}-[PAS]-V[0-9]{2}$",
+   "desc": "Return version the box belongs to: VRT-, the tax_registration_id body, the period end (yyyymmdd), P, A or S for the return type and V with the two-digit version number",
+   "bd": "Groups the boxes of one filing, so returns are counted, approved and amended as a whole and the boxes of two versions are never mixed.",
+   "example": "VRT-DE01-DE-VAT-20261130-P-V01",
+   "syn": "VAT return; return version"
+  },
+  {
+   "name": "tax_registration_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP074.tax_registration_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Tax Registration Register (DP074) key of the group registration the return is filed under: an entity's VAT number, a VAT group, or an OSS or IOSS registration",
+   "bd": "Places the return with the entity, country, scheme and filing frequency it answers to; a return under a suspended or deregistered number is an error to stop.",
+   "example": "TR-DE01-DE-VAT",
+   "syn": "VAT registration; declaring registration"
+  },
+  {
+   "name": "vat_return_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "PERIODIC",
+    "ANNUAL",
+    "SPECIAL_SCHEME"
+   ],
+   "desc": "Kind of return, a list this product owns, with its letter (P, A, S) in the keys: the periodic return, an annual return, or a special scheme return",
+   "bd": "PERIODIC: the monthly or quarterly return of VAT due; ANNUAL: the year's return where national law requires one; SPECIAL_SCHEME: a One Stop Shop or import scheme return. Never add ANNUAL to PERIODIC.",
+   "example": "PERIODIC",
+   "syn": "return type; VAT return kind"
+  },
+  {
+   "name": "period_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "First day of the tax period the return covers, as the registration's filing frequency sets it: a month, a quarter or the year",
+   "bd": "With period_end_date it selects the determinations and ledger postings the return must agree with; a short first or last period after registration shows here.",
+   "example": "2026-11-01",
+   "syn": "tax period start; return period from"
+  },
+  {
+   "name": "period_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last day of the tax period the return covers; the time dimension and the partition key",
+   "bd": "Fixes the period the declared VAT belongs to and, under national rules, the filing and payment due dates the filing tracker (DP030) checks.",
+   "example": "2026-11-30",
+   "syn": "tax period end; return period; period end"
+  },
+  {
+   "name": "return_version_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "none",
+   "range": ">= 1",
+   "range_msg": "the original return is version 1 and each amendment adds one",
+   "desc": "Version of the return for its registration, type and period: 1 the original, then one more per amendment restating the whole return; a correction made in a later return stays in that return",
+   "bd": "Amendments show where a filed return was wrong; many in one registration are what an inspector, and the review of tax audit exposure, look at first.",
+   "example": "1",
+   "syn": "amendment number; return version"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the boxes of the version that stands: the latest FILED version, or the latest version in preparation while none is filed; set by the build",
+   "bd": "Reads what the registration has declared without adding superseded versions; an amendment in preparation replaces the filed figures only once it is filed.",
+   "example": "true",
+   "syn": "standing version; current version"
+  },
+  {
+   "name": "vat_return_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "PREPARED",
+    "APPROVED",
+    "FILED",
+    "REJECTED"
+   ],
+   "desc": "State of the return version, a list this product owns: PREPARED for review, APPROVED for filing, FILED and acknowledged by the authority, or REJECTED by the authority's gateway",
+   "bd": "Only FILED versions are declared VAT; PREPARED and APPROVED ones are reconciled before filing, and a REJECTED filing is corrected and resubmitted before the due date.",
+   "example": "FILED",
+   "syn": "return status; filing status"
+  },
+  {
+   "name": "vat_box_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "regex": "^[A-Z0-9]{1,12}$",
+   "desc": "Box or line of the return form as the tax compliance tool codes it, upper case without spaces or punctuation: the national form's own numbering, never a group code",
+   "bd": "Says what the figure is in the authority's terms, so an inspector's question about a box is answered from the same number; the box map links it to tax codes and accounts.",
+   "example": "66",
+   "syn": "return box; form field; box number"
+  },
+  {
+   "name": "vat_box_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "TAXABLE_BASE",
+    "VAT_DUE",
+    "VAT_DEDUCTIBLE",
+    "NET_VAT_BALANCE",
+    "OTHER"
+   ],
+   "desc": "Kind of figure the box holds, a list this product owns, set from the tool's box map: a base, VAT due, deductible VAT, the net balance or another figure",
+   "bd": "TAXABLE_BASE: net value of supplies or acquisitions; VAT_DUE: output and self-assessed VAT; VAT_DEDUCTIBLE: input VAT claimed; NET_VAT_BALANCE: payable or refundable total; OTHER: memo. Never add types.",
+   "example": "VAT_DEDUCTIBLE",
+   "syn": "box type; figure type"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency the return is filed in, the currency the member state of the registration requires; box_amount and determined_amount are stated in it",
+   "bd": "Keeps each return in its legal currency: returns in different currencies are never added, and group views translate them only for analysis.",
+   "example": "EUR",
+   "syn": "return currency; filing currency"
+  },
+  {
+   "name": "box_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Amount declared in the box in currency_code, as the form states it: bases and VAT positive, corrections negative where the form allows; on NET_VAT_BALANCE positive payable, negative refundable",
+   "bd": "The legal figure of VAT declared: summed on the VAT_DUE, VAT_DEDUCTIBLE or NET_VAT_BALANCE boxes of standing filed versions it gives what the group owes or reclaims per period.",
+   "example": "412880.37",
+   "syn": "declared amount; box value"
+  },
+  {
+   "name": "determined_amount",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Base or VAT the period's DP082 determinations give for the box through the box map, in currency_code, credit notes netted as DP082 signs them; null on NET_VAT_BALANCE and OTHER boxes",
+   "bd": "What the invoice lines support: a box above or below it carries an entry made only in the return, such as a pro-rata adjustment or a correction of an earlier period, which needs its evidence.",
+   "example": "409315.12",
+   "syn": "determined VAT; invoice-line total"
+  },
+  {
+   "name": "filed_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the version was submitted to the authority's gateway, as its acknowledgement records it; null while PREPARED or APPROVED",
+   "bd": "Proves when the return was filed against its due date, and shows whether a determination or attribution changed after filing, which then needs a correction.",
+   "example": "2026-12-09T14:22:05Z",
+   "syn": "filing time; submission time"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id (pseudonymous) of the tax accountant who prepared the version and submitted it for approval in the tax compliance tool",
+   "bd": "One half of segregated duties: the person who answers for the boxes and their evidence, never the one who approves the return for filing.",
+   "example": "WRK-3C7E1A90",
+   "syn": "return preparer; prepared by"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id (pseudonymous) of the tax manager who approved the version for filing; required from APPROVED and never equal to prepared_by_worker_id",
+   "bd": "The named person accountable for what was declared; an AI agent never approves or files, and a return filed without an independent approver breaks rule D6.",
+   "example": "WRK-8D24F5B1",
+   "syn": "return approver; approved by"
+  }
+ ]
+}

@@ -1,0 +1,639 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP015 | Fleet and Technical Management
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.mdm.vessel-identity-change.v1 -> Databricks Unity Catalog sl_silver.fleet_technical.vessel_identity_history (Delta)
+# Lineage   : Master-data hub, DP001 -> DP015 -> DP041, DP161
+# Grain     : One row per identity change event per vessel; events are appended and never edited, a correction is a new event
+# Standards : IMO Res. A.1215(34); ITU-R M.1371-5
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_fleet_technical.vessel_identity_history_v1
+name: Vessel Identity History
+description: 'The history of every identity change of a ship: each rename, reflag, IMO number change, call sign
+  or MMSI change, class change, ship-type change and change of registered owner, one row per event with the value
+  before and after. It keeps old names, flags and identifiers joinable to the one vessel key, so past voyages, AIS
+  messages and sanctions records still resolve to the same ship. Flag changes read over time are a standard sanctions
+  red flag. The IMO number is held as an attribute under IMO Res. A.1215(34).'
+domain: Fleet and Technical Management
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- fleet-technical
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp015
+  taxonomy-domain: fleet_technical
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-fleet
+  business-value: 'Without the history a renamed or reflagged ship appears as a new vessel: sanctions screening
+    misses the old name and flag, and emissions and voyage records split one ship across two keys.'
+  grain: One row per identity change event per vessel; events are appended and never edited, a correction is a new
+    event
+  consumers: sanctions-compliance-officers, maritime-safety-officers, fleet-managers, ai-agents
+  generated-by: industry-models
+  standards: IMO Res. A.1215(34); ITU-R M.1371-5
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-fleet
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-fleet'
+    oncall: sl-fleet-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Fleet and Technical Management
+    subdomain: Vessel Master and Ownership
+    businessCapability: past names, flags, call signs, MMSIs and class, resolved to one vessel
+    valueStream: Fleet
+exposes:
+- exposeId: vessel_identity_history
+  title: Vessel Identity History
+  description: 'Without the history a renamed or reflagged ship appears as a new vessel: sanctions screening misses
+    the old name and flag, and emissions and voyage records split one ship across two keys. Grain: One row per identity
+    change event per vessel; events are appended and never edited, a correction is a new event'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - fleet-technical
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: fleet_technical
+      table: vessel_identity_history
+      region: eu-central-1
+      partitionBy: &id001
+      - effective_from_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: vessel_identity_event_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one identity change event, format VIE followed by nine digits; one row
+        per change.
+      sensitivity: internal
+      businessName: Vessel IDentity Event ID
+      businessDefinition: The handle that cites one change in an audit or a sanctions file, so the same event is
+        never counted twice when a record is reprocessed.
+      validationRules:
+      - type: regex
+        constraint: ^VIE-[0-9]{9}$
+        message: Value must match pattern ^VIE-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: VIE-000412771
+        synonyms: Identity Event ID; Identity Change Key; Vessel Change ID
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Group surrogate key of the ship that changed, from the Vessel Register.
+      sensitivity: none
+      businessName: Vessel ID
+      businessDefinition: Links every past identity to the one ship, so a name change never splits its voyages,
+        emissions and sanctions history.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: Ship ID; Vessel Key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: identity_change_type_code
+      type: STRING
+      required: true
+      description: 'Kind of change: RENAME, REFLAG, IMO_CHANGE, CALL_SIGN_CHANGE, MMSI_CHANGE, CLASS_CHANGE, SHIP_TYPE_CHANGE
+        or REGISTERED_OWNER_CHANGE.'
+      sensitivity: none
+      businessName: IDentity Change Type Code
+      businessDefinition: Tells the reader what changed, so a rename is never read as a new ship and a reflag is
+        routed to the sanctions review.
+      validationRules:
+      - type: enum
+        constraint: RENAME,REFLAG,IMO_CHANGE,CALL_SIGN_CHANGE,MMSI_CHANGE,CLASS_CHANGE,SHIP_TYPE_CHANGE,REGISTERED_OWNER_CHANGE
+        message: 'Value must be one of: RENAME, REFLAG, IMO_CHANGE, CALL_SIGN_CHANGE, MMSI_CHANGE, CLASS_CHANGE,
+          SHIP_TYPE_CHANGE, REGISTERED_OWNER_CHANGE'
+      tags:
+      - dimension
+      labels:
+        example: REFLAG
+        synonyms: change type; identity change kind
+    - name: effective_from_date
+      type: DATE
+      required: true
+      description: Date the change took effect under the registry or the owner's records, not the date it was entered
+        in the system.
+      sensitivity: none
+      businessName: Effective From Date
+      businessDefinition: Fixes when each identity applied, so a past voyage or sanctions hit is checked against
+        the name and flag the ship held on that day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-04-01'
+        synonyms: Effective Date; Change Date; Valid From
+    - name: previous_value
+      type: STRING
+      required: false
+      description: 'Value before the change as text: old name, flag code, call sign, MMSI, IMO number or ship type;
+        for class and registered-owner changes the old body''s party_id; blank for a first registration'
+      sensitivity: internal
+      businessName: Previous Value
+      businessDefinition: Keeps the former identity joinable, the link that lets an old AIS message or customs record
+        still find the ship; owners and class societies are held as Party Register keys, never names.
+      labels:
+        example: CY
+        synonyms: Old Value; Former Identity; Prior Value
+    - name: new_value
+      type: STRING
+      required: true
+      description: Value after the change, as text in the same form as previous_value for the change type (party_id
+        for class and registered-owner changes)
+      sensitivity: internal
+      businessName: New Value
+      businessDefinition: The identity in force from the effective date; agents and screening rules compare it with
+        the current register to spot a missed change.
+      labels:
+        example: MT
+        synonyms: New Value; Current Identity; Changed Value
+    - name: flag_state_code
+      type: STRING
+      required: false
+      description: Flag state code of the ship after the change, as an ISO 3166-1 alpha-2 country code; blank where
+        the change is not about the flag.
+      sensitivity: none
+      businessName: Flag State Code
+      businessDefinition: Shows the flag the ship sailed under from the effective date, the field a flag-change
+        review starts from.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}$
+        message: Value must match pattern ^[A-Z]{2}$
+      labels:
+        example: MT
+        synonyms: flag; flag after change
+    - name: imo_number
+      type: STRING
+      required: false
+      description: IMO ship number of the vessel at the time of the event, held as text of IMO and digits; an attribute,
+        never a join key.
+      sensitivity: none
+      businessName: Imo Number
+      businessDefinition: Lets a reader confirm the permanent ship number across a rename or reflag, the one identifier
+        a sanctions match cannot lose.
+      validationRules:
+      - type: regex
+        constraint: ^IMO[0-9]{7,8}$
+        message: Value must match pattern ^IMO[0-9]{7,8}$
+      labels:
+        example: IMO1000019
+        synonyms: IMO Number; IMO Ship Number
+    - name: reason_text
+      type: STRING
+      required: false
+      description: Reason recorded for the change as the source gave it, free text up to 500 characters, such as
+        a sale, a re-registration or a renaming ceremony.
+      sensitivity: internal
+      businessName: Reason Text
+      businessDefinition: Explains a change in the words the source used, so a reflag due to a sale is not confused
+        with one made to avoid a sanctions check.
+      labels:
+        example: Re-registered after sale to group entity
+        synonyms: change reason; reason note
+    - name: source_document_ref
+      type: STRING
+      required: false
+      description: Reference of the document that evidences the change, such as the registration certificate or
+        the registry notice, as held in the group's document store.
+      sensitivity: internal
+      businessName: Source Document Ref
+      businessDefinition: Gives the proof for each identity change, so a reviewer can check the change against the
+        registry record and not against a second-hand source.
+      labels:
+        example: REG-NL-004127-2026
+        synonyms: Source Document; Evidence Reference
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: vessel_identity_history_key_unique
+        type: uniqueness
+        selector: vessel_identity_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (vessel_identity_event_id) must be unique per record.
+      - id: vessel_identity_history_required_complete
+        type: completeness
+        selector: vessel_id,identity_change_type_code,effective_from_date,new_value
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: vessel_identity_history_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: vessel_identity_history_vessel_identity_event_id_valid
+        type: valid_values
+        selector: vessel_identity_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VIE-[0-9]{9}$.
+      - id: vessel_identity_history_identity_change_type_code_valid
+        type: valid_values
+        selector: identity_change_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: RENAME, REFLAG, IMO_CHANGE, CALL_SIGN_CHANGE, MMSI_CHANGE, CLASS_CHANGE,
+          SHIP_TYPE_CHANGE, REGISTERED_OWNER_CHANGE.'
+      - id: vessel_identity_history_flag_state_code_valid
+        type: valid_values
+        selector: flag_state_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}$.
+      - id: vessel_identity_history_imo_number_valid
+        type: valid_values
+        selector: imo_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^IMO[0-9]{7,8}$.
+      - id: vessel_identity_history_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: vessel_identity_history_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-fleet
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-sanctions-compliance-officers
+      - group:sl-maritime-safety-officers
+      - group:sl-fleet-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-fleet_technical-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Past names, flags, call signs, MMSIs and class, resolved to one vessel within the Fleet
+        and Technical Management domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: vessel_identity_history_semantic_model
+    description: 'Business semantics of Vessel Identity History (DP015) for analysts, BI tools and AI agents. Grain:
+      One row per identity change event per vessel; events are appended and never edited, a correction is a new
+      event Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: effective_from_date
+    entities:
+    - name: vessel_identity_event_id
+      type: primary
+      expr: vessel_identity_event_id
+      description: Primary key. One row per identity change event per vessel; events are appended and never edited,
+        a correction is a new event
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Group surrogate
+        key of the ship that changed, from the Vessel Register.
+    dimensions:
+    - name: identity_change_type_code
+      type: categorical
+      expr: identity_change_type_code
+      description: 'Kind of change: RENAME, REFLAG, IMO_CHANGE, CALL_SIGN_CHANGE, MMSI_CHANGE, CLASS_CHANGE, SHIP_TYPE_CHANGE
+        or REGISTERED_OWNER_CHANGE.'
+    - name: effective_from_date
+      type: time
+      expr: effective_from_date
+      description: Date the change took effect under the registry or the owner's records, not the date it was entered
+        in the system.
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: identity_event_count
+      description: Count of distinct identity change events in the selection; filter on change type and period for
+        the population wanted.
+      agg: count_distinct
+      expr: vessel_identity_event_id
+      createMetric: false
+      aggTimeDimension: effective_from_date
+    - name: vessel_count
+      description: Count of distinct ships that have at least one identity change in the selection.
+      agg: count_distinct
+      expr: vessel_id
+      createMetric: false
+      aggTimeDimension: effective_from_date
+    metrics:
+    - name: reflag_event_count
+      description: Flag changes recorded, the events the sanctions team reads for flag hopping over a ship's history.
+      type: simple
+      measure: identity_event_count
+      filter: identity_change_type_code = 'REFLAG'
+      owner: sl-fleet
+    - name: reflagged_vessel_count
+      description: Ships that have changed flag at least once in the selected period, a count of ships and never
+        of events.
+      type: simple
+      measure: vessel_count
+      filter: identity_change_type_code = 'REFLAG'
+      owner: sl-fleet
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per identity change event per vessel; events are appended and never edited, a correction is
+        a new event
+      ai-instructions: 'Events are immutable: count distinct vessel_identity_event_id and never edit or delete history.
+        Join on vessel_id, not on the name or IMO number, which change. To match an old AIS message, use the MMSI_CHANGE
+        event in force at the message time. Owners and class appear as party_id. A flag change is a risk signal
+        to report, not a finding of wrongdoing.'
+      ai-example-questions: How many ships changed flag in 2026, and which flags did they move from? | What were
+        the former names and flags of vessel VSL-000412 before it joined the group? | Which vessels have changed
+        their MMSI or call sign in the last 12 months?
+      ai-synonyms: Vessel Identity Changes; Ship Name and Flag History; Vessel History
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp015_vessel_identity_history.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-vessel-identity-history
+  description: Continuously lands sl.mdm.vessel-identity-change.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_silver.fleet_technical.vessel_identity_history on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - vessel_identity_history
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.mdm.vessel-identity-change.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/fleet_technical/dlq/vessel_identity_history
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.mdm.vessel-identity-change.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-vessel-identity-history-v1
+consumes:
+- productId: bronze.sl_fleet_technical.vessel_register_v1
+  exposeId: vessel_register
+  versionConstraint: ^1.0.0
+  purpose: Column vessel_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_voyage_operations.ais_hourly_vessel_aggregate_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_fleet_technical.vessel_register_v1
+    exposeId: vessel_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Master-data hub vessel change events (over Redpanda), appended as immutable events and joined
+      to the Vessel Register on vessel_id
+    taxonomy-lineage: Master-data hub, DP001 -> DP015 -> DP041, DP161
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-fleet
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp015_vessel_identity_history.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp015_vessel_identity_history.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-sanctions-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-maritime-safety-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-fleet-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-fleet_technical-pipeline
+    permissions:
+    - write
+    - insert
+    - update

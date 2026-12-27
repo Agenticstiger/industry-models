@@ -1,0 +1,315 @@
+{
+ "ref": "DP131",
+ "name": "Goods and Service Receipt Lines",
+ "layer": "bronze",
+ "schema_name": "procurement",
+ "table": "goods_and_service_receipt_lines",
+ "domain": "Sourcing, Contracts and Purchasing",
+ "domain_code": "procurement",
+ "subdomain": "Requisition to Receipt",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "capability": "record goods and service receipts and their acceptance against order lines",
+ "value_stream": "Buy Well",
+ "owner_team": "fin-procurement",
+ "grain": "One row per goods receipt, service entry, return or reversal line posted against a purchase order line, at its latest inspection and acceptance state.",
+ "description": "Each goods receipt or service entry line posted against a purchase order line, with returns and reversals as lines of their own: quantities delivered, accepted and rejected with the reason, the value posted to goods received not invoiced, the delivery, acceptance and posting dates, and who posted and who accepted it. It is the receipt leg of the three-way match, the base of the GRNI accrual and the acceptance date the payment period can run from under Directive 2011/7/EU.",
+ "business_value": "Without receipt lines and acceptance dates, invoices are paid for goods never accepted or held for receipts nobody posted, GRNI is estimated by hand, and late-payment interest runs from dates the group cannot evidence.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "accounts-payable-teams",
+  "procurement-managers",
+  "accounting-teams",
+  "internal-control-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "accounts-payable-teams",
+  "internal-control-teams"
+ ],
+ "standards": [
+  "Directive 2011/7/EU (late payment) Arts 3 and 4",
+  "COSO Internal Control - Integrated Framework (2013)",
+  "Directive 2013/34/EU (Accounting Directive)"
+ ],
+ "topic": "fp.p2p.goods-receipt-line.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "ERP materials management and procurement suite: goods receipts, service entry sheets, returns and reversals with their inspection and acceptance status (merged on the line key over Redpanda)",
+ "taxonomy_lineage": "ERP goods receipts and service entries -> DP131 -> DP103, DP104, DP105, DP144, DP157, DP174",
+ "sectors": [
+  "cross-industry"
+ ],
+ "partition_by": [
+  "posting_date"
+ ],
+ "columns": [
+  {
+   "name": "goods_receipt_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$",
+   "desc": "Receipt line key: GR, the ERP goods receipt or service entry document number and the line in four digits, as posted; returns and reversals get keys of their own",
+   "bd": "One key per receipt line lets a receipt be matched to invoice lines once and traced from the GRNI accrual and the late-payment clock back to the posting.",
+   "example": "GR-2026-5000041273-0001",
+   "syn": "receipt line; GR line; service entry line"
+  },
+  {
+   "name": "purchase_order_line_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP126.purchase_order_line_id",
+   "desc": "Purchase order line received against, from Purchase Order Lines (DP126), which holds the supplier, buying entity, item, net price and order unit",
+   "bd": "Every receipt lowers what is still to be delivered on an order line and raises what must be invoiced; supplier and entity are read through it, never copied.",
+   "example": "PO-4500041273-00010",
+   "syn": "PO line; order line"
+  },
+  {
+   "name": "receipt_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "GOODS_RECEIPT",
+    "SERVICE_ENTRY",
+    "RETURN_TO_SUPPLIER",
+    "REVERSAL"
+   ],
+   "desc": "Kind of posting: GOODS_RECEIPT, SERVICE_ENTRY (services confirmed against the order), RETURN_TO_SUPPLIER (goods sent back) or REVERSAL (a receipt cancelled as posted in error)",
+   "bd": "RETURN_TO_SUPPLIER and REVERSAL lines carry positive quantities and values that cancel earlier receipts: subtract them, never add, when netting an order line's receipts or GRNI.",
+   "example": "SERVICE_ENTRY",
+   "syn": "receipt type; movement type"
+  },
+  {
+   "name": "original_goods_receipt_line_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GR-[0-9]{4}-[0-9A-Z]{6,12}-[0-9]{4}$",
+   "desc": "Receipt line a RETURN_TO_SUPPLIER or REVERSAL line cancels, a key of this product (a self-reference, so a plain attribute); null on GOODS_RECEIPT and SERVICE_ENTRY lines",
+   "bd": "Ties a return or reversal to the delivery it undoes, so rejected goods count once in supplier quality and a reversed receipt drops out of the three-way match.",
+   "example": "GR-2026-5000041188-0002",
+   "syn": "original receipt line; reversed receipt line"
+  },
+  {
+   "name": "delivery_note_ref",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Supplier's delivery note or despatch advice number for goods, or its service report reference for services, as captured at receipt; null where none was given",
+   "bd": "Invoices quote it (EN 16931 despatch advice reference, BT-16), so automated matching finds the receipt an invoice bills without a clerk searching for it.",
+   "example": "DN-88412-07",
+   "syn": "delivery note; despatch advice; service report"
+  },
+  {
+   "name": "delivered_quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Quantities are positive; returns and reversals are told apart by receipt_type_code, never by a sign",
+   "desc": "Quantity posted on the line in the order line's order unit: goods counted in, service quantity confirmed, or quantity returned or reversed; always positive (telecom DP437's name)",
+   "bd": "The receipt quantity an invoice line is matched against and the GRNI accrual is valued on; set against the order it shows short and over deliveries.",
+   "example": "24.000",
+   "syn": "received quantity; quantity delivered"
+  },
+  {
+   "name": "accepted_quantity",
+   "type": "DECIMAL(18,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Accepted quantity is part of delivered_quantity and never negative",
+   "desc": "Part of delivered_quantity accepted as conforming after inspection or verification; equal to delivered_quantity when NOT_REQUIRED; null while PENDING and on return and reversal lines",
+   "bd": "Only accepted goods and services should be paid: an invoice billing more than was accepted is held, and the accepted share is the supplier's first-time-right quality.",
+   "example": "24.000",
+   "syn": "quantity accepted; good quantity"
+  },
+  {
+   "name": "rejected_quantity",
+   "type": "DECIMAL(18,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Rejected quantity is part of delivered_quantity and never negative",
+   "desc": "Part of delivered_quantity rejected at inspection or verification, then returned or held for a claim; zero when none; null while PENDING and on return and reversal lines",
+   "bd": "Rejected quantity is credited or replaced by the supplier, so it drives claims, debit notes and supplier quality scoring rather than payment.",
+   "example": "0.000",
+   "syn": "quantity rejected; refused quantity"
+  },
+  {
+   "name": "rejection_reason_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NONE",
+    "DAMAGED",
+    "WRONG_ITEM",
+    "QUALITY_FAIL",
+    "OVER_DELIVERY",
+    "NOT_PERFORMED"
+   ],
+   "desc": "Why quantity was rejected or returned: NONE, DAMAGED, WRONG_ITEM, QUALITY_FAIL, OVER_DELIVERY or NOT_PERFORMED (service not delivered as entered); null while PENDING and on REVERSAL lines",
+   "bd": "Separates supplier faults that justify a claim (damage, wrong item, failed quality, service not performed) from over-delivery, which is simply sent back; telecom DP437's list plus NOT_PERFORMED.",
+   "example": "NONE",
+   "syn": "rejection reason; return reason"
+  },
+  {
+   "name": "received_value_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Value posted to the goods received not invoiced (GR/IR) clearing account: quantity at the order's net price, or the service entry value, in euro at the posting rate; positive for every type",
+   "bd": "The value the period-end GRNI accrual is built from and the receipt leg of the three-way match is priced at; return and reversal lines take it back out.",
+   "example": "2052.00",
+   "syn": "receipt value; GR value"
+  },
+  {
+   "name": "delivery_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Date the goods arrived or the service was completed, as on the delivery note or service entry; for returns the date the goods left; may precede posting_date",
+   "bd": "Receipt of the goods or services: a date the late-payment period can run from and the day the 30-day acceptance limit starts; posting well after it is a cut-off risk.",
+   "example": "2026-11-24",
+   "syn": "receipt date; goods received date; service date"
+  },
+  {
+   "name": "acceptance_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NOT_REQUIRED",
+    "PENDING",
+    "ACCEPTED",
+    "PARTIALLY_ACCEPTED",
+    "REJECTED"
+   ],
+   "desc": "Acceptance or verification state: NOT_REQUIRED (no procedure; accepted on receipt, and on returns and reversals), PENDING, ACCEPTED, PARTIALLY_ACCEPTED or REJECTED",
+   "bd": "PENDING keeps matching invoices on hold; ACCEPTED and PARTIALLY_ACCEPTED release them for the accepted quantity; REJECTED leads to a return or claim; NOT_REQUIRED needs no approver.",
+   "example": "ACCEPTED",
+   "syn": "acceptance status; verification status"
+  },
+  {
+   "name": "acceptance_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the acceptance or verification procedure concluded, as the approver recorded it; null while PENDING and when NOT_REQUIRED",
+   "bd": "Where a contract or statute sets an acceptance procedure, the payment period can run from this date (Directive 2011/7/EU Arts 3 and 4); the procedure may take at most 30 days unless expressly agreed.",
+   "example": "2026-11-27",
+   "syn": "acceptance date; verification date"
+  },
+  {
+   "name": "posting_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the receipt line posted to the ledger, which sets its accounting period and the GR/IR posting; the as-of date and the partition key",
+   "bd": "Decides the period a receipt falls in for the GRNI accrual and cut-off testing: a November delivery posted in December is a cut-off error auditors look for.",
+   "example": "2026-11-25",
+   "syn": "posting date; GR posting date"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "Worker (hr-workforce worker_id, pseudonymous) who posted the goods receipt or entered the service entry; null when the supplier entered it in the supplier portal or an interface posted it",
+   "bd": "Shows who claimed the delivery happened; segregation-of-duties tests set it against the order line's buyer and the approver, since buyer-also-receiver is a known fraud path.",
+   "example": "WRK-7F3A9C21",
+   "syn": "posted by; receiver"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "Worker (hr-workforce worker_id, pseudonymous) who accepted the service entry or released the goods from inspection; null while PENDING and when NOT_REQUIRED",
+   "bd": "The named person who confirmed the goods or services conform, the approval the three-way match relies on; never the worker who posted the line (protection rule D6).",
+   "example": "WRK-2B9E6D04",
+   "syn": "accepted by; approver"
+  }
+ ],
+ "measures": [
+  {
+   "name": "receipt_line_count",
+   "agg": "count_distinct",
+   "expr": "goods_receipt_line_id",
+   "desc": "Count of distinct receipt, service entry, return and reversal lines in the selected rows."
+  },
+  {
+   "name": "received_value_total_eur",
+   "agg": "sum",
+   "expr": "received_value_eur",
+   "desc": "Received value in euro summed over the selected lines; keep return and reversal lines apart by receipt_type_code, as they take value back out."
+  },
+  {
+   "name": "rejected_quantity_total",
+   "agg": "sum",
+   "expr": "rejected_quantity",
+   "desc": "Rejected quantity summed over the selected lines; meaningful only within one order line or item, since order units differ."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "pending_acceptance_line_count",
+   "type": "simple",
+   "measure": "receipt_line_count",
+   "filter": "acceptance_status_code = 'PENDING'",
+   "desc": "Receipt and service entry lines still awaiting acceptance; each one holds the invoice lines that bill it."
+  },
+  {
+   "name": "accepted_receipt_line_count",
+   "type": "simple",
+   "measure": "receipt_line_count",
+   "filter": "acceptance_status_code IN ('ACCEPTED', 'PARTIALLY_ACCEPTED')",
+   "desc": "Receipt and service entry lines whose acceptance or verification procedure concluded with goods or services accepted."
+  },
+  {
+   "name": "late_acceptance_line_count",
+   "type": "simple",
+   "measure": "receipt_line_count",
+   "filter": "acceptance_status_code IN ('ACCEPTED', 'PARTIALLY_ACCEPTED') AND acceptance_date > date_add(delivery_date, 30)",
+   "desc": "Accepted lines whose acceptance concluded more than 30 days after delivery, the Directive 2011/7/EU limit unless expressly agreed; each needs the agreed term behind it."
+  },
+  {
+   "name": "late_acceptance_share",
+   "type": "ratio",
+   "numerator": "late_acceptance_line_count",
+   "denominator": "accepted_receipt_line_count",
+   "desc": "Share of accepted receipt lines accepted more than 30 days after delivery; a ratio of line counts, never an average of shares."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "goods_receipt_lines_preparer_not_approver",
+   "type": "accuracy",
+   "selector": "prepared_by_worker_id,approved_by_worker_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Where both are set, the worker who accepted a service entry or released goods from inspection differs from the worker who posted the line (protection rule D6): nobody both claims and approves a receipt that lets an invoice pay."
+  },
+  {
+   "id": "goods_receipt_lines_quantities_reconcile",
+   "type": "accuracy",
+   "selector": "receipt_type_code,acceptance_status_code,delivered_quantity,accepted_quantity,rejected_quantity",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On GOODS_RECEIPT and SERVICE_ENTRY lines not PENDING, accepted_quantity plus rejected_quantity equals delivered_quantity; while PENDING, and on returns and reversals, both are null. Otherwise invoices are released for quantities nobody accepted."
+  }
+ ],
+ "ai_instructions": "One row per receipt line at its latest acceptance state; count with count_distinct. RETURN_TO_SUPPLIER and REVERSAL lines hold positive quantities and values that cancel receipts: subtract them by receipt_type_code. Quantities are in each order line's unit: sum only within one order line or item. Worker ids are personal data. The agent explains and chases; only a named approver accepts.",
+ "ai_questions": "How many service entry lines are still pending acceptance, and what is the oldest delivery date among them? | What share of receipt lines accepted in 2026 were accepted more than 30 days after delivery? | Which purchase order lines had goods returned to the supplier as damaged or failing quality this quarter?",
+ "ai_synonyms": "Goods Receipts; Service Entry Sheets; Receiving Lines; GR Lines; Receipts and Acceptances"
+}

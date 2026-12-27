@@ -1,0 +1,283 @@
+{
+  "ref": "DP184",
+  "name": "Logistic Unit Register",
+  "layer": "bronze",
+  "schema_name": "shipments_visibility",
+  "table": "logistic_unit_register",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Shipment Master",
+  "capability": "trace each pallet, carton and parcel to the shipment it travels on",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per logistic unit (pallet, carton, parcel or tote) per shipment, current state keyed on logistic_unit_id alone; a unit shipped again on a later shipment is a new row",
+  "description": "Register of the logistic units each shipment travels in: one row per pallet, carton, parcel or tote on a shipment, with its GS1 SSCC where labelled, the consignment and goods item it carries, the content GTIN and count for single-item units, gross weight, the group warehouse that built it and a parcel's tracking number. A CDC current view from the transport platform. Warehouse, parcel and control-tower teams use it to trace a scanned unit to its shipment.",
+  "business_value": "Without it, a pallet scanned at a warehouse dock or a parcel scanned at delivery cannot be tied to the shipment that carried it, so a client's question about one missing pallet becomes a search through several systems.",
+  "criticality": "medium",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P7Y",
+  "refresh": "hourly",
+  "consumers": [
+    "warehouse-managers",
+    "forwarding-operators",
+    "parcel-network-managers",
+    "control-tower-analysts",
+    "ai-agents"
+  ],
+  "standards": [
+    "GS1 SSCC",
+    "GS1 GTIN",
+    "GS1 EPCIS 2.0.1"
+  ],
+  "topic": "sl.tms.logistic-unit.v1",
+  "acquisition_mode": "cdc",
+  "upstream_systems": "Transport management platform, logistic units declared on the shipment from the shipper's despatch advice or the group warehouse's dispatch (CDC over Redpanda)",
+  "taxonomy_lineage": "Transport management platform, DP179, DP183, DP319 -> DP184 -> SSCC tracing of warehouse scans (DP322, DP324, DP328, DP331 hold sscc as a plain value) and parcels (DP348 by parcel_tracking_number); no reader wired in the taxonomy yet",
+  "sectors": [
+    "forwarding-customs",
+    "liner-shipping",
+    "cross-industry"
+  ],
+  "columns": [
+    {
+      "name": "logistic_unit_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^LGU-[0-9]{9}$",
+      "desc": "Group surrogate of one logistic unit on one shipment (LGU- plus 9 digits), minted by the transport management platform when the unit is first declared on the shipment; never reused",
+      "bd": "The key every product joins on to reach a pallet or parcel; a unit that travels again on a later shipment gets a new key, so its SSCC alone never identifies the row.",
+      "example": "LGU-000412771",
+      "syn": "logistic unit id; handling unit id; pallet id"
+    },
+    {
+      "name": "shipment_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP179.shipment_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^SHP-[0-9]{8}$",
+      "desc": "Shipment Master (DP179) key of the shipment the unit travels on",
+      "bd": "Answers the tracing question itself: which customer job a scanned pallet or parcel belongs to, so the right customer, documents and exceptions are found.",
+      "example": "SHP-00412771",
+      "syn": "shipment; job number; house shipment"
+    },
+    {
+      "name": "sscc",
+      "type": "STRING",
+      "sens": "internal",
+      "regex": "^[0-9]{18}$",
+      "desc": "GS1 Serial Shipping Container Code on the unit's label, 18 digits with its check digit, as the shipper's despatch advice or the group warehouse gives it; null for an unlabelled unit. A plain attribute, never a join key",
+      "bd": "The number scanners read: a pallet scanned at a dock or packed at a station is traced to its shipment by looking its SSCC up here with the scan date, the scan-to-shipment match the tracing use case counts.",
+      "example": "000412771000000123",
+      "syn": "SSCC; serial shipping container code; pallet label number"
+    },
+    {
+      "name": "consignment_reference",
+      "type": "STRING",
+      "sens": "confidential",
+      "desc": "Consignor's or forwarder's reference for the consignment the unit belongs to on the shipment, as on the Consignment Goods Item Register (DP183); null until the unit is assigned to a consignment",
+      "bd": "Separates the units of different consignors on a groupage shipment, so a missing pallet is chased with the right shipper and its goods items.",
+      "example": "CON-00412771",
+      "syn": "consignment reference; consignor reference"
+    },
+    {
+      "name": "goods_item_id",
+      "type": "STRING",
+      "fk": "DP183.goods_item_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^GIT-[0-9]{9}$",
+      "desc": "Consignment Goods Item Register (DP183) key of the goods item the unit carries, where it carries one goods item only; null for a mixed unit",
+      "bd": "Ties a single-item pallet to its declared goods line, HS code and dangerous-goods flag, so a damaged or missing unit shows what was lost.",
+      "example": "GIT-000412771",
+      "syn": "goods item; goods line"
+    },
+    {
+      "name": "logistic_unit_type_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "PALLET",
+        "CARTON",
+        "PARCEL",
+        "TOTE",
+        "OTHER"
+      ],
+      "desc": "Kind of logistic unit as declared on the shipment, a list this product owns",
+      "bd": "PALLET loaded pallet; CARTON a case shipped on its own; PARCEL a unit handed to a parcel network; TOTE a reusable crate; OTHER crates, drums or bundles. Tracing and handling rates differ by kind.",
+      "example": "PALLET",
+      "syn": "unit type; handling unit type"
+    },
+    {
+      "name": "content_gtin",
+      "type": "STRING",
+      "sens": "internal",
+      "regex": "^[0-9]{14}$",
+      "desc": "GS1 GTIN of the trade items on a unit that holds one item type only, left-padded to 14 digits, as the label states it; null for a mixed unit. Not the base-unit gtin of DP320",
+      "bd": "Lets a receiving warehouse book a single-item pallet without opening it and shows which product a lost unit held.",
+      "example": "10004127710108",
+      "syn": "content GTIN; trade item number"
+    },
+    {
+      "name": "content_trade_item_count",
+      "type": "INTEGER",
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "content_trade_item_count cannot be negative",
+      "desc": "Number of trade items of content_gtin on the unit, as the label or despatch advice states it; null when content_gtin is null",
+      "bd": "The count a receipt checks against; a shortfall at receipt opens a claim on the shipment the unit travelled on.",
+      "example": "48",
+      "syn": "item count; units on pallet"
+    },
+    {
+      "name": "gross_weight_kg",
+      "type": "DECIMAL(18,3)",
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "gross_weight_kg cannot be negative",
+      "desc": "Gross weight of the unit with its contents and packaging, kilograms, as declared on the shipment or weighed at the group warehouse; null when not given",
+      "bd": "Checks a unit against its consignment weight and sets the liability limit per kilogram if the unit is lost.",
+      "example": "642.500",
+      "syn": "gross weight; unit weight; pallet weight"
+    },
+    {
+      "name": "warehouse_site_id",
+      "type": "STRING",
+      "fk": "DP319.warehouse_site_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^WHS-[0-9]{4}$",
+      "desc": "Warehouse Site Register (DP319) key of the group warehouse that built or dispatched the unit; null for a unit the shipper built",
+      "bd": "Points a tracing query to the site whose task and inventory records hold the same SSCC, and splits label coverage between the group's sites and shippers.",
+      "example": "WHS-0041",
+      "syn": "warehouse site; dispatch site"
+    },
+    {
+      "name": "parcel_tracking_number",
+      "type": "STRING",
+      "sens": "internal",
+      "desc": "Tracking number on the parcel label when the unit is handed to the group's parcel network, as the parcel unit issues it; null for other units. A plain attribute",
+      "bd": "Joins a carton to the parcel register and its delivery scans, which carry the tracking number and not the SSCC.",
+      "example": "SLP04127710024",
+      "syn": "tracking number; parcel number"
+    },
+    {
+      "name": "change_type",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "none",
+      "enum": [
+        "INSERT",
+        "UPDATE",
+        "DELETE"
+      ],
+      "desc": "CDC operation of the last change the transport management platform emitted for this unit",
+      "bd": "A DELETE retracts a unit declared in error and drops out of every count; a unit lost in transit stays as a row, so the claim can find it.",
+      "example": "UPDATE",
+      "syn": "cdc op; change operation"
+    },
+    {
+      "name": "changed_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "none",
+      "desc": "Timestamp (UTC) the last change to the unit was committed in the transport management platform",
+      "bd": "Orders competing updates so the latest change wins, and dates a relabel or weight correction a dispute asks about.",
+      "example": "2026-12-11T07:42:10Z",
+      "syn": "source commit time; last change time"
+    },
+    {
+      "name": "record_date",
+      "type": "DATE",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "none",
+      "desc": "Calendar date (UTC) of the last change; the as-of date of the current record and the partition key",
+      "bd": "Shows how recently a unit's record changed; units are counted on logistic_unit_id, never summed across dates.",
+      "example": "2026-12-11",
+      "syn": "as of date; change date"
+    }
+  ],
+  "partition_by": [
+    "record_date"
+  ],
+  "unique": [
+    "logistic_unit_id"
+  ],
+  "measures": [
+    {
+      "name": "logistic_unit_count",
+      "agg": "count_distinct",
+      "expr": "logistic_unit_id",
+      "desc": "Count of distinct logistic units; filter change_type <> 'DELETE' for live units."
+    },
+    {
+      "name": "shipment_count",
+      "agg": "count_distinct",
+      "expr": "shipment_id",
+      "desc": "Count of distinct shipments the selected units travel on."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "live_logistic_unit_count",
+      "type": "simple",
+      "measure": "logistic_unit_count",
+      "filter": "change_type <> 'DELETE'",
+      "desc": "Logistic units on the group's shipments, retracted units left out: the base of label coverage."
+    },
+    {
+      "name": "sscc_labelled_unit_count",
+      "type": "simple",
+      "measure": "logistic_unit_count",
+      "filter": "change_type <> 'DELETE' AND sscc IS NOT NULL",
+      "desc": "Live units carrying an SSCC, the units a warehouse or delivery scan can be matched to a shipment for."
+    },
+    {
+      "name": "sscc_label_coverage",
+      "type": "ratio",
+      "numerator": "sscc_labelled_unit_count",
+      "denominator": "live_logistic_unit_count",
+      "desc": "Share of live units with an SSCC, by unit type, site or shipper: the ceiling on scan-to-shipment matching."
+    },
+    {
+      "name": "traceable_shipment_count",
+      "type": "simple",
+      "measure": "shipment_count",
+      "filter": "change_type <> 'DELETE' AND sscc IS NOT NULL",
+      "desc": "Shipments with at least one SSCC-labelled unit, the shipments a scanned pallet or carton can be traced to."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "logistic_unit_sscc_check_digit",
+      "type": "accuracy",
+      "selector": "sscc",
+      "threshold": 0.995,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Where sscc is set, its 18th digit is the GS1 modulo-10 check digit of the first 17; a wrong digit is a mis-keyed label that no scan will match."
+    },
+    {
+      "id": "logistic_unit_content_pair",
+      "type": "accuracy",
+      "selector": "content_gtin,content_trade_item_count,goods_item_id",
+      "threshold": 0.99,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "content_trade_item_count is set only with content_gtin, and a unit with content_gtin carries one goods item (goods_item_id set); mixed units leave all three null."
+    }
+  ],
+  "ai_instructions": "Current view, one row per logistic unit per shipment; drop change_type = 'DELETE'. To trace a scanned SSCC, look it up here and take the row whose shipment was live at the scan date: one SSCC can recur on a later shipment, so never treat sscc as unique or as a join key. Count units on logistic_unit_id. Shipment data is commercial: answer only within the asking customer's own shipments.",
+  "ai_questions": "Which shipment and consignment does the unit with SSCC 000412771000000123 belong to? | What share of live logistic units carry an SSCC label, by unit type and group warehouse? | How many pallets and parcels travel on shipment SHP-00412771, and which have a parcel tracking number?",
+  "ai_synonyms": "SSCC Register; Pallet Register; Handling Unit Register; Logistic Unit Master; Package Register"
+}

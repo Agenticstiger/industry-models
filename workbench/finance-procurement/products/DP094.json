@@ -1,0 +1,352 @@
+{
+ "ref": "DP094",
+ "name": "VAT Return Ledger Reconciliation",
+ "layer": "gold",
+ "schema_name": "tax",
+ "table": "vat_return_ledger_reconciliation",
+ "domain": "Tax and E-invoicing",
+ "domain_code": "tax",
+ "subdomain": "VAT and Indirect Tax",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "three-way tie-out of VAT return boxes, invoice-line VAT and control accounts",
+ "value_stream": "Tax Right, Reported Fast",
+ "owner_team": "fin-tax",
+ "grain": "One row per VAT return line, VAT control account and reconciliation run: one VAT-due or deductible box of one return version paired with one control account its tax codes post to, compared in one run.",
+ "description": "The three-way tie-out of each VAT return to the books: for every VAT-due and deductible box of a return version and each VAT control account its tax codes post to, the amount declared, the VAT the period's invoice-line determinations give and the movement on the account in the ledger, with the difference, its reason, status, preparer and certifier per run. It is the evidence that the accounts VAT Directive Art 242 requires support the return.",
+ "business_value": "Without a box-by-box tie-out to the control accounts, differences are found by the inspector, not the tax team: manual journals on VAT accounts, VAT posted in the wrong period and entries made only in the return become assessments and interest.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "tax-teams",
+  "accounting-teams",
+  "internal-auditors",
+  "external-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "tax-teams",
+  "internal-auditors",
+  "external-auditors"
+ ],
+ "standards": [
+  "Council Directive 2006/112/EC (VAT Directive)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from the returns, determinations and ledger), with the tax team's difference reasons and certification from the tax compliance tool's reconciliation review",
+ "taxonomy_lineage": "DP093, DP082, DP011, DP073, DP010, DP007, DP006, DP054, DP164, tax compliance tool review -> DP094 -> VAT return to ledger reconciliation and tax audit evidence",
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks: pairs each VAT_DUE and VAT_DEDUCTIBLE box of a DP093 return version with the control accounts its determinations post to (DP011, or DP073 while unposted), sums determinations per pair, takes each account's movement over the tax period from DP010 less the settlement entry (DP007, DP006), splits shared boxes and accounts by determined VAT, adds a run when an input changes, and lands reasons and certification from the tool.",
+ "consumes": [
+  [
+   "DP082",
+   "Determinations of the tax period with tax code, direction, document type and journal line, summed per box and control account."
+  ],
+  [
+   "DP011",
+   "VAT postings of each DP082 determination per ledger with their account, the output side of a self-assessed reverse charge included, which pair every box with its accounts."
+  ],
+  [
+   "DP073",
+   "The control account each tax code posts to at the tax point, which pairs determinations not yet posted."
+  ],
+  [
+   "DP010",
+   "Period debits and credits of each control account in the leading IFRS ledger, LOCAL view, over the accounting periods of the tax period."
+  ],
+  [
+   "DP007",
+   "Lines of the VAT settlement entry on each control account, left out of the movement so clearing the account to VAT payable does not hide the period's VAT."
+  ],
+  [
+   "DP006",
+   "Entry source and supporting document, which identify the settlement entry (posting_source_code TAX citing the return)."
+  ],
+  [
+   "DP054",
+   "CLOSING rates for the unexplained difference in EUR, and ECB_REFERENCE rates where a ledger's local currency differs from the return currency."
+  ]
+ ],
+ "partition_by": [
+  "period_end_date"
+ ],
+ "measures": [
+  {
+   "name": "reconciliation_count",
+   "agg": "count_distinct",
+   "expr": "vat_reconciliation_id",
+   "desc": "Count of distinct box and account reconciliations in the selected rows."
+  },
+  {
+   "name": "unexplained_difference_total_eur",
+   "agg": "sum",
+   "expr": "unexplained_difference_eur",
+   "desc": "Absolute unexplained differences in EUR across the selected rows; read on latest runs, never adding two runs of one pair."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unexplained_vat_difference_eur",
+   "type": "simple",
+   "measure": "unexplained_difference_total_eur",
+   "filter": "latest_run_flag = true",
+   "desc": "Absolute difference between VAT boxes and control accounts that no reason explains, by registration, return and period; the KPI the use case is proven on, before and after."
+  },
+  {
+   "name": "latest_reconciliation_count",
+   "type": "simple",
+   "measure": "reconciliation_count",
+   "filter": "latest_run_flag = true",
+   "desc": "Box and account pairs reconciled, counted once on their latest run, by registration and period."
+  },
+  {
+   "name": "matched_reconciliation_count",
+   "type": "simple",
+   "measure": "reconciliation_count",
+   "filter": "latest_run_flag = true AND vat_reconciliation_status_code = 'MATCHED'",
+   "desc": "Box and account pairs whose latest run shows no difference beyond tolerance."
+  },
+  {
+   "name": "matched_reconciliation_share",
+   "type": "ratio",
+   "numerator": "matched_reconciliation_count",
+   "denominator": "latest_reconciliation_count",
+   "desc": "Share of box and account pairs that tie without explanation, by registration and period; rises as determinations, postings and returns come from one source. A rate, never summed."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "vat_reconciliation_amounts_consistent",
+   "type": "accuracy",
+   "selector": "return_amount,ledger_amount,difference_amount,unexplained_difference_eur,vat_reconciliation_status_code,vat_difference_reason_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "difference_amount equals return_amount less ledger_amount; unexplained_difference_eur is zero on MATCHED, EXPLAINED and CORRECTED rows and above zero on OPEN rows; vat_difference_reason_code is set exactly on EXPLAINED and CORRECTED rows."
+  },
+  {
+   "id": "vat_reconciliation_certified_segregated",
+   "type": "accuracy",
+   "selector": "vat_reconciliation_status_code,prepared_by_worker_id,approved_by_worker_id,ai_suggestion_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "A row with approved_by_worker_id names a prepared_by_worker_id and the two differ; no OPEN row is certified; a row with ai_suggestion_id names the preparer who decided on the proposal (rule D6)."
+  }
+ ],
+ "ai_instructions": "One row per box, control account and run: read latest_run_flag = true. Amounts are in the return currency, signed as the box; where a box spans accounts or an account serves boxes the pair is split by allocation, so judge it on box or account totals. Worker ids are withheld. An agent explains and may propose a reason (DP164, ai_suggestion_id); a named preparer sets it and a reviewer certifies.",
+ "ai_questions": "Which VAT boxes of the November 2026 returns still carry an unexplained difference with their control accounts? | How much unexplained difference between returns and the ledger remains for 2026, by registration? | Which control accounts most often have manual journals as the reason for a difference?",
+ "ai_synonyms": "VAT Reconciliation; Return to GL Reconciliation; VAT Control Account Reconciliation; VAT Return Tie-out",
+ "columns": [
+  {
+   "name": "vat_reconciliation_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^VRC-[A-Z0-9]{2,8}-[A-Z]{2}-[A-Z_]{3,24}-[0-9]{8}-[PAS]-V[0-9]{2}-[A-Z0-9]{1,12}-([A-Z0-9]{2,8}-)?[A-Z0-9]{4,12}-R[0-9]{2}$",
+   "desc": "Key of one pair in one run: VRC-, the vat_return_line_id body, the gl_account_id body (chart and number) and R with the two-digit run of that pair; minted by the build",
+   "bd": "Names one comparison of one box with one account at one time, so a reviewer's certification and an inspector's question point at the run they saw.",
+   "example": "VRC-DE01-DE-VAT-20261130-P-V01-66-GRP-157600-R02",
+   "syn": "VAT reconciliation id; tie-out key"
+  },
+  {
+   "name": "vat_return_line_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP093.vat_return_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "VAT Return Line (DP093) key of the box reconciled: a VAT_DUE or VAT_DEDUCTIBLE box of one return version",
+   "bd": "Ties the comparison to the declared figure and its version, so a box reconciled before filing and again after an amendment keeps both trails.",
+   "example": "VRL-DE01-DE-VAT-20261130-P-V01-66",
+   "syn": "VAT return line; return box"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP002.gl_account_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Group Chart of Accounts (DP002) key of the VAT control account compared: the account the box's determinations post to (DP011), or should post to by tax code (DP073) while unposted",
+   "bd": "The ledger balance the box must agree with; a determination posting to another account, or a journal keyed straight onto it, shows up as a difference here.",
+   "example": "GL-GRP-157600",
+   "syn": "VAT control account; tax account"
+  },
+  {
+   "name": "period_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last day of the tax period of the return version (DP093 period_end_date); the time dimension and the partition key",
+   "bd": "Places the reconciliation with its return, so differences are read per period and those carried into the next period's return can be followed.",
+   "example": "2026-11-30",
+   "syn": "tax period end; return period"
+  },
+  {
+   "name": "reconciled_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the run compared the pair, after a change in the box, its determinations or the account's postings",
+   "bd": "Shows whether the return was reconciled before it was filed, and which late postings or amendments made a later run necessary.",
+   "example": "2026-12-08T05:41:12Z",
+   "syn": "run time; reconciliation time"
+  },
+  {
+   "name": "latest_run_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the most recent run of each box and account pair; the build sets earlier runs false when a newer run lands (DP177's name and meaning)",
+   "bd": "Reads where each pair stands now without adding its history; earlier runs stay as the evidence of what was known at filing.",
+   "example": "true",
+   "syn": "latest run; current result"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of the return (DP093 currency_code), in which the return, determined and ledger amounts of the row are stated",
+   "bd": "Compares like with like in the return's legal currency; a ledger kept in another currency is translated before comparison, and differences are added across returns only in EUR.",
+   "example": "EUR",
+   "syn": "return currency; reconciliation currency"
+  },
+  {
+   "name": "return_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Part of the DP093 box_amount compared with this account, in currency_code: the whole box where its tax codes post to one account, else split in proportion to determined_vat_amount",
+   "bd": "What the return declares against this account; a box's rows add up to its box amount, so nothing declared escapes the comparison.",
+   "example": "184220.40",
+   "syn": "declared VAT; return side"
+  },
+  {
+   "name": "determined_vat_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "VAT of the period's DP082 determinations in the box whose VAT posts, or should post, to this account, in currency_code, credit notes netted as DP082 signs them; signed as the box",
+   "bd": "The transaction view between return and ledger: return less determined is what was entered only in the return, determined less ledger is VAT not posted or posted elsewhere.",
+   "example": "184220.40",
+   "syn": "determined VAT; transaction side"
+  },
+  {
+   "name": "ledger_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Movement on the account over the tax period in currency_code (DP010 leading IFRS ledger, LOCAL view), settlement entry left out, credits positive on VAT-due boxes; split as return_amount where shared",
+   "bd": "What the books hold for the box; it must agree with the return, because inspectors and SAF-T audit files test the return against these accounts.",
+   "example": "183910.15",
+   "syn": "ledger VAT; GL movement; ledger side"
+  },
+  {
+   "name": "difference_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "return_amount less ledger_amount in currency_code: positive where the return declares more than the ledger holds; zero within tolerance on MATCHED rows",
+   "bd": "The gap to explain before filing or certifying: VAT declared but never booked, or booked but not declared, each a potential assessment or a lost deduction.",
+   "example": "310.25",
+   "syn": "difference; reconciling difference"
+  },
+  {
+   "name": "unexplained_difference_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "unexplained_difference_eur is an absolute amount and cannot be negative",
+   "desc": "Absolute amount, in EUR at the period-end CLOSING rate (DP054), of difference_amount while it is OPEN; zero once MATCHED, EXPLAINED or CORRECTED (DP012's name and meaning)",
+   "bd": "What nobody can yet explain, comparable across countries and currencies; the measure the reconciliation work is judged on and the first figure an inspector asks about.",
+   "example": "310.25",
+   "syn": "unexplained difference; open difference"
+  },
+  {
+   "name": "vat_difference_reason_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "TIMING",
+    "MANUAL_JOURNAL",
+    "RETURN_ONLY_ENTRY",
+    "CODE_OR_ACCOUNT_ERROR",
+    "CURRENCY_TRANSLATION",
+    "ROUNDING",
+    "OTHER"
+   ],
+   "desc": "Main cause of the difference, a list this product owns, set by the preparer on EXPLAINED and CORRECTED rows; null on MATCHED and OPEN rows",
+   "bd": "TIMING: tax point and posting in different periods; MANUAL_JOURNAL: journal with no determination; RETURN_ONLY_ENTRY: entered only in the return; CODE_OR_ACCOUNT_ERROR; CURRENCY_TRANSLATION; ROUNDING; OTHER.",
+   "example": "TIMING",
+   "syn": "difference reason; reconciling item type"
+  },
+  {
+   "name": "vat_reconciliation_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "MATCHED",
+    "OPEN",
+    "EXPLAINED",
+    "CORRECTED"
+   ],
+   "desc": "State of the pair in this run, a list this product owns: MATCHED, OPEN, EXPLAINED or CORRECTED",
+   "bd": "MATCHED: no difference beyond tolerance; OPEN: a difference not yet explained; EXPLAINED: explained and accepted, nothing to correct; CORRECTED: put right by a journal or a later return.",
+   "example": "OPEN",
+   "syn": "reconciliation status; tie-out status"
+  },
+  {
+   "name": "ai_suggestion_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Finance AI Suggestion Decision Log (DP164) key of an agent's proposed difference reason for the pair in this run (suggestion type RECONCILIATION_MATCH), whatever the decision; null if none",
+   "bd": "Shows which reasons an agent proposed and what the preparer decided, so an AI proposal never explains a difference until a named person accepts it (rule D6).",
+   "example": "AIS-20261208-00004127",
+   "syn": "AI suggestion; agent proposal; suggestion id",
+   "fk": "DP164.ai_suggestion_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id (pseudonymous) of the tax accountant who explained the difference and set the reason; null on MATCHED rows nobody touched",
+   "bd": "One half of segregated duties: the person who answers for the explanation, never the one who certifies it.",
+   "example": "WRK-3C7E1A90",
+   "syn": "reconciliation preparer; prepared by"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id (pseudonymous) of the tax reviewer who certified the pair in this run; null until certified, never equal to prepared_by_worker_id",
+   "bd": "The named person who accepted the reconciliation as audit evidence; an AI agent never certifies, and a self-certified explanation is a control failure (rule D6).",
+   "example": "WRK-8D24F5B1",
+   "syn": "reconciliation certifier; approved by"
+  }
+ ],
+ "wide_reason": "17 columns: the box, account, run and currency fix the comparison; return, determined and ledger amounts with the difference and its unexplained EUR value make the three-way tie-out; reason and status, and rule D6's AI suggestion link, preparer and certifier, are the audit evidence."
+}

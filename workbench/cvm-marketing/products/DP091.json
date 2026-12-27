@@ -1,0 +1,277 @@
+{
+ "ref": "DP091",
+ "name": "Telco Contract Commitment Register",
+ "layer": "silver",
+ "schema_name": "decisioning",
+ "table": "telco_contract_commitment_register",
+ "domain": "Offers and Decisioning",
+ "domain_code": "decisioning",
+ "subdomain": "Telco Retention",
+ "capability": "telco contract commitment clock driving end-of-term renewal and exit offers",
+ "value_stream": "Offer the Right Thing",
+ "owner_team": "cvm-offers-decisioning",
+ "grain": "One row per commitment period of a telco product holding, at its current state (rebuilt daily)",
+ "description": "Register of every commitment period on a telco product holding at its current state: start and end dates, length capped at 24 months, status (running, prolonged, renewed or terminated), automatic prolongation, the end-of-commitment notice deadline under national rules, the notice period after prolongation, bundle alignment, the last device instalment, the early-exit device compensation and the member state whose transposition applies. Renewal, upgrade and notice products read this clock.",
+ "business_value": "Without one commitment clock a renewal notice can go out late or to the wrong date, a prolonged contract can run past the legal notice limit, and an upgrade offer can ignore the early-exit charge the customer would pay, turning a retention step into a regulatory breach.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "telco-cvm-managers",
+  "cvm-analysts",
+  "compliance-officers",
+  "ai-agents"
+ ],
+ "standards": [
+  "Directive (EU) 2018/1972 (EECC) Articles 105 and 107",
+  "TM Forum TMF651"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP025, DP021, DP029, DP014, DP052 -> DP091 -> DP080, DP093, DP095, DP130",
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that derives each commitment period of a holding from its agreement start, contract length and prolongation terms, ends it on a renewal (DP021) or a cancellation or port-out (DP029), computes the end-of-commitment notice date and the device compensation, and aligns it to its bundle end where one exists.",
+ "consumes": [
+  [
+   "DP021",
+   "Order and holding change events (renewals, upgrades, add-ons) that start, restart or extend a commitment period."
+  ],
+  [
+   "DP029",
+   "Cancellation requests and port-outs (CANCELLATION_REQUEST, PORT_OUT) that end a commitment period early."
+  ],
+  [
+   "DP014",
+   "Device instalment end date and balance, for the last instalment and the early-exit device compensation."
+  ],
+  [
+   "DP052",
+   "Converged bundle each period may belong to, so commitments align to the bundle end."
+  ]
+ ],
+ "partition_by": [
+  "commitment_end_date"
+ ],
+ "columns": [
+  {
+   "name": "commitment_period_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Surrogate key of one commitment period, minted from the TMF651 agreement record",
+   "bd": "One id per period so an early-exit charge or renewal notice traces to the exact term that set it.",
+   "example": "CMT-00412873-01",
+   "syn": "commitment id; contract term id"
+  },
+  {
+   "name": "product_holding_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP025.product_holding_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Line or access the commitment binds, from the Product Holding Anchor",
+   "bd": "Ties the commitment to the mobile or broadband line whose contract clock it sets, the key renewal campaigns read.",
+   "example": "TEL-PH-00412873-01",
+   "syn": "line id; holding id"
+  },
+  {
+   "name": "telco_bundle_id",
+   "type": "STRING",
+   "fk": "DP052.telco_bundle_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Converged bundle the line belongs to, from the Converged Household Bundle Register; empty for a standalone line",
+   "bd": "Lets the commitments of one bundle be aligned, so one element's renewal does not leave another element out of contract.",
+   "example": "TEL-BND-00041872",
+   "syn": "bundle id; converged bundle id"
+  },
+  {
+   "name": "commitment_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Date the commitment period started on the agreement",
+   "bd": "Starts the clock for the 24-month cap, so renewal timing never runs past the legal limit.",
+   "example": "2024-10-01",
+   "syn": "commitment start; term start"
+  },
+  {
+   "name": "commitment_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the commitment period ends on the agreement, before any prolongation",
+   "bd": "The date renewal and end-of-commitment notices work to; a missed end date means a prolongation nobody noticed.",
+   "example": "2026-09-30",
+   "syn": "commitment end; term end"
+  },
+  {
+   "name": "commitment_end_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "FIXED_TERM_END",
+    "FIXED_RATE_EXPIRY",
+    "MATURITY",
+    "MINIMUM_TERM_END",
+    "PROMOTION_END"
+   ],
+   "sens": "internal",
+   "desc": "Kind of end the period reaches: fixed term, fixed rate expiry, maturity, minimum term or promotion end",
+   "bd": "Says what ends on this date, so a promotion ending is handled differently from a contract term that legally ends the commitment.",
+   "example": "MINIMUM_TERM_END",
+   "syn": "end type; commitment end kind"
+  },
+  {
+   "name": "commitment_status_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "State of the period: running, ended and prolonged on rolling terms, ended and replaced by a new commitment, or ended by a cancellation or port-out (DP029)",
+   "bd": "Tells retention which periods still bind the customer: a PROLONGED line can leave on one month's notice, so it is the first to protect with a fair renewal offer.",
+   "example": "ACTIVE",
+   "syn": "commitment status; term status",
+   "dim": true,
+   "enum": [
+    "ACTIVE",
+    "PROLONGED",
+    "RENEWED",
+    "TERMINATED"
+   ]
+  },
+  {
+   "name": "commitment_months",
+   "type": "INTEGER",
+   "req": true,
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Commitment length is at most 24 months under EECC Article 105(1)",
+   "sens": "internal",
+   "desc": "Length of the commitment period in months, at most 24",
+   "bd": "Proves the 24-month cap is held across the base; a longer commitment is unlawful for a consumer and must be shortened.",
+   "example": "24",
+   "syn": "term months; commitment length"
+  },
+  {
+   "name": "auto_prolongation_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the contract prolongs automatically at the end of the commitment",
+   "bd": "Marks lines where silence rolls the customer into a new term, the case that needs the strongest end-of-term notice.",
+   "example": "true",
+   "syn": "auto renewal flag; rollover flag"
+  },
+  {
+   "name": "end_notice_due_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Latest date for the end-of-commitment notice under the member state's national rules",
+   "bd": "Sets the deadline for the renewal notice; a notice sent after this date is a compliance failure, not just a late campaign.",
+   "example": "2026-08-31",
+   "syn": "notice due date; notice deadline"
+  },
+  {
+   "name": "post_prolongation_notice_days",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Termination notice in days that applies after the contract prolongs; the regulated cap is one month",
+   "bd": "Shows how quickly a customer can leave after prolongation, which the regulation limits to one month.",
+   "example": "30",
+   "syn": "post-prolongation notice; exit notice days"
+  },
+  {
+   "name": "aligned_to_bundle_end_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when add-ons left the original end date in place, so one renewal clock applies to the bundle, as EECC Article 107(3) provides",
+   "bd": "Shows whether an add-on pushed out the original end date; a bundle with one renewal clock is easier to renew and to explain.",
+   "example": "true",
+   "syn": "bundle-aligned flag; common end flag"
+  },
+  {
+   "name": "device_instalment_end_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date of the last device instalment on the holding, from the device and SIM holding (DP014); empty when no device is financed",
+   "bd": "Shows when the handset is paid off, the trigger for device upgrade and trade-in offers.",
+   "example": "2026-06-30",
+   "syn": "last instalment date; device paid-off date"
+  },
+  {
+   "name": "early_exit_charge_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Device compensation in euro the customer would owe on leaving, at the latest daily build, within the EECC Article 105(6) cap; zero once the period has ended",
+   "bd": "The amount a customer weighs before leaving; any upgrade or retention offer must be priced against this real outstanding figure.",
+   "example": "180.00",
+   "syn": "early exit charge; device compensation"
+  },
+  {
+   "name": "country_code",
+   "type": "STRING",
+   "req": true,
+   "regex": "^[A-Z]{2}$",
+   "semanticType": "country_code",
+   "sens": "internal",
+   "desc": "ISO 3166-1 alpha-2 code of the member state whose transposition of the EECC applies to the line",
+   "bd": "Decides which national notice rules and dates apply, so renewal timing follows each country's transposition rather than one rule for all.",
+   "example": "IE",
+   "syn": "country code; transposition country"
+  }
+ ],
+ "measures": [
+  {
+   "name": "commitment_count",
+   "agg": "count_distinct",
+   "expr": "commitment_period_id",
+   "desc": "Number of distinct commitment periods in the selected rows."
+  },
+  {
+   "name": "early_exit_charge_total",
+   "agg": "sum",
+   "expr": "early_exit_charge_eur",
+   "desc": "Device compensation in euro across the selected commitment periods at the latest build; a current-state figure, never added across builds."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "periods_without_auto_prolongation",
+   "type": "simple",
+   "measure": "commitment_count",
+   "filter": "auto_prolongation_flag = false",
+   "desc": "Commitment periods that end without automatic prolongation, so a renewal needs the customer to act."
+  },
+  {
+   "name": "early_exit_exposure_eur",
+   "type": "simple",
+   "measure": "early_exit_charge_total",
+   "desc": "Device compensation in euro customers would pay to leave today, across the commitment periods still running.",
+   "filter": "commitment_status_code = 'ACTIVE'"
+  },
+  {
+   "name": "prolonged_periods",
+   "type": "simple",
+   "measure": "commitment_count",
+   "filter": "commitment_status_code = 'PROLONGED'",
+   "desc": "Commitment periods that have ended and rolled on, so the customer can leave on one month's notice under EECC Article 105(3)."
+  }
+ ],
+ "ai_instructions": "Current-state register, rebuilt daily: one row per commitment period. early_exit_charge_eur is as at the latest build, so never add it across builds. Filter commitment_status_code = 'ACTIVE' for periods that bind today. Read country_code before quoting a notice date, as national transpositions differ. The customer is reached only through product_holding_id and the Product Holding Anchor.",
+ "ai_questions": "Which commitment periods end in the next 90 days without automatic prolongation, and what is the early-exit exposure on them? | How many periods in each member state have a notice due date that has already passed? | Which periods are aligned to a bundle end and how many would renew together?",
+ "ai_synonyms": "Commitment Clock; Contract Term Register; Renewal Calendar Register",
+ "sectors": [
+  "telco"
+ ],
+ "product_kind": "overlay",
+ "industry_scope": "telco"
+}

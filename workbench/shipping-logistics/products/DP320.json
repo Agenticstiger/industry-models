@@ -1,0 +1,325 @@
+{
+ "ref": "DP320",
+ "name": "Client Item Master",
+ "layer": "bronze",
+ "schema_name": "warehousing",
+ "table": "client_item_master",
+ "domain": "Warehousing and Contract Logistics",
+ "domain_code": "warehousing",
+ "subdomain": "Sites, Locations and Items",
+ "capability": "client item (SKU) identity, handling units and storage controls",
+ "value_stream": "Operations",
+ "owner_team": "sl-warehousing",
+ "grain": "One row per client item (SKU) of one client in its current state, CDC merged on client_item_id; the same GTIN held for two clients is two items.",
+ "description": "Current-view master of every item the group stores for its contract-logistics clients: owning client, the client's item code and GS1 GTIN, status, case and pallet configuration, unit volume and net weight, full-pallet height and weight, batch, expiry or serial control, temperature regime and the UN number entry for dangerous goods. Slotting, pallet build, FEFO picking, dangerous-goods segregation, Seveso inventory and PPWR empty-space checks all read it.",
+ "business_value": "Without it inventory, receipts and picks carry a bare GTIN or client code: two clients' identical GTINs merge, pallets are slotted into racks they overload, expiry-controlled stock is picked out of date order and aerosols are stored outside the dangerous-goods zone.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "warehouse-managers",
+  "inventory-controllers",
+  "key-account-managers",
+  "dangerous-goods-specialists",
+  "ai-agents"
+ ],
+ "standards": [
+  "GS1 GTIN",
+  "UN Model Regulations (UN numbers)",
+  "Regulation (EU) 2025/40 (PPWR)"
+ ],
+ "topic": "sl.wms.client-item.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "Warehouse management system item master, loaded by client item interfaces and dimension capture at first receipt (CDC over Redpanda, merged to current state)",
+ "taxonomy_lineage": "WMS item master, DP398, DP403 -> DP320 -> DP322, DP328, DP330, DP333",
+ "sectors": [
+  "contract-logistics"
+ ],
+ "columns": [
+  {
+   "name": "client_item_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ITM-[0-9]{8}$",
+   "desc": "Group surrogate key of one client item: ITM- plus 8 digits, minted when the item is first set up for a client and never reused",
+   "bd": "The key stock, receipt, order line and customs-warehouse records carry for an item, so the same GTIN held for two clients never merges and a client's code change keeps its history.",
+   "example": "ITM-00412771",
+   "syn": "item id; SKU id; article id"
+  },
+  {
+   "name": "client_party_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP398.party_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Party Register (DP398) key of the client that owns the item and its stock",
+   "bd": "Whose goods these are: sets which contract, rate card and SLA apply, and which client sees the item in stock reports and on its portal.",
+   "example": "PTY-000418820",
+   "syn": "client; stock owner; depositor"
+  },
+  {
+   "name": "client_item_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "confidential",
+   "desc": "The client's own item code (SKU or article number) as sent in its item interface, unique within the client only",
+   "bd": "The code the client orders and reports in; it reveals the client's range to anyone who sees it, so it stays inside the group and is unique only together with client_party_id.",
+   "example": "AX-200-750-BLK",
+   "syn": "SKU; article number; client code"
+  },
+  {
+   "name": "gtin",
+   "type": "STRING",
+   "sens": "internal",
+   "regex": "^[0-9]{14}$",
+   "desc": "GS1 GTIN of the item's base (each) unit, left-padded to 14 digits; null for items the client sells without a GTIN",
+   "bd": "Matches scans at receipt and pick to the right item and is the product identifier on parcels and low-value customs lines; GTIN-8, 12 and 13 are padded so all compare alike.",
+   "example": "02000412771008",
+   "syn": "EAN; barcode number; GTIN-14"
+  },
+  {
+   "name": "item_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACTIVE",
+    "BLOCKED",
+    "DISCONTINUED"
+   ],
+   "desc": "Handling status of the item in the WMS item master (a code list this product owns)",
+   "bd": "ACTIVE: may be received and shipped; BLOCKED: held by the client or quality (recall, label fault), so no picks; DISCONTINUED: no new receipts, stock runs down. Active SKUs drive slotting and SKU fees.",
+   "example": "ACTIVE",
+   "syn": "SKU status; item state"
+  },
+  {
+   "name": "units_per_case",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "A case holds at least one unit",
+   "desc": "Number of base units in one case (outer carton) as the client's pack hierarchy declares; null for items handled only as single units",
+   "bd": "Converts case picks and receipts to units for billing and stock; a wrong figure miscounts every case movement and breaks unit-based pick rates.",
+   "example": "12",
+   "syn": "case quantity; inner pack size"
+  },
+  {
+   "name": "cases_per_pallet",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "A pallet holds at least one case",
+   "desc": "Number of cases on one full pallet in the client's standard pallet pattern (cases per layer times layers); null for items never palletised",
+   "bd": "Sets full-pallet picks, replenishment quantities and pallet-based storage charges; with pallet height and weight it decides which rack positions the pallet fits.",
+   "example": "60",
+   "syn": "pallet quantity; TI-HI"
+  },
+  {
+   "name": "unit_volume_l",
+   "type": "DECIMAL(12,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Volume cannot be negative",
+   "desc": "Volume of one base unit in litres from its declared or measured outer dimensions, packaging of the unit included",
+   "bd": "Chooses the carton for single-unit orders and sizes pick-face slots; an input to the PPWR Art. 24 empty-space ratio, whose method act is due by 12 Feb 2028.",
+   "example": "0.850",
+   "syn": "item cube; unit volume"
+  },
+  {
+   "name": "unit_net_weight_kg",
+   "type": "DECIMAL(10,3)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Unit net weight cannot be negative",
+   "desc": "Net weight in kilograms of one base unit, contents only and packaging excluded, as the client declares it or as weighed at first receipt; null when not supplied",
+   "bd": "Times the quantity on hand it gives the net mass of a stock line, the figure Seveso III thresholds are tested on for dangerous goods, and a check on the weight of packed parcels.",
+   "example": "0.780",
+   "syn": "unit weight; each net weight; item net mass"
+  },
+  {
+   "name": "pallet_height_mm",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Height cannot be negative",
+   "desc": "Height in millimetres of a full pallet of the item, pallet base included, as built to the client's pattern or measured at first receipt",
+   "bd": "Compared with slot_height_mm of DP321 to slot pallets only where they fit; oversized pallets are rebuilt at receipt, which costs labour the contract may recharge.",
+   "example": "1450",
+   "syn": "pallet height; load height"
+  },
+  {
+   "name": "pallet_gross_weight_kg",
+   "type": "DECIMAL(10,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weight cannot be negative",
+   "desc": "Gross weight in kilograms of a full pallet of the item, pallet base included, declared by the client or weighed at first receipt",
+   "bd": "Compared with max_weight_kg of DP321 so heavy pallets never go into racks rated below them; rack overload is a safety finding, not a stock error.",
+   "example": "685.00",
+   "syn": "pallet weight; gross pallet mass"
+  },
+  {
+   "name": "batch_serial_control_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NONE",
+    "BATCH",
+    "BATCH_AND_EXPIRY",
+    "EXPIRY_ONLY",
+    "SERIAL"
+   ],
+   "desc": "Which stock attributes the WMS must capture at receipt and pick for the item (a code list this product owns)",
+   "bd": "NONE: quantity only; BATCH: lot number; BATCH_AND_EXPIRY: lot and expiry (medicines); EXPIRY_ONLY: best-before (food); SERIAL: each unit's serial. Drives FEFO picking and recall traces.",
+   "example": "BATCH_AND_EXPIRY",
+   "syn": "lot control; tracking control"
+  },
+  {
+   "name": "temperature_regime_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "AMBIENT",
+    "CONTROLLED_AMBIENT",
+    "CHILLED",
+    "FROZEN"
+   ],
+   "desc": "Storage temperature regime the item requires, in the group's bands (the same list as the location regime in DP321)",
+   "bd": "AMBIENT: no control; CONTROLLED_AMBIENT: held in a monitored band such as 15 to 25 C; CHILLED: refrigerated above 0 C, e.g. 2 to 8 C for medicines; FROZEN: below 0 C, often -18 C. Slots only to matching zones.",
+   "example": "CONTROLLED_AMBIENT",
+   "syn": "storage temperature; temperature class"
+  },
+  {
+   "name": "dg_substance_id",
+   "type": "STRING",
+   "fk": "DP403.dg_substance_id",
+   "sens": "confidential",
+   "semanticType": "identifier",
+   "desc": "Dangerous Goods Substance Reference (DP403) key of the item's UN number entry under ADR in the current edition; null when the item is not dangerous goods",
+   "bd": "Flags dangerous goods for segregated storage and ADR outbound paperwork, and with quantities feeds the site's Seveso inventory; agents report it as a dangerous-goods flag, not the entry.",
+   "example": "DGS-1950-ADR-2025",
+   "syn": "UN number entry; DG classification"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation of the last change merged into this row, as emitted by the WMS item master",
+   "bd": "Items that end are DISCONTINUED; DELETE only retracts an item set up in error, so DELETE rows are left out of SKU counts and lookups.",
+   "example": "UPDATE",
+   "syn": "cdc op; change operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the last change to the item was committed in the WMS item master",
+   "bd": "Orders changes so the latest wins in the merge, and dates a dimension, status or temperature change when a client disputes a storage charge or a slotting move.",
+   "example": "2026-12-03T14:02:51Z",
+   "syn": "source commit time; last changed"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the last change to the item; the as-of date of the row and the partition key",
+   "bd": "Shows how recently the item's master data was touched; stale dimensions on fast movers are a slotting risk. Each item is one row, so it is counted once whatever its date.",
+   "example": "2026-12-03",
+   "syn": "as of date; change date"
+  }
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "measures": [
+  {
+   "name": "item_count",
+   "agg": "count_distinct",
+   "expr": "client_item_id",
+   "desc": "Count of distinct client items (SKUs); filter change_type and item_status for the live range."
+  },
+  {
+   "name": "client_count",
+   "agg": "count_distinct",
+   "expr": "client_party_id",
+   "desc": "Count of distinct clients with items in the master; filter item_status for clients with live SKUs."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "active_item_count",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "item_status = 'ACTIVE' AND change_type <> 'DELETE'",
+   "desc": "Live SKUs that may be received and shipped; the base for slotting, SKU fees and pick-face planning, cut by client or temperature regime."
+  },
+  {
+   "name": "active_dangerous_goods_item_count",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "item_status = 'ACTIVE' AND change_type <> 'DELETE' AND dg_substance_id IS NOT NULL",
+   "desc": "Live SKUs classed as dangerous goods, which need segregated storage and count towards Seveso thresholds."
+  },
+  {
+   "name": "active_expiry_controlled_item_count",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "item_status = 'ACTIVE' AND change_type <> 'DELETE' AND batch_serial_control_code IN ('BATCH_AND_EXPIRY', 'EXPIRY_ONLY')",
+   "desc": "Live SKUs picked first-expiry-first-out, where a picking error becomes a client claim or a product recall."
+  },
+  {
+   "name": "dangerous_goods_item_share",
+   "type": "ratio",
+   "numerator": "active_dangerous_goods_item_count",
+   "denominator": "active_item_count",
+   "desc": "Share of live SKUs that are dangerous goods, by client; a high share needs DG-approved locations and a Seveso check before onboarding."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "client_item_master_client_code_unique",
+   "type": "accuracy",
+   "selector": "client_party_id,client_item_code,change_type",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each (client_party_id, client_item_code) pair maps to exactly one client_item_id outside DELETE rows; a duplicate splits one SKU's stock and picks across two items."
+  },
+  {
+   "id": "client_item_master_palletised_dimensions",
+   "type": "accuracy",
+   "selector": "item_status,cases_per_pallet,pallet_height_mm,pallet_gross_weight_kg",
+   "threshold": 0.98,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "ACTIVE items with cases_per_pallet set also carry pallet_height_mm and pallet_gross_weight_kg, so slotting can check rack fit and load before putaway."
+  }
+ ],
+ "ai_instructions": "Current view: one row per client item; leave out change_type = 'DELETE' rows and count live SKUs with item_status = 'ACTIVE'. client_item_code is unique only within a client. Client item codes are client-confidential: never show one client another's items. Report dangerous goods as a yes or no flag, not the UN entry.",
+ "ai_questions": "How many active SKUs does each client hold, by temperature regime? | Which active items are expiry-controlled for client PTY-000418820? | Will a full pallet of item ITM-00412771 fit a 1,500 mm slot rated for 800 kg?",
+ "ai_synonyms": "Item Master; SKU Master; Article Master; Client Product Master",
+ "wide_reason": "Core item master: pack, dimension, weight, storage control and dangerous-goods attributes that slotting, stock, Seveso and packing products all read; a pack-level child product is R2."
+}

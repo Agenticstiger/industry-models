@@ -1,0 +1,818 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP133 | Billing, Revenue and Collections
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.billing.bill-run.v1 -> Databricks Unity Catalog tc_bronze.billing_revenue.bill_run_control_log (Delta)
+# Lineage   : Billing engine bill-run module -> DP133 -> DP151
+# Grain     : One row per version of a bill run of a bill cycle and billing period in one legal entity, from start to close, with its pre-bill validation results.
+# Standards : TM Forum TMF678 Customer Bill Management; TM Forum TMF666 Account Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_billing_revenue.bill_run_control_log_v1
+name: Bill Run Control Log
+description: Every bill run of a bill cycle and billing period in one legal entity, from start through pre-bill
+  validation and approval to issue and close, as CDC versions from the billing engine's bill-run module. It holds
+  the cycle, period end, bill date, run type, accounts in scope, billed and held, exceptions and net billed amount.
+  Pre-bill checks for zero, negative and high-variance bills and missing rates are counted here. Billing accuracy
+  and the finance close read it; DP151 ties each run to the ledger.
+domain: Billing, Revenue and Collections
+tags:
+- telecom
+- bronze
+- source-aligned
+- billing-revenue
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp133
+  taxonomy-domain: billing_revenue
+  industry: telecom
+  layer: bronze
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: tc-billing
+  business-value: Without a run log a late or partial bill run surfaces only when cash falls short, held accounts
+    are not chased before the bill date, and the close cannot tie billed revenue to the ledger for the reference
+    operator's two entities.
+  grain: One row per version of a bill run of a bill cycle and billing period in one legal entity, from start to
+    close, with its pre-bill validation results.
+  consumers: billing-operations, revenue-assurance-analysts, finance-controllers, ai-agents
+  generated-by: industry-models
+  standards: TM Forum TMF678 Customer Bill Management; TM Forum TMF666 Account Management
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-billing
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-billing'
+    oncall: tc-billing-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Billing, Revenue and Collections
+    subdomain: Bills and Charges
+    businessCapability: bill run control and pre-bill validation for each bill cycle
+    valueStream: Revenue
+exposes:
+- exposeId: bill_run_control_log
+  title: Bill Run Control Log
+  description: 'Without a run log a late or partial bill run surfaces only when cash falls short, held accounts
+    are not chased before the bill date, and the close cannot tie billed revenue to the ledger for the reference
+    operator''s two entities. Grain: One row per version of a bill run of a bill cycle and billing period in one
+    legal entity, from start to close, with its pre-bill validation results.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - billing-revenue
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: billing_revenue
+      table: bill_run_control_log
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: bill_run_id
+      type: STRING
+      required: true
+      description: 'Key of a bill run minted by the billing engine when the run is created: BR, the year and month,
+        then a sequence; never reused'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Bill Run ID
+      businessDefinition: The reference a run's bills, holds, exceptions and ledger postings are traced to; the
+        same reference the ledger carries as source_run_ref.
+      validationRules:
+      - type: regex
+        constraint: ^BR-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{4,7}$
+        message: Value must match pattern ^BR-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{4,7}$
+      tags:
+      - primary-key
+      labels:
+        example: BR-2026-11-0412
+        synonyms: bill run id; billing run reference; bill run number
+    - name: bill_cycle_id
+      type: STRING
+      required: true
+      description: 'Bill cycle the run serves: BC and the two-digit bill day, as held on the customer account in
+        DP001; a plain attribute with no owner register'
+      sensitivity: internal
+      businessName: Bill Cycle ID
+      businessDefinition: Groups the run with the accounts it bills on that day, so run timing and delays are read
+        per cycle.
+      validationRules:
+      - type: regex
+        constraint: ^BC-(0[1-9]|[12][0-9]|3[01])$
+        message: Value must match pattern ^BC-(0[1-9]|[12][0-9]|3[01])$
+      tags:
+      - dimension
+      labels:
+        example: BC-08
+        synonyms: bill cycle; billing cycle; cycle code
+    - name: legal_entity_id
+      type: STRING
+      required: true
+      description: Legal Entity Register (DP008) key of the entity that issues the bills in this run; one run covers
+        one entity
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Legal Entity ID
+      businessDefinition: Bills are issued and VAT is declared per legal entity, so a run is measured and reconciled
+        against that entity's own ledger only.
+      validationRules:
+      - type: regex
+        constraint: ^LE-[A-Z]{2}-[0-9]{2}$
+        message: Value must match pattern ^LE-[A-Z]{2}-[0-9]{2}$
+      tags:
+      - foreign-key
+      labels:
+        example: LE-ES-01
+        synonyms: issuing entity; billing entity; legal entity
+        references: bronze.tc_customer.legal_entity_register_v1.legal_entity_id
+    - name: billing_period_end
+      type: DATE
+      required: true
+      description: Last day of the billing period the run bills, as a calendar date in the home network's local
+        time
+      sensitivity: internal
+      businessName: Billing Period End
+      businessDefinition: Fixes which usage and recurring charges fall into the run; a bill covering a different
+        period than its run is a validation exception.
+      labels:
+        example: '2026-11-30'
+        synonyms: period end; billed period end; billing period end date
+    - name: bill_date
+      type: DATE
+      required: true
+      description: 'Date printed on the bills the run issues: the billing date of the cycle, as a calendar date'
+      sensitivity: internal
+      businessName: Bill Date
+      businessDefinition: Starts the payment clock and the dispute window for every bill in the run; customers and
+        regulators see this date.
+      labels:
+        example: '2026-12-01'
+        synonyms: bill issue date; billing date; invoice date
+    - name: run_type_code
+      type: STRING
+      required: true
+      description: 'Why the run was made: REGULAR (scheduled cycle run), ON_DEMAND (extra run for chosen accounts),
+        RERUN (repeat after a fix) or FINAL (closing run of the period)'
+      sensitivity: internal
+      businessName: Run Type Code
+      businessDefinition: Separates routine cycle runs from reruns and ad hoc runs, so first-time-right rates for
+        bill runs are measured on REGULAR runs only.
+      validationRules:
+      - type: enum
+        constraint: REGULAR,ON_DEMAND,RERUN,FINAL
+        message: 'Value must be one of: REGULAR, ON_DEMAND, RERUN, FINAL'
+      tags:
+      - dimension
+      labels:
+        example: REGULAR
+        synonyms: run type; bill run type
+    - name: accounts_in_scope_count
+      type: INTEGER
+      required: true
+      description: Number of customer accounts due a bill in this run version when the run was set up, before pre-bill
+        validation
+      sensitivity: internal
+      businessName: Accounts In Scope Count
+      businessDefinition: The population the run must bill; billed plus held should not fall short of it, and any
+        shortfall is an account the run lost.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count is never negative
+      labels:
+        example: '1204377'
+        synonyms: accounts due; accounts in scope; run population
+    - name: accounts_billed_count
+      type: INTEGER
+      required: true
+      description: Number of bills the run version issued, one per customer account billed
+      sensitivity: internal
+      businessName: Accounts Billed Count
+      businessDefinition: Counts bills that left the operator; compared with the population it shows how complete
+        the cycle is.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count is never negative
+      labels:
+        example: '1198642'
+        synonyms: bills issued; accounts billed; bill count
+    - name: accounts_held_count
+      type: INTEGER
+      required: true
+      description: Number of accounts whose bill pre-bill validation holds in this run version and has not yet released
+      sensitivity: internal
+      businessName: Accounts Held Count
+      businessDefinition: A held bill is revenue deferred and a customer waiting for a bill; the held count is the
+        first bill-accuracy control to watch before issue.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count is never negative
+      labels:
+        example: '3420'
+        synonyms: held accounts; accounts on hold; pre-bill holds
+    - name: validation_exception_count
+      type: INTEGER
+      required: true
+      description: 'Failed pre-bill checks in the run version, counted per check fired: zero or negative bills,
+        high-variance bills and missing rates'
+      sensitivity: internal
+      businessName: Validation Exception Count
+      businessDefinition: Each exception is a bill that could be wrong; a spike points to a rating, tariff or catalogue
+        fault before customers see the bills.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count is never negative
+      labels:
+        example: '47'
+        synonyms: validation exceptions; failed checks; pre-bill exceptions
+    - name: total_billed_amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Net of VAT total, in euro, of the bills the run version issued: the sum of their net charges
+        before VAT'
+      sensitivity: confidential
+      businessName: Total Billed Amount Eur
+      businessDefinition: The billed revenue the run puts on the ledger; it must reconcile to the bill postings
+        for the same run reference.
+      labels:
+        example: '5482310.75'
+        synonyms: billed amount; net billed revenue; bill run total
+    - name: bill_run_status_code
+      type: STRING
+      required: true
+      description: 'State of the run in this version: STARTED, VALIDATING (pre-bill checks running), APPROVED (exceptions
+        cleared), ISSUED (bills sent) or CLOSED (run finished, no further bills issued)'
+      sensitivity: internal
+      businessName: Bill Run Status Code
+      businessDefinition: A run stuck in VALIDATING or APPROVED past its bill date delays cash and revenue; only
+        CLOSED runs are final for reconciliation.
+      validationRules:
+      - type: enum
+        constraint: STARTED,VALIDATING,APPROVED,ISSUED,CLOSED
+        message: 'Value must be one of: STARTED, VALIDATING, APPROVED, ISSUED, CLOSED'
+      tags:
+      - dimension
+      labels:
+        example: ISSUED
+        synonyms: run status; bill run state
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the billing engine's bill-run module emitted for this version of the run
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: A run is never deleted once started; a DELETE only retracts a run loaded in error, so
+        it drops out of the current position.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the billing engine's bill-run module committed this version of the run
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders the status changes of a run, so the time a run reached ISSUED or CLOSED is read
+        from the first version carrying that status.
+      labels:
+        example: '2026-12-01T05:12:40Z'
+        synonyms: source commit time; change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the source change; the as-of date of the run version and the partition
+        key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: 'Answers how far each run had progressed on a given day: take each run''s latest version
+        on or before it.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-01'
+        synonyms: as of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each run that is not a DELETE; the landing job sets it false on
+        every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: Filter for the runs' current position; without it a run's counts are added once for every
+        status change it went through.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest record
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: bill_run_control_log_key_unique
+        type: uniqueness
+        selector: bill_run_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (bill_run_id, changed_at) must be unique per record.
+      - id: bill_run_control_log_required_complete
+        type: completeness
+        selector: bill_cycle_id,legal_entity_id,billing_period_end,bill_date,run_type_code,accounts_in_scope_count,accounts_billed_count,accounts_held_count,validation_exception_count,total_billed_amount_eur,bill_run_status_code,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: bill_run_control_log_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: bill_run_control_log_bill_run_id_valid
+        type: valid_values
+        selector: bill_run_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^BR-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{4,7}$.
+      - id: bill_run_control_log_bill_cycle_id_valid
+        type: valid_values
+        selector: bill_cycle_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^BC-(0[1-9]|[12][0-9]|3[01])$.
+      - id: bill_run_control_log_legal_entity_id_valid
+        type: valid_values
+        selector: legal_entity_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LE-[A-Z]{2}-[0-9]{2}$.
+      - id: bill_run_control_log_run_type_code_valid
+        type: valid_values
+        selector: run_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: REGULAR, ON_DEMAND, RERUN, FINAL.'
+      - id: bill_run_control_log_bill_run_status_code_valid
+        type: valid_values
+        selector: bill_run_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: STARTED, VALIDATING, APPROVED, ISSUED, CLOSED.'
+      - id: bill_run_control_log_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: bill_run_control_log_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: bill_run_control_log_legal_entity_id_ref
+        type: valid_values
+        selector: legal_entity_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null legal_entity_id must exist in Legal Entity Register (DP008).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-billing
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-billing-operations
+      - group:tc-revenue-assurance-analysts
+      - group:tc-finance-controllers
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-billing_revenue-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Bill run control and pre-bill validation for each bill cycle within the Billing, Revenue
+        and Collections domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: bill_run_control_log_semantic_model
+    description: 'Business semantics of Bill Run Control Log (DP133) for analysts, BI tools and AI agents. Grain:
+      One row per version of a bill run of a bill cycle and billing period in one legal entity, from start to close,
+      with its pre-bill validation results. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible)
+      model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: bill_run_id
+      type: primary
+      expr: bill_run_id
+      description: Primary key. One row per version of a bill run of a bill cycle and billing period in one legal
+        entity, from start to close, with its pre-bill validation results.
+    - name: legal_entity_id
+      type: foreign
+      expr: legal_entity_id
+      description: References Legal Entity Register (DP008); joins to its primary entity of the same name. Legal
+        Entity Register (DP008) key of the entity that issues the bills in this run; one run covers one entity
+    dimensions:
+    - name: bill_cycle_id
+      type: categorical
+      expr: bill_cycle_id
+      description: 'Bill cycle the run serves: BC and the two-digit bill day, as held on the customer account in
+        DP001; a plain attribute with no owner register'
+    - name: run_type_code
+      type: categorical
+      expr: run_type_code
+      description: 'Why the run was made: REGULAR (scheduled cycle run), ON_DEMAND (extra run for chosen accounts),
+        RERUN (repeat after a fix) or FINAL (closing run of the period)'
+    - name: bill_run_status_code
+      type: categorical
+      expr: bill_run_status_code
+      description: 'State of the run in this version: STARTED, VALIDATING (pre-bill checks running), APPROVED (exceptions
+        cleared), ISSUED (bills sent) or CLOSED (run finished, no further bills issued)'
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the billing engine's bill-run module emitted for this version of the run
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the source change; the as-of date of the run version and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each run that is not a DELETE; the landing job sets it false on
+        every earlier version
+    measures:
+    - name: bill_run_count
+      description: Count of distinct bill runs; filter current_version_flag = true so each run counts once.
+      agg: count_distinct
+      expr: bill_run_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: accounts_in_scope_total
+      description: Accounts due a bill, summed over current run versions; a population, so sum it across runs but
+        never across versions.
+      agg: sum
+      expr: accounts_in_scope_count
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: accounts_billed_total
+      description: Bills issued, summed over current run versions of the runs in scope.
+      agg: sum
+      expr: accounts_billed_count
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: accounts_held_total
+      description: Accounts held by pre-bill validation, summed over current run versions of the runs in scope.
+      agg: sum
+      expr: accounts_held_count
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: validation_exception_total
+      description: Failed pre-bill checks, summed over current run versions of the runs in scope.
+      agg: sum
+      expr: validation_exception_count
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: closed_bill_run_count
+      description: Bill runs closed, by cycle and legal entity; the count the finance close waits on before it can
+        tie billed revenue to the ledger.
+      type: simple
+      measure: bill_run_count
+      filter: current_version_flag = true AND bill_run_status_code = 'CLOSED'
+      owner: tc-billing
+    - name: held_accounts
+      description: Accounts held by pre-bill validation, the numerator of the held share.
+      type: simple
+      measure: accounts_held_total
+      filter: current_version_flag = true
+      owner: tc-billing
+    - name: in_scope_accounts
+      description: Accounts due a bill across the runs in scope, the denominator of the held share.
+      type: simple
+      measure: accounts_in_scope_total
+      filter: current_version_flag = true
+      owner: tc-billing
+    - name: held_account_share
+      description: Share of accounts due a bill that pre-bill validation held, by run type and cycle; the first
+        bill-accuracy control and a rate, never summed.
+      type: ratio
+      numerator: held_accounts
+      denominator: in_scope_accounts
+      owner: tc-billing
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per version of a bill run of a bill cycle and billing period in one legal entity, from start
+        to close, with its pre-bill validation results.
+      ai-instructions: 'CDC versions: use current_version_flag = true for a run''s latest state; for an earlier
+        date take each run''s latest version on or before it, dropping DELETE rows. Never sum one run''s counts
+        across its versions. Counts and billed amounts are confidential totals with no person in them: report by
+        run type, cycle and legal entity, never by account.'
+      ai-example-questions: How many bill runs closed in November 2026 for each legal entity? | What share of accounts
+        due a bill was held by pre-bill validation on REGULAR runs? | Which bill runs were still VALIDATING or APPROVED
+        after their bill date?
+      ai-synonyms: Bill Run Log; Bill Run Control Register; Bill Cycle Run Register
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp133_bill_run_control_log.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-bill-run-control-log
+  description: Continuously lands telco.billing.bill-run.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table tc_bronze.billing_revenue.bill_run_control_log on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - bill_run_control_log
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.billing.bill-run.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/billing_revenue/dlq/bill_run_control_log
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.billing.bill-run.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-bill-run-control-log-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_billing_revenue.billing_to_ledger_reconciliation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Billing engine bill-run module (CDC over Redpanda)
+    taxonomy-lineage: Billing engine bill-run module -> DP133 -> DP151
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-billing
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp133_bill_run_control_log.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp133_bill_run_control_log.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-billing_revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: bill_run_control_log
+    rules:
+    - id: bill_run_control_log_single_current_version
+      type: accuracy
+      selector: bill_run_id,changed_at,change_type,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each bill_run_id has at most one version with current_version_flag = true, it is the latest by
+        changed_at and it is not a DELETE; otherwise run counts and billed totals are double counted.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: bill_run_id (STRING), changed_at (TIMESTAMP),
+        change_type (STRING), current_version_flag (BOOLEAN)'
+    - id: bill_run_control_log_accounts_within_scope
+      type: accuracy
+      selector: accounts_in_scope_count,accounts_billed_count,accounts_held_count,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: On each run version, accounts billed plus accounts held do not exceed accounts in scope; a larger
+        total means an account was billed or held twice.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: current_version_flag (BOOLEAN)'

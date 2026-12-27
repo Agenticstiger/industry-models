@@ -1,0 +1,878 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP315 | Clinical Coding, Costing and Revenue
+# Tier      : Consumer/Agent -> layer: gold
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_gold.revenue.case_mix_and_drg_performance_mart (Delta)
+# Lineage   : DP305, DP304, DP296, DP028, DP006, DP008 -> DP315 -> board case-mix reporting and funder contract reviews (no downstream product yet)
+# Grain     : One row per hospital, discharging specialty, DRG and grouper version per month of discharge (local calendar), counting each billable episode once at its final coded version in force at the build.
+# Standards : WHO ICD-10; HL7 FHIR R5 MeasureReport
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: gold.hc_revenue.case_mix_and_drg_performance_mart_v1
+name: Case-Mix and DRG Performance Mart
+description: 'Monthly case mix of the health system''s hospitals: for each hospital, discharging specialty and DRG
+  under each grouper version, final coded episodes discharged, weighted cases, short- and long-stay outliers against
+  the catalogue trim points, length of stay against the catalogue mean, coding depth and recoding after query or
+  audit. A daily dbt model restates open months from coded episodes and the DRG catalogue. Boards, coding and contract
+  teams read it; rows under the small-cell threshold (default 10) are flagged.'
+domain: Clinical Coding, Costing and Revenue
+tags:
+- health-care
+- gold
+- consumer-aligned
+- revenue
+- class-internal
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp315
+  taxonomy-domain: revenue
+  industry: health-care
+  layer: gold
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-revenue-cycle
+  business-value: Without it the board sees DRG income move but cannot tell whether volume, case mix, length of
+    stay or coding changed, so contract volume talks, grouper changes and documentation work are argued from spreadsheets
+    nobody can trace.
+  grain: One row per hospital, discharging specialty, DRG and grouper version per month of discharge (local calendar),
+    counting each billable episode once at its final coded version in force at the build.
+  consumers: revenue-cycle-teams, clinical-coders, finance-teams, costing-teams, ai-agents
+  generated-by: industry-models
+  standards: WHO ICD-10; HL7 FHIR R5 MeasureReport
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Gold
+  productType: CDP
+  owner:
+    team: hc-revenue-cycle
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-revenue-cycle'
+    oncall: hc-revenue-cycle-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Coding, Costing and Revenue
+    subdomain: Case-Mix Classification and Activity Returns
+    businessCapability: monthly case mix, outliers and length of stay by hospital, service and DRG
+    valueStream: Episode to Payment
+exposes:
+- exposeId: case_mix_and_drg_performance_mart
+  title: Case-Mix and DRG Performance Mart
+  description: 'Without it the board sees DRG income move but cannot tell whether volume, case mix, length of stay
+    or coding changed, so contract volume talks, grouper changes and documentation work are argued from spreadsheets
+    nobody can trace. Grain: One row per hospital, discharging specialty, DRG and grouper version per month of discharge
+    (local calendar), counting each billable episode once at its final coded version in force at the build.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - gold
+  - consumer-aligned
+  - revenue
+  - class-internal
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: internal
+    retention: P10Y
+    data-category: consumer-aligned
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_gold
+      schema: revenue
+      table: case_mix_and_drg_performance_mart
+      region: eu-central-1
+      partitionBy:
+      - period_end_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_gold
+  contract:
+    schema:
+    - name: casemix_fact_id
+      type: STRING
+      required: true
+      description: 'Surrogate key of one row: CMX-, the discharge month as yyyymm, organisation_id, specialty_id,
+        grouper_version and drg_code, joined by hyphens; derived from the natural key'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Casemix Fact ID
+      businessDefinition: The reference an analyst quotes when a contract or audit team queries a case-mix figure,
+        tying it to the month, service and DRG behind it.
+      tags:
+      - primary-key
+      labels:
+        example: CMX-202610-ORG-000147-SPC-0110-2026.1-SYN62B
+        synonyms: case-mix fact; case-mix row key
+    - name: period_end_date
+      type: DATE
+      required: true
+      description: Last day of the local calendar month in which the episodes were discharged; the time dimension
+        and the partition key
+      sensitivity: internal
+      businessName: Period End Date
+      businessDefinition: Fixes the month activity belongs to, so case mix and length of stay are compared month
+        on month and with the contract year on one discharge basis.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-31'
+        synonyms: discharge month; reporting month; period end
+    - name: organisation_id
+      type: STRING
+      required: true
+      description: Organisation Register (DP006) key of the hospital that discharged and bills the episodes
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Organisation ID
+      businessDefinition: Compares case mix across the six hospitals, so a site whose weights fall while its volume
+        holds is examined for casemix or coding change.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: ORG-000147
+        synonyms: hospital; billing site
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: specialty_id
+      type: STRING
+      required: true
+      description: Service and Specialty Hierarchy (DP008) key of the specialty responsible for the index encounter
+        at discharge (DP028 specialty_id); internal here, as the rows hold no person
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Specialty ID
+      businessDefinition: Groups case mix by service line, the level at which clinical directors are asked about
+        documentation and contract teams about volumes.
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: SPC-0110
+        synonyms: discharging specialty; service line
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: grouper_version
+      type: STRING
+      required: true
+      description: Version label of the national DRG grouper and cost-weight catalogue the episodes were grouped
+        and billed under (DP296); where rules group by admission date, a month can hold two versions
+      sensitivity: internal
+      businessName: Grouper Version
+      businessDefinition: Keeps weights of different catalogues apart, since a weight has meaning only within its
+        version; comparing versions shows what a new catalogue does to each service.
+      tags:
+      - dimension
+      labels:
+        example: '2026.1'
+        synonyms: catalogue version; grouper release
+    - name: drg_code
+      type: STRING
+      required: true
+      description: DRG the episodes were grouped to, as the national classification codes it (DP296); internal here,
+        as the rows hold no person
+      sensitivity: internal
+      businessName: Drg Code
+      businessDefinition: The unit that sets income and expected stay; shifts between DRGs, such as between severity
+        splits of one condition group, show where case mix moved.
+      tags:
+      - dimension
+      labels:
+        example: SYN62B
+        synonyms: DRG; diagnosis-related group
+    - name: drg_catalogue_entry_id
+      type: STRING
+      required: true
+      description: DRG Classification and Cost Weight Catalogue (DP296) key of the entry for the DRG in the grouper
+        version, from which trim points and mean length of stay are read
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Drg Catalogue Entry ID
+      businessDefinition: Links each row to the published weight, trim points and expected stay that its outlier
+        and length-of-stay figures are judged against.
+      validationRules:
+      - type: regex
+        constraint: ^DRGC-[0-9]{7}$
+        message: Value must match pattern ^DRGC-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: DRGC-0026417
+        synonyms: catalogue entry; DRG catalogue key
+        references: bronze.hc_revenue.drg_classification_and_cost_weight_catalogue_v1.drg_catalogue_entry_id
+    - name: episode_count
+      type: INTEGER
+      required: true
+      description: Billable episodes discharged in the month in this hospital, specialty and DRG, each counted once
+        at its final coded version in force at the build
+      sensitivity: internal
+      businessName: Episode Count
+      businessDefinition: 'Activity in cases: with weighted cases it gives the case-mix index, and with the catalogue
+        the outlier and length-of-stay position.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '37'
+        synonyms: coded cases; episodes; discharges
+    - name: weighted_cases
+      type: DECIMAL(14,4)
+      required: true
+      description: Sum over the episodes of the effective relative weight after length-of-stay deductions and supplements
+        (DP305), in catalogue weight points
+      sensitivity: internal
+      businessName: Weighted Cases
+      businessDefinition: 'Case-mix volume a case-based contract pays for: weighted cases times the base rate is
+        DRG income, and a shift in it shows funding moving between services.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Weighted cases cannot be negative
+      labels:
+        example: '41.2750'
+        synonyms: case-mix points; effective weights; weighted activity
+    - name: low_outlier_episode_count
+      type: INTEGER
+      required: true
+      description: Episodes whose billable length of stay is at or below the catalogue's low trim point for the
+        DRG and version, which attract a weight deduction
+      sensitivity: internal
+      businessName: Low Outlier Episode Count
+      businessDefinition: Short stays below the trim point earn less; a rising count points to early discharge,
+        transfers out or a DRG grouped too high for the stay.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '3'
+        synonyms: short-stay outliers; low outliers
+    - name: high_outlier_episode_count
+      type: INTEGER
+      required: true
+      description: Episodes whose billable length of stay is above the catalogue's high trim point for the DRG and
+        version, which attract per-day supplements
+      sensitivity: internal
+      businessName: High Outlier Episode Count
+      businessDefinition: Long stays above the trim point add weight but usually cost more than they earn; a rising
+        count points to delayed discharge or complications to review.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '2'
+        synonyms: long-stay outliers; high outliers
+    - name: length_of_stay_days_total
+      type: INTEGER
+      required: true
+      description: Sum of the episodes' billable length of stay in days, as DP305 counts it under the national rule
+      sensitivity: internal
+      businessName: Length Of Stay Days Total
+      businessDefinition: Observed bed use for the case mix; against expected days it shows whether stays run longer
+        or shorter than the national mean for the same DRGs.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Days cannot be negative
+      labels:
+        example: '214'
+        synonyms: billable days; bed days
+    - name: expected_length_of_stay_days
+      type: DECIMAL(14,2)
+      required: true
+      description: Sum over the episodes of the catalogue's mean length of stay for the DRG and version (DP296),
+        in days
+      sensitivity: internal
+      businessName: Expected Length Of Stay Days
+      businessDefinition: National benchmark days for the same case mix; observed over expected days below one means
+        shorter stays than the national mean.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Days cannot be negative
+      labels:
+        example: '251.60'
+        synonyms: expected days; benchmark days
+    - name: secondary_diagnosis_count
+      type: INTEGER
+      required: true
+      description: 'Secondary diagnoses coded on the episodes'' versions in force: DP304 lines with code_role OTHER_DIAGNOSIS,
+        billing classification only (dual_coding_flag false), summed'
+      sensitivity: internal
+      businessName: Secondary Diagnosis Count
+      businessDefinition: 'Coding depth: secondary diagnoses per episode, compared across hospitals for the same
+        DRG, shows where comorbidities are documented and coded or missed.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '196'
+        synonyms: secondary diagnoses; comorbidity codes
+    - name: amended_episode_count
+      type: INTEGER
+      required: true
+      description: 'Episodes whose coded version in force is a recoding (DP305 version_reason other than INITIAL_CODING):
+        after a documentation query, late documentation, an audit, a merge or a correction'
+      sensitivity: internal
+      businessName: Amended Episode Count
+      businessDefinition: Recoding volume by service and DRG; a high share shows where first coding misses documentation
+        and where audit defence effort goes.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '4'
+        synonyms: recoded episodes; amended codings
+    - name: small_cell_flag
+      type: BOOLEAN
+      required: true
+      description: True when episode_count is between 1 and small_cell_threshold minus 1 (default threshold 10,
+        a national parameter)
+      sensitivity: internal
+      businessName: Small Cell Flag
+      businessDefinition: Marks rows, often rare DRGs in one service and month, few enough to single out a patient;
+        kept for internal work, suppressed or rolled up in published figures and agent answers.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: small cell; suppression flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: case_mix_and_drg_performance_mart_key_unique
+        type: uniqueness
+        selector: casemix_fact_id,period_end_date,organisation_id,specialty_id,grouper_version,drg_code
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (casemix_fact_id, period_end_date, organisation_id, specialty_id, grouper_version,
+          drg_code) must be unique per record.
+      - id: case_mix_and_drg_performance_mart_required_complete
+        type: completeness
+        selector: period_end_date,organisation_id,specialty_id,grouper_version,drg_code,drg_catalogue_entry_id,episode_count,weighted_cases,low_outlier_episode_count,high_outlier_episode_count,length_of_stay_days_total,expected_length_of_stay_days,secondary_diagnosis_count,amended_episode_count,small_cell_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: case_mix_and_drg_performance_mart_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: case_mix_and_drg_performance_mart_organisation_id_valid
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: case_mix_and_drg_performance_mart_specialty_id_valid
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: case_mix_and_drg_performance_mart_drg_catalogue_entry_id_valid
+        type: valid_values
+        selector: drg_catalogue_entry_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^DRGC-[0-9]{7}$.
+      - id: case_mix_and_drg_performance_mart_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: case_mix_and_drg_performance_mart_organisation_id_ref
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null organisation_id must exist in Organisation Register (DP006).
+      - id: case_mix_and_drg_performance_mart_specialty_id_ref
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      - id: case_mix_and_drg_performance_mart_drg_catalogue_entry_id_ref
+        type: valid_values
+        selector: drg_catalogue_entry_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null drg_catalogue_entry_id must exist in DRG Classification and Cost Weight Catalogue
+          (DP296).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-revenue-cycle
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-revenue-cycle-teams
+      - group:hc-clinical-coders
+      - group:hc-finance-teams
+      - group:hc-costing-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-gold-revenue-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Monthly case mix, outliers and length of stay by hospital, service and DRG within the Clinical
+        Coding, Costing and Revenue domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: case_mix_and_drg_performance_mart_semantic_model
+    description: 'Business semantics of Case-Mix and DRG Performance Mart (DP315) for analysts, BI tools and AI
+      agents. Grain: One row per hospital, discharging specialty, DRG and grouper version per month of discharge
+      (local calendar), counting each billable episode once at its final coded version in force at the build. Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: period_end_date
+    entities:
+    - name: casemix_fact_id
+      type: primary
+      expr: casemix_fact_id
+      description: Primary key. One row per hospital, discharging specialty, DRG and grouper version per month of
+        discharge (local calendar), counting each billable episode once at its final coded version in force at the
+        build.
+    - name: organisation_id
+      type: foreign
+      expr: organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the hospital that discharged and bills the episodes
+    - name: specialty_id
+      type: foreign
+      expr: specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty responsible for the index encounter at discharge
+        (DP028 specialty_id); internal here, as the rows hold no person
+    - name: drg_catalogue_entry_id
+      type: foreign
+      expr: drg_catalogue_entry_id
+      description: References DRG Classification and Cost Weight Catalogue (DP296); joins to its primary entity
+        of the same name. DRG Classification and Cost Weight Catalogue (DP296) key of the entry for the DRG in the
+        grouper version, from which trim points and mean length of stay are read
+    dimensions:
+    - name: period_end_date
+      type: time
+      expr: period_end_date
+      description: Last day of the local calendar month in which the episodes were discharged; the time dimension
+        and the partition key
+      typeParams:
+        timeGranularity: month
+    - name: grouper_version
+      type: categorical
+      expr: grouper_version
+      description: Version label of the national DRG grouper and cost-weight catalogue the episodes were grouped
+        and billed under (DP296); where rules group by admission date, a month can hold two versions
+    - name: drg_code
+      type: categorical
+      expr: drg_code
+      description: DRG the episodes were grouped to, as the national classification codes it (DP296); internal here,
+        as the rows hold no person
+    - name: small_cell_flag
+      type: categorical
+      expr: small_cell_flag
+      description: True when episode_count is between 1 and small_cell_threshold minus 1 (default threshold 10,
+        a national parameter)
+    measures:
+    - name: episodes_total
+      description: Billable episodes discharged in the selected months and services; a flow that adds across months.
+      agg: sum
+      expr: episode_count
+      createMetric: false
+      aggTimeDimension: period_end_date
+    - name: weighted_cases_total
+      description: Effective weight points of the selected episodes; adds across months and services within one
+        grouper version.
+      agg: sum
+      expr: weighted_cases
+      createMetric: false
+      aggTimeDimension: period_end_date
+    - name: low_outlier_episodes
+      description: Episodes at or below the low trim point in the selection.
+      agg: sum
+      expr: low_outlier_episode_count
+      createMetric: false
+      aggTimeDimension: period_end_date
+    - name: high_outlier_episodes
+      description: Episodes above the high trim point in the selection.
+      agg: sum
+      expr: high_outlier_episode_count
+      createMetric: false
+      aggTimeDimension: period_end_date
+    - name: length_of_stay_days_sum
+      description: Billable days of the selected episodes.
+      agg: sum
+      expr: length_of_stay_days_total
+      createMetric: false
+      aggTimeDimension: period_end_date
+    - name: expected_length_of_stay_days_sum
+      description: Catalogue mean days of the selected episodes, the expected stay for their case mix.
+      agg: sum
+      expr: expected_length_of_stay_days
+      createMetric: false
+      aggTimeDimension: period_end_date
+    - name: secondary_diagnoses_total
+      description: Secondary diagnoses coded on the selected episodes.
+      agg: sum
+      expr: secondary_diagnosis_count
+      createMetric: false
+      aggTimeDimension: period_end_date
+    - name: amended_episodes_total
+      description: Selected episodes recoded after a query or an audit.
+      agg: sum
+      expr: amended_episode_count
+      createMetric: false
+      aggTimeDimension: period_end_date
+    metrics:
+    - name: case_mix_index
+      description: Average effective weight per episode, by hospital, service or month within one grouper version;
+        never averaged across rows.
+      type: ratio
+      numerator: weighted_cases_total
+      denominator: episodes_total
+      owner: hc-revenue-cycle
+    - name: observed_to_expected_stay
+      description: Billable days over the catalogue's expected days for the same case mix; above one means stays
+        longer than the national mean.
+      type: ratio
+      numerator: length_of_stay_days_sum
+      denominator: expected_length_of_stay_days_sum
+      owner: hc-revenue-cycle
+    - name: secondary_diagnoses_per_episode
+      description: 'Coding depth: secondary diagnoses per episode, compared across hospitals for the same DRGs in
+        documentation integrity reviews.'
+      type: ratio
+      numerator: secondary_diagnoses_total
+      denominator: episodes_total
+      owner: hc-revenue-cycle
+    - name: amended_coding_share
+      description: Share of episodes recoded after a documentation query or audit; where first coding misses what
+        the record supports.
+      type: ratio
+      numerator: amended_episodes_total
+      denominator: episodes_total
+      owner: hc-revenue-cycle
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per hospital, discharging specialty, DRG and grouper version per month of discharge (local
+        calendar), counting each billable episode once at its final coded version in force at the build.
+      ai-instructions: 'Read one grouper_version at a time: weights of different catalogue versions are never added
+        or compared as equals. Episodes and weighted cases add across months; case-mix index, observed-to-expected
+        stay and coding shares are ratios of sums, never averages of rows. Recent months fill as coding completes.
+        Suppress or roll up rows with small_cell_flag true (under small_cell_threshold, default 10).'
+      ai-example-questions: What was the case-mix index of each hospital in each month of 2026 under the 2026 grouper
+        version? | Which specialties had the highest share of long-stay outliers in the last quarter? | How many
+        secondary diagnoses per episode did each hospital code for its ten largest DRGs this year?
+      ai-synonyms: Case-Mix Mart; DRG Performance; Case Mix Index Report; Weighted Activity by DRG; Casemix Data
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/gold/dp315_case_mix_and_drg_performance_mart.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/gold/README.md
+consumes:
+- productId: silver.hc_revenue.coded_episode_and_drg_register_v1
+  exposeId: coded_episode_and_drg_register
+  versionConstraint: ^1.0.0
+  purpose: 'Final coded episode versions in force: DRG, grouper version, effective relative weight, billable length
+    of stay, discharge time, version_reason (first coding or a recoding) and index encounter.'
+  tags:
+  - derivation-input
+- productId: silver.hc_revenue.coded_diagnosis_and_procedure_line_v1
+  exposeId: coded_diagnosis_and_procedure_line
+  versionConstraint: ^1.0.0
+  purpose: Diagnosis lines of each version in force (current_version_flag), billing classification only, counted
+    for coding depth.
+  tags:
+  - derivation-input
+- productId: bronze.hc_access.encounter_register_v1
+  exposeId: encounter_register
+  versionConstraint: ^1.0.0
+  purpose: Index encounters, read through each coded episode for the specialty responsible at discharge.
+  tags:
+  - derivation-input
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column organisation_id is a foreign key into DP006, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.service_and_specialty_hierarchy_v1
+  exposeId: service_and_specialty_hierarchy
+  versionConstraint: ^1.0.0
+  purpose: Column specialty_id is a foreign key into DP008, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_revenue.drg_classification_and_cost_weight_catalogue_v1
+  exposeId: drg_classification_and_cost_weight_catalogue
+  versionConstraint: ^1.0.0
+  purpose: Column drg_catalogue_entry_id is a foreign key into DP296, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: silver.hc_revenue.coded_episode_and_drg_register_v1
+    exposeId: coded_episode_and_drg_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_revenue.coded_diagnosis_and_procedure_line_v1
+    exposeId: coded_diagnosis_and_procedure_line
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_access.encounter_register_v1
+    exposeId: encounter_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.service_and_specialty_hierarchy_v1
+    exposeId: service_and_specialty_hierarchy
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_revenue.drg_classification_and_cost_weight_catalogue_v1
+    exposeId: drg_classification_and_cost_weight_catalogue
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived from the coded episode register, its code lines and the national
+      DRG catalogue)
+    taxonomy-lineage: DP305, DP304, DP296, DP028, DP006, DP008 -> DP315 -> board case-mix reporting and funder contract
+      reviews (no downstream product yet)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-revenue-cycle
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/gold/dp315_case_mix_and_drg_performance_mart.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/gold/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/gold/dp315_case_mix_and_drg_performance_mart.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinical-coders
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-finance-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-costing-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-gold-revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: case_mix_and_drg_performance_mart
+    rules:
+    - id: case_mix_and_drg_performance_mart_key_and_counts_consistent
+      type: accuracy
+      selector: casemix_fact_id,period_end_date,organisation_id,specialty_id,grouper_version,drg_code,episode_count,low_outlier_episode_count,high_outlier_episode_count,amended_episode_count
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: casemix_fact_id equals CMX- plus the month of period_end_date as yyyymm, organisation_id, specialty_id,
+        grouper_version and drg_code joined by hyphens; low plus high outliers and amended episodes never exceed
+        episode_count.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: casemix_fact_id (STRING), period_end_date
+        (DATE), organisation_id (STRING), specialty_id (STRING), grouper_version (STRING), drg_code (STRING)'
+    - id: case_mix_and_drg_performance_mart_reconciles_coded_episodes
+      type: accuracy
+      selector: period_end_date,organisation_id,episode_count,weighted_cases
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Per month and hospital, episode_count adds up to the billable episodes with a final DP305 version
+        discharged in the month, and weighted_cases to the sum of their effective weights, so no episode is dropped
+        or counted twice.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: period_end_date (DATE), organisation_id
+        (STRING)'

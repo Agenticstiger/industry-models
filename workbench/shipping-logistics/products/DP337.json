@@ -1,0 +1,385 @@
+{
+ "ref": "DP337",
+ "name": "Warehouse Productivity Daily",
+ "layer": "gold",
+ "schema_name": "warehousing",
+ "table": "warehouse_productivity_daily",
+ "domain": "Warehousing and Contract Logistics",
+ "domain_code": "warehousing",
+ "subdomain": "Labour and Productivity",
+ "capability": "measuring tasks per worked hour by site, shift and activity each day",
+ "value_stream": "Operations",
+ "owner_team": "sl-warehousing",
+ "grain": "One row per warehouse site, shift, activity and work date (the site's local calendar, a shift past midnight booked to the day it started), all employment types together",
+ "description": "Daily labour productivity of each contract-logistics site by shift and activity: hours worked, with overtime and agency hours apart, the hours the labour plan set and loaded labour cost from the labour time ledger; warehouse tasks completed and units handled from the WMS task stream, and tasks per worked hour; for dispatch, orders shipped and orders shipped by the carrier cut-off. Site managers use it to find shifts and activities working below their usual rate or off plan. It holds no individual's data.",
+ "business_value": "Without it site managers see hours in the labour system and tasks in the WMS separately, so a shift picking below its usual rate or leaning on agency hours goes unnoticed for weeks and the next labour plan repeats it.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "warehouse-managers",
+  "key-account-managers",
+  "finance-controllers",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "standards": [
+  "GS1 EPCIS 2.0.1",
+  "GS1 CBV 2.0.0",
+  "Regulation (EU) 2016/679 (GDPR)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived daily by dbt from the Warehouse Labour Time Ledger with its shift windows, the Warehouse Labour Plan, the Warehouse Task and Movement Stream and the Outbound Order Register, with site time zones from the Location Register)",
+ "taxonomy_lineage": "Warehouse labour management system and WMS -> DP319, DP322, DP326, DP329, DP399 -> DP337 -> warehouse labour performance (pick productivity and labour planning) use case",
+ "sectors": [
+  "contract-logistics"
+ ],
+ "derived": true,
+ "build_schedule": "30 6 * * *",
+ "build_desc": "Daily dbt model on Databricks, rebuilding the last seven work dates: sums DP329 hours and cost per site, shift, activity and date; maps DP322 tasks to activities (RECEIPT to RECEIVING, PUTAWAY, REPLENISHMENT, PICK to PICKING, LOAD to DISPATCH) and to the shift whose DP329 window (shift_start_time_local to shift_end_time_local) holds task_completed_at in the site's DP399 time zone; on DISPATCH rows counts DP326 orders shipped in the shift and those shipped by cut_off_at; takes DP335 planned_worked_hours on the same four keys.",
+ "consumes": [
+  [
+   "DP329",
+   "Worked, overtime and agency hours, loaded labour cost and each shift's local start and end per site, shift, activity and work date: the denominator of productivity and the shift windows."
+  ],
+  [
+   "DP335",
+   "Planned hours per site, shift, activity and work date (the version frozen at shift start): the plan the shift's worked hours are compared with."
+  ],
+  [
+   "DP322",
+   "Completed receipt, putaway, replenishment, pick and load tasks with their quantities and completion times: the output counted per activity and shift."
+  ],
+  [
+   "DP326",
+   "Shipped orders with their dispatch time and carrier cut-off, for the orders shipped and shipped on time on DISPATCH rows."
+  ],
+  [
+   "DP399",
+   "Site time zone (iana_time_zone, through DP319 location_id) that places UTC task and dispatch times in the local shift window."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "productivity_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PRD-[0-9]{8}$",
+   "desc": "Group surrogate of one site, shift, activity and work date row (PRD and eight digits), kept stable across the daily rebuilds",
+   "bd": "The key a site manager or client review cites for one shift's activity figures, so hours and tasks are never counted twice when late corrections rebuild the day.",
+   "example": "PRD-00412771",
+   "syn": "productivity key; productivity row id"
+  },
+  {
+   "name": "warehouse_site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP319.warehouse_site_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WHS-[0-9]{4}$",
+   "desc": "Warehouse Site Register (DP319) key of the site the hours and tasks belong to",
+   "bd": "Compares productivity across sites of the same type, and gives each client's site manager the labour performance behind its handling charges.",
+   "example": "WHS-0041",
+   "syn": "site; warehouse site"
+  },
+  {
+   "name": "work_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Work date in the site's local calendar, as DP329 books it; a shift that runs past midnight is booked to the day it started; the partition key",
+   "bd": "Keeps the night shift's hours and tasks on one day, so productivity matches the hours paid and the handling billed for the same date.",
+   "example": "2026-11-30",
+   "syn": "shift date; working day; labour date"
+  },
+  {
+   "name": "shift_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Shift pattern of the site's labour plan (for example early, late or night), as the labour management system and DP329 name it",
+   "bd": "Compares the same activity across shifts, where light, supervision and agency mix often change the rate; the labour plan is set shift by shift.",
+   "example": "EARLY",
+   "syn": "shift; shift pattern"
+  },
+  {
+   "name": "activity_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "RECEIVING",
+    "PUTAWAY",
+    "REPLENISHMENT",
+    "PICKING",
+    "PACKING",
+    "DISPATCH",
+    "VAS",
+    "RETURNS",
+    "INDIRECT"
+   ],
+   "desc": "Warehouse activity, DP329's list: receiving, putaway, replenishment, picking, packing, dispatch, value-added services, returns, or indirect work such as cleaning and training",
+   "bd": "RECEIVING to DISPATCH are the handling flow; VAS and RETURNS separate service lines; INDIRECT is non-handling time. Rates are only compared within one activity.",
+   "example": "PICKING",
+   "syn": "activity; work type"
+  },
+  {
+   "name": "worked_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Worked hours cannot be negative",
+   "desc": "Hours worked on the activity in the shift, all employment types together, summed from DP329 worked_hours; breaks and unpaid time excluded",
+   "bd": "The hours spent on the activity: the denominator of tasks per hour, and against the plan the hours a shift used for its volume.",
+   "example": "412.50",
+   "syn": "hours worked; productive hours; labour hours"
+  },
+  {
+   "name": "overtime_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Overtime hours cannot be negative",
+   "desc": "Part of worked_hours paid as overtime, summed from DP329 overtime_hours; zero when none",
+   "bd": "Overtime costs more per hour than standard time, so a shift that keeps its rate only with overtime is short of planned capacity.",
+   "example": "18.00",
+   "syn": "overtime; extra hours"
+  },
+  {
+   "name": "agency_worked_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Agency hours cannot be negative",
+   "desc": "Part of worked_hours worked by agency staff (DP329 rows with employment_type_code AGENCY)",
+   "bd": "The flexible and dearer part of the labour base; the labour planning case cuts the agency premium by planning own staff to the volume.",
+   "example": "96.00",
+   "syn": "agency hours; temporary labour hours"
+  },
+  {
+   "name": "planned_worked_hours",
+   "type": "DECIMAL(10,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Planned hours cannot be negative",
+   "desc": "Hours the Warehouse Labour Plan (DP335) set for the activity in the shift, in the last version published before the shift started; null where the site published no plan",
+   "bd": "The hours budget the shift was staffed to: against worked_hours it shows plan adherence, so a short shift is told apart from a slow one.",
+   "example": "400.00",
+   "syn": "planned hours; budgeted hours; plan hours"
+  },
+  {
+   "name": "labour_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Labour cost cannot be negative",
+   "desc": "Loaded labour cost in EUR of the hours, employer costs and agency margin included, summed from DP329 labour_cost_eur",
+   "bd": "The cost behind each shift's output: per task it is the labour part of the handling rate an open-book client audits.",
+   "example": "11840.00",
+   "syn": "labour cost; loaded cost"
+  },
+  {
+   "name": "completed_task_count",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Task counts are never negative",
+   "desc": "DP322 tasks completed in the shift for the activity (RECEIPT, PUTAWAY, REPLENISHMENT, PICK, LOAD); null on PACKING, VAS, RETURNS and INDIRECT rows, which have no task source",
+   "bd": "The output of the shift: a pick task is one pick line, so on PICKING rows this is the pick lines the pick-productivity case is measured on.",
+   "example": "3860",
+   "syn": "tasks completed; pick lines; task count"
+  },
+  {
+   "name": "handled_units",
+   "type": "DECIMAL(14,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Handled units cannot be negative",
+   "desc": "Units moved by the tasks counted in completed_task_count, in each client item's base unit, from DP322 quantity_units; null where tasks are null",
+   "bd": "Shows whether a rate change is the work mix (more units per line) or the people; base units differ by item, so compare it within one site and client mix.",
+   "example": "15420.000",
+   "syn": "units handled; units picked"
+  },
+  {
+   "name": "tasks_per_worked_hour",
+   "type": "DECIMAL(10,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A task rate cannot be negative",
+   "desc": "completed_task_count divided by worked_hours for this row; null when either is null or worked_hours is 0",
+   "bd": "The row's rate, for ranking shifts and sites within one activity; totals are built from tasks and hours, never by averaging this value.",
+   "example": "9.36",
+   "syn": "task rate; lines per hour; UPH"
+  },
+  {
+   "name": "shipped_order_count",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Order counts are never negative",
+   "desc": "DP326 orders of the site with status SHIPPED whose shipped_at falls in the shift; set on DISPATCH rows only, null on others",
+   "bd": "The dispatch output of the shift, the base of on-time dispatch; a shift that ships fewer orders than it received carries work into the next.",
+   "example": "1240",
+   "syn": "orders shipped; dispatched orders"
+  },
+  {
+   "name": "on_time_shipped_order_count",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Order counts are never negative",
+   "desc": "Of shipped_order_count, the orders whose shipped_at is at or before their cut_off_at in DP326; DISPATCH rows only",
+   "bd": "Orders that made the carrier collection: on-time dispatch is the service level clients judge the site by, read here per shift.",
+   "example": "1211",
+   "syn": "on-time orders; orders shipped by cut-off"
+  }
+ ],
+ "partition_by": [
+  "work_date"
+ ],
+ "unique": [
+  "productivity_id",
+  "warehouse_site_id",
+  "work_date",
+  "shift_code",
+  "activity_type_code"
+ ],
+ "measures": [
+  {
+   "name": "productivity_row_count",
+   "agg": "count_distinct",
+   "expr": "productivity_id",
+   "desc": "Site, shift, activity and date rows in the selection."
+  },
+  {
+   "name": "worked_hours_total",
+   "agg": "sum",
+   "expr": "worked_hours",
+   "desc": "Hours worked across the selected rows; additive across sites, shifts, activities and days."
+  },
+  {
+   "name": "overtime_hours_total",
+   "agg": "sum",
+   "expr": "overtime_hours",
+   "desc": "Overtime hours across the selected rows."
+  },
+  {
+   "name": "agency_worked_hours_total",
+   "agg": "sum",
+   "expr": "agency_worked_hours",
+   "desc": "Agency hours across the selected rows."
+  },
+  {
+   "name": "planned_worked_hours_total",
+   "agg": "sum",
+   "expr": "planned_worked_hours",
+   "desc": "Planned hours from DP335 across the selected rows; set against worked_hours_total it gives plan adherence."
+  },
+  {
+   "name": "labour_cost_total_eur",
+   "agg": "sum",
+   "expr": "labour_cost_eur",
+   "desc": "Loaded labour cost in EUR across the selected rows."
+  },
+  {
+   "name": "completed_tasks",
+   "agg": "sum",
+   "expr": "completed_task_count",
+   "desc": "Tasks completed across the selected rows; add within one activity, since a pick and a putaway are different work."
+  },
+  {
+   "name": "handled_units_total",
+   "agg": "sum",
+   "expr": "handled_units",
+   "desc": "Units handled across the selected rows, in mixed base units."
+  },
+  {
+   "name": "shipped_orders",
+   "agg": "sum",
+   "expr": "shipped_order_count",
+   "desc": "Orders shipped across the selected DISPATCH rows."
+  },
+  {
+   "name": "on_time_shipped_orders",
+   "agg": "sum",
+   "expr": "on_time_shipped_order_count",
+   "desc": "Orders shipped by the carrier cut-off across the selected DISPATCH rows."
+  },
+  {
+   "name": "median_tasks_per_worked_hour",
+   "agg": "median",
+   "expr": "tasks_per_worked_hour",
+   "desc": "Median of the row rates, to show the typical shift beside the rate of totals; read within one activity."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "picking_tasks",
+   "type": "simple",
+   "measure": "completed_tasks",
+   "filter": "activity_type_code = 'PICKING'",
+   "desc": "Pick tasks (pick lines) completed in the selection."
+  },
+  {
+   "name": "picking_worked_hours",
+   "type": "simple",
+   "measure": "worked_hours_total",
+   "filter": "activity_type_code = 'PICKING'",
+   "desc": "Hours worked on picking in the selection, the denominator of pick productivity."
+  },
+  {
+   "name": "pick_lines_per_worked_hour",
+   "type": "ratio",
+   "numerator": "picking_tasks",
+   "denominator": "picking_worked_hours",
+   "desc": "Pick lines per hour worked on picking, a ratio of totals by site, shift and week; the pick-productivity KPI the uplift case is proven on."
+  },
+  {
+   "name": "on_time_dispatch_share",
+   "type": "ratio",
+   "numerator": "on_time_shipped_orders",
+   "denominator": "shipped_orders",
+   "desc": "Share of shipped orders that left by the carrier cut-off, by site and shift; read beside dispatch productivity so speed is not bought with late orders."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "productivity_hours_reconcile_to_ledger",
+   "type": "accuracy",
+   "selector": "warehouse_site_id,work_date,worked_hours",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "worked_hours summed by site and work date equals DP329 worked_hours for the same site and date; a gap means a labour line was lost or a shift code did not map.",
+   "tags": [
+    "reconciliation"
+   ]
+  },
+  {
+   "id": "productivity_parts_within_hours",
+   "type": "accuracy",
+   "selector": "worked_hours,overtime_hours,agency_worked_hours,on_time_shipped_order_count,shipped_order_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "overtime_hours and agency_worked_hours are each at most worked_hours, and on_time_shipped_order_count is at most shipped_order_count, on every row."
+  }
+ ],
+ "ai_instructions": "One row per site, shift, activity and work date. Rates are ratios of totals within one activity: sum(completed_task_count)/sum(worked_hours), never an average of tasks_per_worked_hour and never across activities. Units mix base units. Rows describe teams, but a small shift can point to one person: never use them to rate, pay or discipline anyone. Labour cost is confidential.",
+ "ai_questions": "Which shifts at site WHS-0041 picked the fewest lines per worked hour in November 2026? | What share of picking hours across the group's sites was agency labour last month? | Which sites shipped the lowest share of orders by the carrier cut-off on their late shift last week?",
+ "ai_synonyms": "Warehouse Labour Productivity; Pick Productivity; Shift Productivity Report; Lines per Hour"
+}

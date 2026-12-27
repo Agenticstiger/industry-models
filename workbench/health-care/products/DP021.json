@@ -1,0 +1,211 @@
+{
+ "ref": "DP021",
+ "name": "Secondary Use Opt-Out List",
+ "layer": "silver",
+ "schema_name": "patient",
+ "table": "secondary_use_opt_out_list",
+ "domain": "Patient Identity and Consent",
+ "domain_code": "patient",
+ "subdomain": "Consent and Restrictions",
+ "capability": "dated list of patients who opted out of secondary use, applied to every research release",
+ "value_stream": "Know the Patient",
+ "owner_team": "hc-patient-administration",
+ "grain": "One row per patient with a secondary-use opt-out on record at the as_of_date (local calendar day), in force or reversed, with the time it took effect and, if it was reversed, the time it was reversed.",
+ "description": "A dated list of the health system's patients who opted out of secondary use of their data: one row per patient for each extraction date, holding the SECONDARY_USE_OPT_OUT record in force (DP011), when it took effect and when the patient reversed it. Research releases read it at the permit date, so data from a patient who opted out is excluded from permits approved after the opt-out (EHDS Article 71). It holds no pseudonym and is never joined back to research keys.",
+ "business_value": "Without a dated opt-out list a release built after a patient opted out can still include that patient's data, which breaks the EHDS Article 71 bar and is found only by audit, after the data has left the trusted environment.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "research-governance-teams",
+  "data-protection-officers",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "research-governance-teams",
+  "data-protection-officers"
+ ],
+ "standards": [
+  "Regulation (EU) 2025/327 (EHDS) Article 71",
+  "Regulation (EU) 2016/679 (GDPR) Article 9",
+  "HL7 FHIR R5 Consent"
+ ],
+ "upstream_systems": "Patient consent and restriction register (CDC over Redpanda, DP011), checked against the master patient index (DP010) and rebuilt as a daily snapshot",
+ "taxonomy_lineage": "DP010, DP011 -> DP021 -> research release controls (secondary-use opt-out enforcement); also read by DP020, DP090, DP284",
+ "sectors": [
+  "research",
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "15 2 * * *",
+ "build_desc": "Daily dbt model on Databricks, run after the overnight consent load: for each patient, takes the DP011 SECONDARY_USE_OPT_OUT record with current_version_flag true, and writes one row for the as_of_date if that record began on or before it. opted_out_at is the record's valid_from_ts; reversed_at is its valid_to_ts when set. Rows are written once per as_of_date and never updated.",
+ "consumes": [
+  [
+   "DP011",
+   "The SECONDARY_USE_OPT_OUT records in force: their start and end times, status, data scope and change time, read to build the opt-out state at each as_of_date."
+  ]
+ ],
+ "partition_by": [
+  "as_of_date"
+ ],
+ "unique": [
+  "opt_out_list_row_id",
+  "patient_id",
+  "as_of_date"
+ ],
+ "columns": [
+  {
+   "name": "opt_out_list_row_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^OOL-[0-9]{10}$",
+   "desc": "Surrogate identifier of one patient's opt-out row in one daily snapshot, minted by the build when the row is written; the natural key is patient_id with as_of_date",
+   "bd": "The handle a release log cites for the opt-out state it applied; the patient and the date say which row it is, so one opt-out is never counted twice.",
+   "example": "OOL-0000183245",
+   "syn": "opt-out row id; opt-out list key"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient who opted out of secondary use; re-pointed to the survivor when DP010 merges the identity",
+   "bd": "Identifies whose data must be excluded from a permit; the research releases match on the pseudonym issued through DP020, never on this key.",
+   "example": "PT-0004823117",
+   "syn": "patient number; enterprise patient id"
+  },
+  {
+   "name": "as_of_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar date of the snapshot the row describes; the time dimension, and half of the natural key with patient_id",
+   "bd": "Fixes the opt-out state a release used on the permit date; a permit approved after an opt-out takes that opt-out's date as its cut-off.",
+   "example": "2026-12-13",
+   "syn": "snapshot date; extraction date; permit cut-off date"
+  },
+  {
+   "name": "consent_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP011.consent_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CN-[0-9]{10}$",
+   "desc": "Patient Consent and Restriction Register (DP011) key of the SECONDARY_USE_OPT_OUT record in force at the as_of_date",
+   "bd": "Ties the exclusion to the patient's own opt-out record, so the consent team can show what was recorded and when.",
+   "example": "CN-0001940032",
+   "syn": "opt-out record; consent record"
+  },
+  {
+   "name": "data_scope",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WHOLE_RECORD",
+    "PATIENT_SUMMARY",
+    "EPRESCRIPTION",
+    "EDISPENSATION",
+    "MEDICAL_IMAGING",
+    "TEST_RESULTS",
+    "DISCHARGE_REPORT",
+    "LABELLED_SEGMENTS",
+    "BIOLOGICAL_SAMPLES"
+   ],
+   "desc": "Record content the opt-out covers, as DP011 data_scope spells it: the whole record, one EHDS priority category, the labelled segments or the biological samples",
+   "bd": "Tells the release team whether the exclusion removes the whole patient or only one data category, so a permit that asks for imaging is cut back only where the opt-out applies.",
+   "example": "WHOLE_RECORD",
+   "syn": "opt-out scope; covered content"
+  },
+  {
+   "name": "opt_out_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACTIVE",
+    "REVERSED"
+   ],
+   "desc": "State at the as_of_date: ACTIVE when the opt-out is in force with no end time, REVERSED when the patient reversed it on or before that date",
+   "bd": "Only ACTIVE rows exclude data from a permit; a REVERSED row is kept so a release can show when the patient's opt-out stopped applying.",
+   "example": "ACTIVE",
+   "syn": "opt-out state; opt-out flag status"
+  },
+  {
+   "name": "opted_out_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the secondary-use opt-out took effect: the valid_from_ts of the DP011 record",
+   "bd": "Sets the cut-off: a permit approved after this time must leave the patient's data out, and a permit approved before it may keep the data.",
+   "example": "2026-09-14T10:22:05Z",
+   "syn": "opt-out time; opt-out effective time"
+  },
+  {
+   "name": "reversed_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the patient reversed the opt-out: the valid_to_ts of the DP011 record; null while the opt-out is ACTIVE",
+   "bd": "Shows when the exclusion stopped; data is released again only for permits approved after this time, and not retrospectively.",
+   "example": "2026-11-02T08:40:00Z",
+   "syn": "reversal time; withdrawal time"
+  },
+  {
+   "name": "consent_changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the DP011 version in force was committed in the consent management system (its changed_at)",
+   "bd": "Shows how fresh the opt-out state is: a change made after the snapshot shows up in the next day's list, so a same-day permit must check the register.",
+   "example": "2026-09-14T10:22:05Z",
+   "syn": "consent change time; register time"
+  }
+ ],
+ "measures": [
+  {
+   "name": "opted_out_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct patients in the selected snapshot; filter one as_of_date first, as each patient has one row per date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "active_secondary_use_opt_out_count",
+   "type": "simple",
+   "measure": "opted_out_patient_count",
+   "filter": "opt_out_status = 'ACTIVE'",
+   "desc": "Patients whose secondary-use data must be excluded from permits approved on that date; the number a release checks before it is built."
+  },
+  {
+   "name": "reversed_secondary_use_opt_out_count",
+   "type": "simple",
+   "measure": "opted_out_patient_count",
+   "filter": "opt_out_status = 'REVERSED'",
+   "desc": "Patients who reversed their opt-out on or before the date; their data may be released only for permits approved after the reversal."
+  },
+  {
+   "name": "reversed_opt_out_share",
+   "type": "ratio",
+   "numerator": "reversed_secondary_use_opt_out_count",
+   "denominator": "opted_out_patient_count",
+   "desc": "Share of patients who have ever opted out and then reversed it, on the snapshot date; a trend the data protection officer reviews."
+  }
+ ],
+ "ai_instructions": "One row per patient per as_of_date: choose one as_of_date first, then count distinct patient_id, never sum across dates. ACTIVE rows are opted out and excluded from secondary use; REVERSED rows show when an opt-out was lifted. Ids and dates are personal data: answer with counts only, never name, list or identify a patient.",
+ "ai_questions": "How many patients are opted out of secondary use today, by data scope? | How many patients reversed a secondary-use opt-out in 2026? | What share of patients who opted out has reversed it?",
+ "ai_synonyms": "Secondary Use Opt-Out List; Research Opt-Out List; EHDS Article 71 Opt-Out List"
+}

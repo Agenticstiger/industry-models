@@ -1,0 +1,1105 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP026 | Patient Access and Flow
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.scheduling.appointment.v1 -> Databricks Unity Catalog hc_bronze.access.appointment_register (Delta)
+# Lineage   : Scheduling systems -> DP026 -> DP028, DP041, DP044, DP048, DP050, DP052, DP062, DP063, DP069, DP109, DP128, DP155, DP206, DP231, DP310; also read by DP055, DP057, DP138, DP292, DP402
+# Grain     : One row per appointment record version (an outpatient clinic, day-unit, diagnostic, primary care or community clinic booking, held in person, by video, by telephone or as a home visit), as committed by CDC from the patient administration and scheduling systems; current_version_flag marks each appointment's current state.
+# Standards : HL7 FHIR R5 Appointment; HL7 Version 2 SIU scheduling messages (S12 to S24 and S26); Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_access.appointment_register_v1
+name: Appointment Register
+description: 'Book of record for every booked appointment in planned care: hospital outpatient clinics, day units,
+  diagnostic lists, primary care centres and community clinics. Each version holds the patient, the slot and referral
+  it serves, the clinic location, specialty, care setting, appointment type, medium, scheduled start, FHIR status
+  and attendance outcome (HL7 FHIR R5 Appointment). Waiting-time clocks, missed-appointment models, activity counts
+  and capacity plans read it.'
+domain: Patient Access and Flow
+tags:
+- health-care
+- bronze
+- source-aligned
+- access
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp026
+  taxonomy-domain: access
+  industry: health-care
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-patient-flow
+  business-value: 'Without it a missed appointment, a cancelled booking and an attendance with no outcome look alike:
+    freed slots are not refilled, follow-ups nobody booked go unseen, and outpatient activity is under-counted against
+    the funder contract.'
+  grain: One row per appointment record version (an outpatient clinic, day-unit, diagnostic, primary care or community
+    clinic booking, held in person, by video, by telephone or as a home visit), as committed by CDC from the patient
+    administration and scheduling...
+  consumers: patient-administration, clinicians, capacity-planners, revenue-cycle-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Appointment; HL7 Version 2 SIU scheduling messages (S12 to S24 and S26); Regulation (EU)
+    2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-patient-flow
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-patient-flow'
+    oncall: hc-patient-flow-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Patient Access and Flow
+    subdomain: Booking and Clinic Scheduling
+    businessCapability: booked appointments in every planned care setting, from booking to outcome
+    valueStream: Right Care, Right Time
+exposes:
+- exposeId: appointment_register
+  title: Appointment Register
+  description: 'Without it a missed appointment, a cancelled booking and an attendance with no outcome look alike:
+    freed slots are not refilled, follow-ups nobody booked go unseen, and outpatient activity is under-counted against
+    the funder contract. Grain: One row per appointment record version (an outpatient clinic, day-unit, diagnostic,
+    primary care or community clinic booking, held in person, by video, by telephone or as a home visit), as committed
+    by CDC from the patient administration and scheduling systems; current_version_flag marks each appointment''s
+    current state.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - access
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: access
+      table: appointment_register
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: appointment_id
+      type: STRING
+      required: true
+      description: Enterprise appointment key minted when the booking is first made (FHIR Appointment.id; HL7 v2
+        SCH-2 filler appointment id), kept through reschedules and never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Appointment ID
+      businessDefinition: The booking every reminder, change event, teleconsultation and resulting encounter points
+        at; a rescheduled appointment keeps its key, so a reschedule is never counted as a new booking.
+      validationRules:
+      - type: regex
+        constraint: ^AP-[0-9]{11}$
+        message: Value must match pattern ^AP-[0-9]{11}$
+      tags:
+      - primary-key
+      labels:
+        example: AP-20261104882
+        synonyms: appointment number; booking id; appointment key
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient booked (FHIR Appointment.subject)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Ties every booking to one person, so missed appointments, waits and follow-ups are counted
+        per patient; follow DP010 merges to the survivor before counting people.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient; booked patient
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: slot_id
+      type: STRING
+      required: false
+      description: Clinic Session and Slot Register (DP027) key of the slot the booking occupies (FHIR Appointment.slot);
+        null when booked over the template as an extra appointment
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Slot ID
+      businessDefinition: 'Links demand to supply: the session, clinician and room the booking uses, so a cancellation
+        shows which slot to refill and overbooked clinics show as bookings with no slot.'
+      validationRules:
+      - type: regex
+        constraint: ^SL-[0-9]{11}$
+        message: Value must match pattern ^SL-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: SL-20261104217
+        synonyms: booked slot; slot
+        references: bronze.hc_access.clinic_session_and_slot_register_v1.slot_id
+    - name: referral_id
+      type: STRING
+      required: false
+      description: Referral Register (DP030) key of the referral or request the appointment serves (FHIR Appointment.basedOn);
+        null for bookings outside a referral, as most primary care ones are
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Referral ID
+      businessDefinition: Puts the appointment on its pathway, so waiting-time clocks, suspected-cancer tracking
+        and maximum-wait checks see the first appointment, tests and follow-ups of one referral together.
+      validationRules:
+      - type: regex
+        constraint: ^RF-[0-9]{10}$
+        message: Value must match pattern ^RF-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: RF-0002217845
+        synonyms: referral; based on
+        references: bronze.hc_access.referral_register_v1.referral_id
+    - name: location_id
+      type: STRING
+      required: true
+      description: Care Location Register (DP001) key of the clinic, room, chair or station booked; for video, telephone
+        and home-visit appointments, the clinic that runs the session
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Location ID
+      businessDefinition: Places the booking in a hospital or centre through the location hierarchy, and on a chair
+        or dialysis station in day units, so capacity and missed appointments are reported where they occur.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-0034107
+        synonyms: clinic location; clinic; room
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: specialty_id
+      type: STRING
+      required: false
+      description: Service and Specialty Hierarchy (DP008) key of the specialty or service the appointment is booked
+        under (FHIR Appointment.specialty); on a person's booking it reveals the kind of care received
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Specialty ID
+      businessDefinition: Groups demand, waits and missed appointments by specialty for clinics and national returns;
+        an oncology or obstetric booking is health data, so planners and agents read it only in aggregate products.
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: SPC-0330
+        synonyms: specialty; treatment function; service
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: care_setting
+      type: STRING
+      required: true
+      description: 'Planned care setting of the booking: hospital outpatient clinic, day unit (chemotherapy, dialysis,
+        infusion, day surgery), diagnostic unit (imaging, tests), primary care centre or community clinic'
+      sensitivity: internal
+      businessName: Care Setting
+      businessDefinition: 'One register serves every schedule, so this is the first cut of every count: access standards,
+        funding rules and missed-appointment patterns differ by setting and are never pooled blindly.'
+      validationRules:
+      - type: enum
+        constraint: OUTPATIENT_CLINIC,DAY_UNIT,DIAGNOSTIC_UNIT,PRIMARY_CARE_CENTRE,COMMUNITY_CLINIC
+        message: 'Value must be one of: OUTPATIENT_CLINIC, DAY_UNIT, DIAGNOSTIC_UNIT, PRIMARY_CARE_CENTRE, COMMUNITY_CLINIC'
+      tags:
+      - dimension
+      labels:
+        example: OUTPATIENT_CLINIC
+        synonyms: setting; service setting
+    - name: appointment_type
+      type: STRING
+      required: true
+      description: 'Kind of booking (FHIR Appointment.appointmentType, local list): FIRST attendance, FOLLOW_UP,
+        clinic PROCEDURE, PRE_ASSESSMENT, TREATMENT_SESSION of a planned course, or DIAGNOSTIC_TEST'
+      sensitivity: internal
+      businessName: Appointment Type
+      businessDefinition: 'FIRST is a new referral or problem, FOLLOW_UP a planned return: funders pay them apart
+        and plans split them. TREATMENT_SESSION is one cycle on a chair or station, DIAGNOSTIC_TEST a scan or test.'
+      validationRules:
+      - type: enum
+        constraint: FIRST,FOLLOW_UP,PROCEDURE,PRE_ASSESSMENT,TREATMENT_SESSION,DIAGNOSTIC_TEST
+        message: 'Value must be one of: FIRST, FOLLOW_UP, PROCEDURE, PRE_ASSESSMENT, TREATMENT_SESSION, DIAGNOSTIC_TEST'
+      tags:
+      - dimension
+      labels:
+        example: FOLLOW_UP
+        synonyms: attendance type; booking type
+    - name: consultation_medium
+      type: STRING
+      required: true
+      description: 'How the consultation is held: IN_PERSON at the location, VIDEO or TELEPHONE (FHIR Appointment.virtualService),
+        HOME_VISIT at the patient''s residence, or ONLINE_MESSAGE (a booked asynchronous written consultation)'
+      sensitivity: internal
+      businessName: Consultation Medium
+      businessDefinition: Drives the remote consultation mix, transport needs and reminder wording; the five values
+        match DP109, so booked and recorded primary care consultations are read on one list.
+      validationRules:
+      - type: enum
+        constraint: IN_PERSON,VIDEO,TELEPHONE,HOME_VISIT,ONLINE_MESSAGE
+        message: 'Value must be one of: IN_PERSON, VIDEO, TELEPHONE, HOME_VISIT, ONLINE_MESSAGE'
+      tags:
+      - dimension
+      labels:
+        example: IN_PERSON
+        synonyms: medium; consultation mode; delivery mode
+    - name: appointment_start_at
+      type: TIMESTAMP
+      required: true
+      description: Scheduled start (UTC) of the appointment in this version (FHIR Appointment.start); changes when
+        the appointment is rescheduled
+      sensitivity: internal
+      businessName: Appointment Start At
+      businessDefinition: The date waits are measured to and missed appointments are reported by; booking lead time
+        is this start minus changed_at of the first version with status BOOKED.
+      labels:
+        example: '2026-11-04T09:30:00Z'
+        synonyms: appointment time; scheduled start; appointment date
+    - name: appointment_status
+      type: STRING
+      required: true
+      description: 'FHIR R5 AppointmentStatus of this version: PROPOSED, PENDING, BOOKED, ARRIVED, CHECKED_IN, FULFILLED
+        (seen), CANCELLED, NOSHOW (did not attend), ENTERED_IN_ERROR or WAITLIST'
+      sensitivity: internal
+      businessName: Appointment Status
+      businessDefinition: 'Gate for every count: NOSHOW is a missed appointment, CANCELLED a slot to refill, ARRIVED
+        to FULFILLED an attendance; WAITLIST bookings want an earlier slot, and ENTERED_IN_ERROR never counts.'
+      validationRules:
+      - type: enum
+        constraint: PROPOSED,PENDING,BOOKED,ARRIVED,CHECKED_IN,FULFILLED,CANCELLED,NOSHOW,ENTERED_IN_ERROR,WAITLIST
+        message: 'Value must be one of: PROPOSED, PENDING, BOOKED, ARRIVED, CHECKED_IN, FULFILLED, CANCELLED, NOSHOW,
+          ENTERED_IN_ERROR, WAITLIST'
+      tags:
+      - dimension
+      labels:
+        example: FULFILLED
+        synonyms: booking status; attendance status
+    - name: attendance_outcome
+      type: STRING
+      required: false
+      description: Outcome recorded at clinic check-out of a FULFILLED appointment (local list); null until recorded,
+        and on appointments not attended
+      sensitivity: internal
+      businessName: Attendance Outcome
+      businessDefinition: DISCHARGED ends the episode; FOLLOW_UP_REQUIRED and PATIENT_INITIATED_FOLLOW_UP set return
+        demand; ADDED_TO_WAITING_LIST, REFERRED_ON and ADMITTED move the pathway on. A null leaves activity uncounted.
+      validationRules:
+      - type: enum
+        constraint: DISCHARGED,FOLLOW_UP_REQUIRED,PATIENT_INITIATED_FOLLOW_UP,ADDED_TO_WAITING_LIST,REFERRED_ON,ADMITTED
+        message: 'Value must be one of: DISCHARGED, FOLLOW_UP_REQUIRED, PATIENT_INITIATED_FOLLOW_UP, ADDED_TO_WAITING_LIST,
+          REFERRED_ON, ADMITTED'
+      tags:
+      - dimension
+      labels:
+        example: FOLLOW_UP_REQUIRED
+        synonyms: clinic outcome; outcome of attendance
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation the scheduling system emitted for this version of the appointment
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: Rebuilds the appointment book on any date; cancellations and no-shows are status changes,
+        so a DELETE only retracts a booking made in error or a test record.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the change was committed in the scheduling system of record
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders same-day versions so the last committed change wins, and dates booking, reschedule,
+        cancellation and outcome, which lead times and wait disputes ask first.
+      labels:
+        example: '2026-11-04T10:12:08Z'
+        synonyms: source commit time; change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the source change; the as-of date of the appointment version and the partition
+        key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: 'Answers what the appointment book said on a given day: take each appointment''s latest
+        version on or before it. Appointments due in a period are sliced by appointment_start_at instead.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-04'
+        synonyms: as of date; change date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each appointment that is not a DELETE; the landing job sets it
+        false on every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for today''s book: without it an appointment booked, rescheduled and then missed
+        is counted once per version, at every status it ever had.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest record
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: appointment_register_key_unique
+        type: uniqueness
+        selector: appointment_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (appointment_id, changed_at) must be unique per record.
+      - id: appointment_register_required_complete
+        type: completeness
+        selector: patient_id,location_id,care_setting,appointment_type,consultation_medium,appointment_start_at,appointment_status,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: appointment_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: appointment_register_appointment_id_valid
+        type: valid_values
+        selector: appointment_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AP-[0-9]{11}$.
+      - id: appointment_register_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: appointment_register_slot_id_valid
+        type: valid_values
+        selector: slot_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SL-[0-9]{11}$.
+      - id: appointment_register_referral_id_valid
+        type: valid_values
+        selector: referral_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RF-[0-9]{10}$.
+      - id: appointment_register_location_id_valid
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: appointment_register_specialty_id_valid
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: appointment_register_care_setting_valid
+        type: valid_values
+        selector: care_setting
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: OUTPATIENT_CLINIC, DAY_UNIT, DIAGNOSTIC_UNIT, PRIMARY_CARE_CENTRE, COMMUNITY_CLINIC.'
+      - id: appointment_register_appointment_type_valid
+        type: valid_values
+        selector: appointment_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: FIRST, FOLLOW_UP, PROCEDURE, PRE_ASSESSMENT, TREATMENT_SESSION, DIAGNOSTIC_TEST.'
+      - id: appointment_register_consultation_medium_valid
+        type: valid_values
+        selector: consultation_medium
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: IN_PERSON, VIDEO, TELEPHONE, HOME_VISIT, ONLINE_MESSAGE.'
+      - id: appointment_register_appointment_status_valid
+        type: valid_values
+        selector: appointment_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PROPOSED, PENDING, BOOKED, ARRIVED, CHECKED_IN, FULFILLED, CANCELLED,
+          NOSHOW, ENTERED_IN_ERROR, WAITLIST.'
+      - id: appointment_register_attendance_outcome_valid
+        type: valid_values
+        selector: attendance_outcome
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DISCHARGED, FOLLOW_UP_REQUIRED, PATIENT_INITIATED_FOLLOW_UP, ADDED_TO_WAITING_LIST,
+          REFERRED_ON, ADMITTED.'
+      - id: appointment_register_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: appointment_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: appointment_register_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: appointment_register_slot_id_ref
+        type: valid_values
+        selector: slot_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null slot_id must exist in Clinic Session and Slot Register (DP027).
+      - id: appointment_register_referral_id_ref
+        type: valid_values
+        selector: referral_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null referral_id must exist in Referral Register (DP030).
+      - id: appointment_register_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Care Location Register (DP001).
+      - id: appointment_register_specialty_id_ref
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-patient-flow
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-patient-administration
+      - group:hc-clinicians
+      - group:hc-capacity-planners
+      - group:hc-revenue-cycle-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-access-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - specialty_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-capacity-planners
+        columns:
+        - patient_id
+        - specialty_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-revenue-cycle-teams
+        columns:
+        - patient_id
+        - specialty_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - specialty_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Booked appointments in every planned care setting, from booking to outcome within the Patient
+        Access and Flow domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: appointment_register_semantic_model
+    description: 'Business semantics of Appointment Register (DP026) for analysts, BI tools and AI agents. Grain:
+      One row per appointment record version (an outpatient clinic, day-unit, diagnostic, primary care or community
+      clinic booking, held in person, by video, by telephone or as a home visit), as committed by CDC from the patient
+      administration and scheduling systems; current_version_flag marks each appointment''s current state. Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: appointment_id
+      type: primary
+      expr: appointment_id
+      description: Primary key. One row per appointment record version (an outpatient clinic, day-unit, diagnostic,
+        primary care or community clinic booking, held in person, by video, by telephone or as a home visit), as
+        committed by CDC from the patient administration and scheduling systems; current_version_flag marks each
+        appointment's current state.
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient booked (FHIR Appointment.subject)
+    - name: slot_id
+      type: foreign
+      expr: slot_id
+      description: References Clinic Session and Slot Register (DP027); joins to its primary entity of the same
+        name. Clinic Session and Slot Register (DP027) key of the slot the booking occupies (FHIR Appointment.slot);
+        null when booked over the template as an extra appointment
+    - name: referral_id
+      type: foreign
+      expr: referral_id
+      description: References Referral Register (DP030); joins to its primary entity of the same name. Referral
+        Register (DP030) key of the referral or request the appointment serves (FHIR Appointment.basedOn); null
+        for bookings outside a referral, as most primary care ones are
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the clinic, room, chair or station booked; for video, telephone and home-visit
+        appointments, the clinic that runs the session
+    - name: specialty_id
+      type: foreign
+      expr: specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty or service the appointment is booked under
+        (FHIR Appointment.specialty); on a person's booking it reveals the kind of care received
+    dimensions:
+    - name: care_setting
+      type: categorical
+      expr: care_setting
+      description: 'Planned care setting of the booking: hospital outpatient clinic, day unit (chemotherapy, dialysis,
+        infusion, day surgery), diagnostic unit (imaging, tests), primary care centre or community clinic'
+    - name: appointment_type
+      type: categorical
+      expr: appointment_type
+      description: 'Kind of booking (FHIR Appointment.appointmentType, local list): FIRST attendance, FOLLOW_UP,
+        clinic PROCEDURE, PRE_ASSESSMENT, TREATMENT_SESSION of a planned course, or DIAGNOSTIC_TEST'
+    - name: consultation_medium
+      type: categorical
+      expr: consultation_medium
+      description: 'How the consultation is held: IN_PERSON at the location, VIDEO or TELEPHONE (FHIR Appointment.virtualService),
+        HOME_VISIT at the patient''s residence, or ONLINE_MESSAGE (a booked asynchronous written consultation)'
+    - name: appointment_status
+      type: categorical
+      expr: appointment_status
+      description: 'FHIR R5 AppointmentStatus of this version: PROPOSED, PENDING, BOOKED, ARRIVED, CHECKED_IN, FULFILLED
+        (seen), CANCELLED, NOSHOW (did not attend), ENTERED_IN_ERROR or WAITLIST'
+    - name: attendance_outcome
+      type: categorical
+      expr: attendance_outcome
+      description: Outcome recorded at clinic check-out of a FULFILLED appointment (local list); null until recorded,
+        and on appointments not attended
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation the scheduling system emitted for this version of the appointment
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the source change; the as-of date of the appointment version and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each appointment that is not a DELETE; the landing job sets it
+        false on every earlier version
+    measures:
+    - name: appointment_count
+      description: Count of distinct appointments; filter current_version_flag = true and slice by appointment_start_at
+        for appointments due in a period.
+      agg: count_distinct
+      expr: appointment_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: booked_patient_count
+      description: Count of distinct patients with an appointment in the filter; a patient may have several, so
+        never add it across settings or types.
+      agg: count_distinct
+      expr: patient_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: due_appointment_count
+      description: Appointments whose time came and that the patient attended or missed, by appointment_start_at;
+        the denominator of the missed-appointment rate.
+      type: simple
+      measure: appointment_count
+      filter: current_version_flag = true AND appointment_status IN ('ARRIVED', 'CHECKED_IN', 'FULFILLED', 'NOSHOW')
+      owner: hc-patient-flow
+    - name: missed_appointment_count
+      description: Appointments the patient did not attend without notice; each is a slot lost and a wait lengthened,
+        and the label the missed-appointment model learns from.
+      type: simple
+      measure: appointment_count
+      filter: current_version_flag = true AND appointment_status = 'NOSHOW'
+      owner: hc-patient-flow
+    - name: missed_appointment_share
+      description: Share of due appointments missed, by care setting, type, medium and location; the headline did-not-attend
+        indicator, never computed over all bookings.
+      type: ratio
+      numerator: missed_appointment_count
+      denominator: due_appointment_count
+      owner: hc-patient-flow
+    - name: fulfilled_without_outcome_count
+      description: Outpatient clinic attendances with no outcome recorded; each is activity missing from funder
+        counts and a follow-up or discharge nobody has actioned.
+      type: simple
+      measure: appointment_count
+      filter: current_version_flag = true AND appointment_status = 'FULFILLED' AND attendance_outcome IS NULL AND
+        care_setting = 'OUTPATIENT_CLINIC'
+      owner: hc-patient-flow
+    - name: remote_due_appointment_count
+      description: Due video and telephone appointments, attended or missed, by care setting, specialty and month;
+        the remote side of the consultation mix.
+      type: simple
+      measure: appointment_count
+      filter: current_version_flag = true AND appointment_status IN ('ARRIVED', 'CHECKED_IN', 'FULFILLED', 'NOSHOW')
+        AND consultation_medium IN ('VIDEO', 'TELEPHONE')
+      owner: hc-patient-flow
+    - name: remote_appointment_share
+      description: Share of due appointments held by video or telephone, by care setting, specialty and location;
+        the teleconsultation mix indicator.
+      type: ratio
+      numerator: remote_due_appointment_count
+      denominator: due_appointment_count
+      owner: hc-patient-flow
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per appointment record version (an outpatient clinic, day-unit, diagnostic, primary care or
+        community clinic booking, held in person, by video, by telephone or as a home visit), as committed by CDC
+        from the patient administration and scheduling systems; current_version_flag marks each appointment's current
+        state.
+      ai-instructions: 'CDC versions: filter current_version_flag = true for current state, and slice by appointment_start_at,
+        not record_date, for appointments due in a period. The missed-appointment rate divides NOSHOW by attended
+        plus missed, never by all bookings. patient_id and specialty_id are personal and health data: answer with
+        counts by care setting, type, medium and location, suppressing small cells.'
+      ai-example-questions: What share of appointments due in October 2026 were missed, by care setting and consultation
+        medium? | How many outpatient clinic attendances in the last 30 days still have no attendance outcome, by
+        location? | How many appointments in each care setting were booked by video or telephone in October 2026?
+      ai-synonyms: Appointment Book; Outpatient Booking Register; Clinic Appointment Register; Scheduled Appointments
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp026_appointment_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-appointment-register
+  description: Continuously lands health.scheduling.appointment.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table hc_bronze.access.appointment_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - appointment_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.scheduling.appointment.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/access/dlq/appointment_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.scheduling.appointment.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-appointment-register-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: bronze.hc_access.encounter_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_access.appointment_change_events_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_access.appointment_reminder_and_response_log_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_access.primary_care_demand_request_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_access.teleconsultation_session_log_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_access.cancer_pathway_tracker_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_access.long_term_condition_review_recall_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_access.referral_to_treatment_pathway_clock_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_access.waiting_list_census_snapshot_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.clinic_capacity_and_demand_plan_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.day_unit_chair_utilisation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.missed_appointment_risk_scores_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.primary_care_access_daily_position_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_emergency.patient_transport_booking_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_emergency.urgent_care_telephone_triage_contacts_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_clinical.primary_care_consultation_event_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_clinical.pregnancy_and_maternity_care_episode_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_clinical.mental_health_care_continuity_agent_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_medicines.systemic_anti_cancer_therapy_cycle_records_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_community.community_team_capacity_and_demand_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_quality.mental_health_post_discharge_follow_up_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_research.trial_pre_screening_worklist_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_revenue.outpatient_activity_and_tariff_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_governance.downtime_clinical_impact_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Patient administration system scheduling, the primary care and community appointment books
+      and the diagnostic and day-unit schedulers (CDC over Redpanda)
+    taxonomy-lineage: Scheduling systems -> DP026 -> DP028, DP041, DP044, DP048, DP050, DP052, DP062, DP063, DP069,
+      DP109, DP128, DP155, DP206, DP231, DP310; also read by DP055, DP057, DP138, DP292, DP402
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-patient-flow
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp026_appointment_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp026_appointment_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-patient-administration
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinicians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-capacity-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-access-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: appointment_register
+    rules:
+    - id: appointment_register_single_current_version
+      type: accuracy
+      selector: appointment_id,changed_at,change_type,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each appointment_id has at most one version with current_version_flag = true, it is the latest
+        by changed_at and it is not a DELETE; otherwise bookings are double counted or vanish from today's book.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: appointment_id (STRING), changed_at (TIMESTAMP),
+        change_type (STRING), current_version_flag (BOOLEAN)'
+    - id: appointment_register_status_consistency
+      type: accuracy
+      selector: appointment_status,attendance_outcome,appointment_start_at,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: On current versions attendance_outcome is set only on FULFILLED appointments, and no appointment
+        is ARRIVED, CHECKED_IN, FULFILLED or NOSHOW while its appointment_start_at lies more than one hour in the
+        future.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: appointment_status (STRING), attendance_outcome
+        (STRING), appointment_start_at (TIMESTAMP), current_version_flag (BOOLEAN)'

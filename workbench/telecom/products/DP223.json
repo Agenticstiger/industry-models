@@ -1,0 +1,283 @@
+{
+ "ref": "DP223",
+ "name": "Service and Resource Inventory Discrepancies",
+ "layer": "silver",
+ "schema_name": "service",
+ "table": "service_and_resource_inventory_discrepancies",
+ "domain": "Service Fulfilment, Inventory and Field Work",
+ "domain_code": "service",
+ "subdomain": "Service Catalogue and Inventory",
+ "capability": "service-to-resource mismatches from daily reconciliation, with stranded capacity",
+ "value_stream": "Service",
+ "owner_team": "tc-service",
+ "grain": "One row per discrepancy found between service inventory, resource inventory and network discovery, per reconciliation run date, with its resolution state on that date",
+ "description": "Daily reconciliation of the service inventory against the resource inventory and network discovery: one row for each mismatch found on a run date, such as a service with no resource, a resource with no service, a configured setting that differs from its record, or two services on one port. It records what each source holds, the severity, whether the capacity is stranded, the resolution state and the fallout cases stalled. Network-only differences between inventory and discovery sit in DP251.",
+ "business_value": "Without it inventory errors surface only when an order fails or a customer complains, so a port held by a ceased service stays unsold and a false impact map sends engineers to the wrong place.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "service-operations",
+  "noc-engineers",
+  "network-planners"
+ ],
+ "restricted_readers": [
+  "noc-engineers",
+  "network-planners"
+ ],
+ "standards": [
+  "TM Forum TMF638 Service Inventory",
+  "TM Forum TMF639 Resource Inventory Management"
+ ],
+ "upstream_systems": "Service inventory, resource inventory and network discovery (daily reconciliation over the silver inventory feeds)",
+ "taxonomy_lineage": "Service inventory, resource inventory and network discovery -> DP223 -> service fallout and inventory accuracy use cases",
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that compares each current service in the service inventory with its supporting resources in the resource inventory, with the configured characteristics (DP209) and with network discovery (DP242), keys each mismatch by run date and its natural key, sets its type and severity by the reconciliation rules, carries first_detected_date from earlier runs, and closes a mismatch when a correction is seen in either source.",
+ "consumes": [
+  [
+   "DP222",
+   "Service-to-resource dependency links, which show the resources a service depends on and the ports left stranded."
+  ],
+  [
+   "DP209",
+   "Configured characteristic values, compared with what the service record holds for a characteristic mismatch."
+  ],
+  [
+   "DP219",
+   "Order fallout cases, counted per mismatch through the service orders of the affected service."
+  ],
+  [
+   "DP242",
+   "Network discovery observations of the latest runs: the state and attributes the network reports for each matched resource, compared with the service and resource inventories."
+  ]
+ ],
+ "partition_by": [
+  "reconciliation_run_date"
+ ],
+ "unique": [
+  "service_inventory_discrepancy_id",
+  "reconciliation_run_date"
+ ],
+ "columns": [
+  {
+   "name": "service_inventory_discrepancy_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SID-[0-9]{8}-[0-9]{10}$",
+   "desc": "Surrogate key: SID, the run date as YYYYMMDD and a ten-digit hash of the service, resource, mismatch type and run date",
+   "bd": "The key a data steward quotes to correct one mismatch; it stays the same across reruns of the same reconciliation day.",
+   "example": "SID-20261130-0004127718",
+   "syn": "discrepancy id; mismatch id"
+  },
+  {
+   "name": "reconciliation_run_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the reconciliation run that compared the inventories and network discovery; the as-of date and partition key",
+   "bd": "Dates each mismatch by the run that found it, so a mismatch still open a week later appears once for each run date it persisted.",
+   "example": "2026-11-30",
+   "syn": "run date; reconciliation date"
+  },
+  {
+   "name": "service_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP197.service_id",
+   "regex": "^SRV-[0-9]{10}$",
+   "desc": "Service instance (DP197) in the mismatch; null for a resource with no service on it (RESOURCE_WITHOUT_SERVICE)",
+   "bd": "Names the service a fulfilment team must check or correct, the first thing a fallout case is traced back to.",
+   "example": "SRV-0012384471",
+   "syn": "service; service instance"
+  },
+  {
+   "name": "resource_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "restricted",
+   "semanticType": "identifier",
+   "fk": "DP231.resource_id",
+   "regex": "^RES-[0-9]{10}$",
+   "desc": "Network resource (DP231) in the mismatch, such as a port or access device; null for a service with no resource behind it (SERVICE_WITHOUT_RESOURCE)",
+   "bd": "Shows which port or device is stranded or disputed, so the capacity owner can return or correct it.",
+   "example": "RES-0004412871",
+   "syn": "resource; port id"
+  },
+  {
+   "name": "discrepancy_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SERVICE_WITHOUT_RESOURCE",
+    "RESOURCE_WITHOUT_SERVICE",
+    "CHARACTERISTIC_MISMATCH",
+    "STATE_MISMATCH",
+    "PORT_CONFLICT"
+   ],
+   "desc": "Kind of mismatch found, in upper snake case, between the service inventory, the resource inventory and network discovery",
+   "bd": "SERVICE_WITHOUT_RESOURCE: no resource behind a service; RESOURCE_WITHOUT_SERVICE: resource with no service; CHARACTERISTIC_MISMATCH: setting differs; STATE_MISMATCH: states differ; PORT_CONFLICT: port held twice.",
+   "example": "CHARACTERISTIC_MISMATCH",
+   "syn": "mismatch type; discrepancy kind"
+  },
+  {
+   "name": "inventory_value_text",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "What the service or resource inventory holds for the item in the mismatch, as text, such as a speed profile or an operational state",
+   "bd": "The inventory's version of the fact, set against the network's, so the steward sees which record is wrong.",
+   "example": "Profile 300 Mbit/s; state ACTIVE",
+   "syn": "inventory value; inventory says"
+  },
+  {
+   "name": "network_value_text",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "What network discovery or the element manager reports for the same item, as text; null when the network reports nothing",
+   "bd": "The network's version of the same fact, set against inventory, so the steward decides which record to correct.",
+   "example": "Profile 100 Mbit/s; state not reported",
+   "syn": "network value; network says"
+  },
+  {
+   "name": "discrepancy_severity_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "HIGH",
+    "MEDIUM",
+    "LOW"
+   ],
+   "desc": "Impact tier of the mismatch on fulfilment or assurance, set by the reconciliation rules: HIGH, MEDIUM or LOW",
+   "bd": "HIGH: a live service is misdescribed or a port is held twice; MEDIUM: a gap with no customer effect yet; LOW: attribute drift only.",
+   "example": "HIGH",
+   "syn": "impact tier; severity"
+  },
+  {
+   "name": "stranded_capacity_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the resource is assigned to no active service after the reconciliation, so the capacity is bought but not earning",
+   "bd": "Marks a port or device that could be sold again, the capacity the operator paid for but is not using.",
+   "example": "true",
+   "syn": "stranded flag; idle capacity"
+  },
+  {
+   "name": "resolution_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN",
+    "CORRECTED_IN_INVENTORY",
+    "CORRECTED_IN_NETWORK",
+    "ACCEPTED"
+   ],
+   "desc": "Resolution state of the mismatch on this run date, in upper snake case: OPEN, CORRECTED_IN_INVENTORY, CORRECTED_IN_NETWORK or ACCEPTED",
+   "bd": "OPEN: still to fix; CORRECTED_IN_INVENTORY: the inventory record changed; CORRECTED_IN_NETWORK: the network changed; ACCEPTED: kept as an exception.",
+   "example": "OPEN",
+   "syn": "resolution status; fix state"
+  },
+  {
+   "name": "resolved_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the mismatch was corrected or accepted; null while it is OPEN",
+   "bd": "Ends the ageing clock for each mismatch, so the time a stranded port stays unreturned can be measured.",
+   "example": "2026-12-02T09:14:00Z",
+   "syn": "closed at; fix time"
+  },
+  {
+   "name": "first_detected_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Earliest reconciliation run date on which this mismatch appeared, from the run history; equal to reconciliation_run_date on its first day",
+   "bd": "Starts the age of each mismatch, so the oldest unresolved mismatches rise to the top of the steward's list.",
+   "example": "2026-11-24",
+   "syn": "first seen; detected on"
+  },
+  {
+   "name": "linked_fallout_case_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Order fallout cases (DP219) traced to this mismatch through the service orders of the affected service, on this run date",
+   "bd": "Shows how many orders a bad record has already stalled, which sizes the fix against the cost of fallout.",
+   "example": "1",
+   "syn": "linked fallouts; stalled orders"
+  },
+  {
+   "name": "service_characteristic_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP209.service_characteristic_id",
+   "regex": "^SCV-[0-9A-F]{16}$",
+   "desc": "Configured characteristic (DP209) that differs from its record; null for mismatches that are not about a setting",
+   "bd": "Points the steward at the exact setting, such as a speed profile, that disagrees with the sold tier or with the network.",
+   "example": "SCV-7C1E4A90D2B35F18",
+   "syn": "setting; characteristic"
+  }
+ ],
+ "measures": [
+  {
+   "name": "discrepancy_count",
+   "agg": "count_distinct",
+   "expr": "service_inventory_discrepancy_id",
+   "desc": "Count of distinct mismatches on the run dates chosen; count distinct, never rows, and never across several run dates at once."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_discrepancy_count",
+   "type": "simple",
+   "measure": "discrepancy_count",
+   "filter": "resolution_status_code = 'OPEN'",
+   "desc": "Mismatches still open on the run date: the reconciliation backlog the stewards work."
+  },
+  {
+   "name": "high_severity_open_count",
+   "type": "simple",
+   "measure": "discrepancy_count",
+   "filter": "resolution_status_code = 'OPEN' AND discrepancy_severity_code = 'HIGH'",
+   "desc": "Open mismatches that misdescribe a live service or hold a port twice, the ones to fix first."
+  },
+  {
+   "name": "stranded_capacity_discrepancy_count",
+   "type": "simple",
+   "measure": "discrepancy_count",
+   "filter": "stranded_capacity_flag = true",
+   "desc": "Mismatches that leave a resource assigned to no active service: capacity held but not earning."
+  },
+  {
+   "name": "open_discrepancy_share",
+   "type": "ratio",
+   "numerator": "open_discrepancy_count",
+   "denominator": "discrepancy_count",
+   "desc": "Share of the run date's mismatches still open: the reconciliation's resolution rate, the measure of inventory accuracy."
+  }
+ ],
+ "ai_instructions": "One row per mismatch per reconciliation run date. Choose one run date (the latest for today) before counting: a mismatch open for a week appears on each date. Count distinct service_inventory_discrepancy_id. Never sum linked_fallout_case_count as a case count. resource_id is restricted: give counts to readers without it. No customer identifier is held.",
+ "ai_questions": "How many mismatches were open on the latest reconciliation run, by discrepancy type and severity? | How many resources were flagged as stranded capacity on the latest run, and how long have they been open? | How many mismatches on the latest run were traced to order fallout cases?",
+ "ai_synonyms": "Service Inventory Mismatches; Stranded Port Report; Service-Resource Reconciliation Breaks"
+}

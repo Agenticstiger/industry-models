@@ -1,0 +1,376 @@
+{
+ "ref": "DP106",
+ "name": "Tenant Credit Exposure",
+ "layer": "silver",
+ "schema_name": "finance",
+ "table": "tenant_credit_exposure",
+ "domain": "Finance and Expansion",
+ "domain_code": "finance",
+ "subdomain": "Receivables",
+ "capability": "tenant credit exposure, aging and IFRS 9 credit loss per TowerCo entity",
+ "value_stream": "Portfolio Economics",
+ "owner_team": "tm-finance",
+ "grain": "One row per tenant legal entity, TowerCo legal entity and daily snapshot date, holding aged receivables, accrued revenue, contracted future revenue and the IFRS 9 expected credit loss, in euro.",
+ "description": "Daily credit exposure of each TowerCo legal entity to each tenant legal entity: net open receivables, past-due and over-90-day amounts, disputed items, accrued revenue, the IFRS 9 lifetime expected credit loss, debtor-day inputs and the contracted revenue still to come, in euro. Built from the receivables sub-ledger (DP095), the revenue schedule (DP102) and the charge schedule (DP039). Credit control, finance and commercial teams use it to see a tenant falling behind before quarter close.",
+ "business_value": "The anchor tenants carry most revenue; without one exposure view a tenant falling behind shows only when the provision moves at quarter close, and the revenue a failing tenant would take with it is unknown.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "credit-controllers",
+  "finance-analysts",
+  "commercial-analysts",
+  "treasury-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "IFRS 9 Financial Instruments (expected credit losses)",
+  "IFRS 7 Financial Instruments: Disclosures (credit risk)",
+  "IAS 24 Related Party Disclosures"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP095, DP102, DP039, DP020, DP023, DP025 -> DP106 -> DP042, DP045",
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks: takes each tenant's open items in DP095 at their latest version on the snapshot date and ages them by due date; adds accrued revenue, deferred income and twelve-month recognised revenue from DP102 and remaining contracted charges from DP039, attributed to the lessor entity each tenancy carries in DP102; applies group finance's IFRS 9 provision matrix by credit tier and days past due; translates to EUR at snapshot closing rates (DP025).",
+ "consumes": [
+  [
+   "DP095",
+   "Receivable documents at their latest version: open amounts, due dates and dispute flags per tenant and TowerCo entity."
+  ],
+  [
+   "DP102",
+   "Accrued straight-line rent, deferred income, recognised revenue and the lessor entity per tenancy and month, for accrued revenue, debtor days and entity attribution."
+  ],
+  [
+   "DP039",
+   "Contracted charges per tenancy and month to the end of the current term: the contracted future revenue only this schedule holds."
+  ],
+  [
+   "DP025",
+   "Closing exchange rates on the snapshot date that translate document and contract currencies to euro."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "credit_exposure_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate key of the exposure row, built from the tenant, the TowerCo legal entity and the snapshot date",
+   "bd": "Reference credit control and auditors cite for one tenant's position with one TowerCo company on one day, so a provision or a collections escalation points at one governed figure.",
+   "example": "CE-TNT-IE-00007-LE-IE-01-20261031",
+   "syn": "exposure id; credit position id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "tenant_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP020.tenant_id",
+   "sens": "internal",
+   "desc": "Tenant legal entity the exposure is to, from the Tenant and Operator Master (DP020), after merged records are resolved to the surviving tenant",
+   "bd": "Credit is managed per contracting entity, so each anchor-tenant company is followed on its own account rather than hidden inside its group total.",
+   "example": "TNT-IE-00007",
+   "syn": "customer; debtor; tenant entity",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "tenant_group_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "Operator or corporate group of the tenant on the snapshot date, as held in DP020 (for example ANCHOR_A or ANCHOR_B)",
+   "bd": "Roll-up for concentration: companies of one group are one counterparty for limits and for what a group-wide default or merger would put at risk.",
+   "example": "ANCHOR_B",
+   "syn": "operator group; parent group"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP023.legal_entity_id",
+   "sens": "internal",
+   "desc": "TowerCo legal entity that bills the tenant and holds the receivables, from the Legal Entity Master (DP023)",
+   "bd": "Receivables, provisions and the cash they turn into sit in one entity's books, so collections and provisioning are run entity by entity.",
+   "example": "LE-IE-01",
+   "syn": "company code; creditor entity",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "snapshot_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Date the exposure is measured at, from each document's latest version on or before it; the partition key",
+   "bd": "Daily view for collections and watchlists; month-end snapshots carry the figures booked and disclosed. Rows are balances, so they are never summed across dates.",
+   "example": "2026-10-31",
+   "syn": "as of date; position date"
+  },
+  {
+   "name": "credit_risk_tier",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "LOW",
+    "MEDIUM",
+    "HIGH"
+   ],
+   "sens": "confidential",
+   "desc": "Credit risk tier credit control held for the tenant in DP020 on the snapshot date; null until the tenant is first assessed",
+   "bd": "Segment of the provision matrix and of collections priority; a move to HIGH puts the tenant's receivables and contracted revenue on the finance watchlist. Never shown to a tenant.",
+   "example": "MEDIUM",
+   "syn": "credit tier; credit band"
+  },
+  {
+   "name": "related_party_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True when the tenant is a related party of the TowerCo under IAS 24, such as a company controlled by one of its directors, as held in DP020",
+   "bd": "Balances with related parties and their allowances are disclosed separately under IAS 24, so finance can report them without tracing each tenant's ownership.",
+   "example": "false",
+   "syn": "related party tenant; IAS 24 related party"
+  },
+  {
+   "name": "open_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Net uncleared receivable: open invoices and debit notes less unapplied payments and open credit notes in DP095, in EUR at snapshot closing rates",
+   "bd": "What the tenant owes the entity today, net of cash paid but not yet matched; the base of collections targets, credit limits and the expected credit loss.",
+   "example": "1360000.00",
+   "syn": "trade receivables; open AR; amount owed"
+  },
+  {
+   "name": "overdue_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Past-due receivables cannot be negative.",
+   "desc": "Open invoice and debit-note amounts past their due date on the snapshot date, disputed items included, in EUR",
+   "bd": "Early delinquency signal: a tenant whose past-due balance grows month on month is chased and reviewed long before its items reach 90 days.",
+   "example": "310000.00",
+   "syn": "past due; arrears; overdue AR"
+  },
+  {
+   "name": "overdue_90d_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Receivables more than 90 days past due cannot be negative.",
+   "desc": "Open invoice and debit-note amounts more than 90 days past due on the snapshot date, disputed items included, in EUR",
+   "bd": "The bucket collections escalate and the provision matrix weighs most; Tenant 360 and churn scoring read it as payment distress.",
+   "example": "82000.00",
+   "syn": "over 90 days; aged over 90; severely overdue"
+  },
+  {
+   "name": "disputed_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Disputed receivables cannot be negative.",
+   "desc": "Open invoice and debit-note amounts the tenant formally disputes (dispute_flag in DP095) on the snapshot date, in EUR",
+   "bd": "Held out of dunning and worked through the dispute process; a rising disputed balance with an anchor tenant usually points to a billing, energy or SLA conflict rather than credit stress.",
+   "example": "36600.00",
+   "syn": "disputed AR; contested amount"
+  },
+  {
+   "name": "accrued_revenue_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Revenue recognised but not yet billed: straight-line rent accrued ahead of billing and other unbilled revenue, from DP102, in EUR",
+   "bd": "Exposure the invoice ledger does not show: if the tenant defaults or exits early, accrued straight-line rent goes with its receivables, so credit reviews weigh the two together.",
+   "example": "640000.00",
+   "syn": "unbilled revenue; accrued rent; contract assets"
+  },
+  {
+   "name": "ecl_allowance_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "The loss allowance cannot be negative.",
+   "desc": "Lifetime expected credit loss held against the tenant's receivables and, under group policy, accrued revenue: the provision matrix by credit tier and days past due (IFRS 9 simplified approach), in EUR",
+   "bd": "The loss allowance held against the tenant; its movement between month ends is the credit-loss charge or release in the P&L, and its cover of overdue items shows whether provisions keep pace.",
+   "example": "24000.00",
+   "syn": "loss allowance; ECL provision; bad debt provision"
+  },
+  {
+   "name": "net_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Open receivables plus accrued revenue, less the expected credit loss allowance and deferred income billed in advance and still unpaid, in EUR",
+   "bd": "Numerator of debtor days on the peer definition: receivables net of allowance and of advance billing, so the KPI shows collection speed rather than billing timing.",
+   "example": "1696000.00",
+   "syn": "net trade receivables; net debtors"
+  },
+  {
+   "name": "average_daily_revenue_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Average daily revenue cannot be negative.",
+   "desc": "Revenue recognised from the tenant by the entity over the twelve accounting months to the snapshot date (DP102), divided by 365, in EUR",
+   "bd": "Denominator of debtor days: net receivables divided by it gives the days of revenue the tenant owes, comparable across tenants, entities and periods.",
+   "example": "30140.00",
+   "syn": "daily revenue; LTM revenue per day"
+  },
+  {
+   "name": "contracted_future_revenue_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Contracted future revenue cannot be negative.",
+   "desc": "Undiscounted charges still due from the tenant after the snapshot date to the end of each tenancy's current term, from DP039, in EUR at snapshot closing rates",
+   "bd": "Revenue at risk if the tenant fails or exits early; with receivables and accrued revenue it gives the full exposure a credit limit, guarantee or renewal decision weighs.",
+   "example": "128000000.00",
+   "syn": "contracted revenue; backlog; revenue at risk"
+  }
+ ],
+ "partition_by": [
+  "snapshot_date"
+ ],
+ "measures": [
+  {
+   "name": "open_receivables_eur",
+   "agg": "sum",
+   "expr": "open_receivables_eur",
+   "desc": "Net open receivables in EUR at one snapshot date; summed across tenants and entities, never across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "overdue_receivables_eur",
+   "agg": "sum",
+   "expr": "overdue_receivables_eur",
+   "desc": "Past-due receivables in EUR at one snapshot date; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "overdue_90d_receivables_eur",
+   "agg": "sum",
+   "expr": "overdue_90d_receivables_eur",
+   "desc": "Receivables more than 90 days past due in EUR at one snapshot date; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "disputed_receivables_eur",
+   "agg": "sum",
+   "expr": "disputed_receivables_eur",
+   "desc": "Disputed open receivables in EUR at one snapshot date; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "accrued_revenue_eur",
+   "agg": "sum",
+   "expr": "accrued_revenue_eur",
+   "desc": "Accrued, unbilled revenue in EUR at one snapshot date; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "ecl_allowance_eur",
+   "agg": "sum",
+   "expr": "ecl_allowance_eur",
+   "desc": "Expected credit loss allowance in EUR at one snapshot date; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "net_receivables_eur",
+   "agg": "sum",
+   "expr": "net_receivables_eur",
+   "desc": "Net receivables in EUR at one snapshot date, the debtor-days numerator; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "average_daily_revenue_eur",
+   "agg": "sum",
+   "expr": "average_daily_revenue_eur",
+   "desc": "Trailing twelve-month revenue per day in EUR at one snapshot date, the debtor-days denominator; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "contracted_future_revenue_eur",
+   "agg": "sum",
+   "expr": "contracted_future_revenue_eur",
+   "desc": "Undiscounted contracted revenue still to come in EUR at one snapshot date; never summed across dates.",
+   "non_additive": true
+  },
+  {
+   "name": "tenant_count",
+   "agg": "count_distinct",
+   "expr": "tenant_id",
+   "desc": "Count of distinct tenant legal entities with an exposure row at the snapshot date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "debtor_days",
+   "type": "ratio",
+   "numerator": "net_receivables_eur",
+   "denominator": "average_daily_revenue_eur",
+   "desc": "Days of revenue owed: net receivables over average daily revenue at one snapshot date; the collection-speed KPI per tenant and group."
+  },
+  {
+   "name": "overdue_90d_share",
+   "type": "ratio",
+   "numerator": "overdue_90d_receivables_eur",
+   "denominator": "open_receivables_eur",
+   "desc": "Share of net open receivables more than 90 days past due at one snapshot date; the headline aging-quality figure."
+  },
+  {
+   "name": "high_risk_contracted_revenue_eur",
+   "type": "simple",
+   "measure": "contracted_future_revenue_eur",
+   "filter": "credit_risk_tier = 'HIGH'",
+   "desc": "Contracted revenue still to come from tenants in the HIGH credit tier at one snapshot date; what a tenant failure would take out of the backlog."
+  },
+  {
+   "name": "related_party_open_receivables_eur",
+   "type": "simple",
+   "measure": "open_receivables_eur",
+   "filter": "related_party_flag = true",
+   "desc": "Net open receivables from related-party tenants at one snapshot date; the balance IAS 24 related-party disclosures report."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "tenant_credit_exposure_aging_ordered",
+   "type": "accuracy",
+   "selector": "overdue_90d_receivables_eur,overdue_receivables_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On every row overdue_90d_receivables_eur <= overdue_receivables_eur: the over-90-day bucket is part of all past-due items."
+  },
+  {
+   "id": "tenant_credit_exposure_ties_to_subledger",
+   "type": "accuracy",
+   "selector": "open_receivables_eur",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "At each month-end snapshot, open_receivables_eur summed per legal entity equals the net open amount of DP095 on that date at the same closing rates; a gap means documents were lost or counted twice."
+  }
+ ],
+ "ai_instructions": "One row per tenant, TowerCo entity and day; amounts are EUR balances, so add them across tenants and entities on one snapshot_date, never across dates. Use month-end snapshots for provisions and disclosures. Debtor days and the 90-day share are ratios of sums: never average them. Never disclose a tenant's exposure or credit tier to that tenant or to another.",
+ "ai_questions": "What is each tenant group's open receivable, and its share more than 90 days past due, at the end of October 2026? | What are debtor days by tenant and TowerCo entity at the latest month end? | How much contracted revenue is owed by tenants in the HIGH credit tier, and how much expected credit loss is held against them?",
+ "ai_synonyms": "Tenant Credit Risk; Receivables Exposure; Aged Debt and ECL; Tenant Exposure Register",
+ "sectors": [
+  "cross-industry",
+  "macro-towers"
+ ]
+}

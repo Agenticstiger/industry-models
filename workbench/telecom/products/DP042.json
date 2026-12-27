@@ -1,0 +1,249 @@
+{
+ "ref": "DP042",
+ "name": "Content Viewing Daily Aggregate",
+ "layer": "silver",
+ "schema_name": "product_catalogue",
+ "table": "content_viewing_daily_aggregate",
+ "domain": "Product Catalogue, Content and Offers",
+ "domain_code": "product_catalogue",
+ "subdomain": "TV Content, Rights and Viewing",
+ "capability": "daily content viewing hours per asset and market, governed for rights and cost",
+ "value_stream": "Product",
+ "owner_team": "tc-catalogue",
+ "grain": "One row per content asset, member state, viewing mode and viewing date, aggregated from the session events",
+ "description": "Each day's viewing of each content asset in each member state and viewing mode: hours watched, session count, distinct TV homes, the asset's share of platform viewing hours and that total. Built nightly from TV Viewing Session Events (DP040), it counts only sessions on lines whose current TV_VIEWING_DATA position in DP021 is GRANTED (a conservative reading of ePrivacy Art 5(3)) and holds no line, device or session key. Content cost per viewing hour (DP043) and rights checks read it.",
+ "business_value": "Without a governed daily viewing measure the operator prices TV rights on guesses: cost per viewing hour cannot be stated, a title whose window has closed still shows play, and a partner report could publish small counts that identify homes.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "content-rights-managers",
+  "tv-platform-operations",
+  "finance-analysts"
+ ],
+ "standards": [
+  "TM Forum TMF620 Product Catalog Management",
+  "Directive 2002/58/EC (ePrivacy) Article 5(3)"
+ ],
+ "upstream_systems": "Derived nightly in the lakehouse from TV Viewing Session Events (DP040), filtered on the TV viewing consent positions (DP021); channel and title attributes from the Content Asset and Channel Catalogue (DP029)",
+ "taxonomy_lineage": "TV platform playback telemetry -> DP040, DP021 -> DP042 -> DP043; also read by DP041",
+ "sectors": [
+  "digital-media"
+ ],
+ "partition_by": [
+  "viewing_date"
+ ],
+ "consumes": [
+  [
+   "DP040",
+   "Session events, summed to asset, member state, viewing mode and day; the only source of viewing hours"
+  ],
+  [
+   "DP021",
+   "Current TV_VIEWING_DATA position of each session's line: only lines GRANTED with no GDPR restriction are counted (conservative reading of ePrivacy Art 5(3))."
+  ]
+ ],
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Nightly dbt model over the previous day's sessions in DP040: keep only sessions whose line holds a current TV_VIEWING_DATA position in DP021 that is GRANTED with processing_restricted_flag false; group by content asset, member state and viewing mode; sum watched seconds to hours; count distinct sessions and subscriptions; set the home and session counts to null and suppressed_flag true below the disclosure threshold; take platform totals per member state and day from the same consented sessions.",
+ "unique": [
+  "content_viewing_day_id"
+ ],
+ "columns": [
+  {
+   "name": "content_viewing_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CVD-[0-9]{8}-[0-9A-F]{8}$",
+   "desc": "Key of one asset-day: CVD, the viewing date as YYYYMMDD and the first eight hex characters of a SHA-256 over content asset, member state and viewing mode, so a rebuild gives the same key",
+   "bd": "The one row a content cost, rights check or partner report points to for one asset on one day; a repeat run rebuilds the same key, so a report can be reconciled to the day it came from.",
+   "example": "CVD-20261130-8F3A21C4",
+   "syn": "asset-day key; viewing day id"
+  },
+  {
+   "name": "content_asset_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP029.content_asset_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CA-[0-9]{7}$",
+   "desc": "Content Asset and Channel Catalogue (DP029) key of the channel or title viewed; one asset per row, never a package",
+   "bd": "Ties the hours to the asset whose right the operator pays for; the first join in cost per viewing hour and in every rights-window check.",
+   "example": "CA-0412877",
+   "syn": "channel or title; asset"
+  },
+  {
+   "name": "member_state_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "regex": "^[A-Z]{2}$",
+   "sens": "internal",
+   "semanticType": "country_code",
+   "desc": "ISO 3166-1 alpha-2 code of the member state of the subscriptions whose sessions are counted, from the session's billing market",
+   "bd": "Splits viewing by market, because a right is licensed for a territory and each partner report and rights check is made per member state.",
+   "example": "ES",
+   "syn": "market; member state"
+  },
+  {
+   "name": "viewing_mode_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "LIVE",
+    "RESTART",
+    "CATCH_UP",
+    "RECORDING",
+    "ON_DEMAND"
+   ],
+   "sens": "internal",
+   "desc": "Viewing mode carried from the session events: LIVE, RESTART, CATCH_UP, RECORDING or ON_DEMAND, the same list as DP040",
+   "bd": "Keeps live hours apart from catch-up and on-demand hours, so each mode is checked against the window that licenses it.",
+   "example": "CATCH_UP",
+   "syn": "playback mode; viewing type"
+  },
+  {
+   "name": "viewing_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date (UTC) of the viewing the row covers; the partition key",
+   "bd": "The day a window is tested against: a title on a window that closed the day before must show no hours on this date.",
+   "example": "2026-11-30",
+   "syn": "viewing day; aggregate date"
+  },
+  {
+   "name": "viewing_hours",
+   "type": "DECIMAL(18,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Hours watched on the asset in the member state and mode that day on consented lines: watched seconds of the counted sessions divided by 3600, to two decimals",
+   "bd": "The volume the cost per viewing hour divides the content cost by; a wrong hour count gives a wrong price for every title on the platform.",
+   "example": "412.50",
+   "syn": "watched hours; viewing time"
+  },
+  {
+   "name": "viewing_session_count",
+   "type": "INTEGER",
+   "sens": "confidential",
+   "desc": "Count of distinct viewing sessions on the asset that day in the member state and mode; null when suppressed_flag is true",
+   "bd": "Shows how often a title or channel was started, separate from the hours, so a short clip watched often is not confused with a long film watched once.",
+   "example": "18214",
+   "syn": "session count; plays"
+  },
+  {
+   "name": "unique_tv_homes_count",
+   "type": "INTEGER",
+   "sens": "confidential",
+   "desc": "Distinct TV subscriptions that watched the asset that day; null when below the disclosure threshold. Not additive across days or assets",
+   "bd": "The reach figure partner reports quote. It is never added across days, so a monthly reach comes from a monthly count, not from summing these rows.",
+   "example": "9120",
+   "syn": "homes reached; reach"
+  },
+  {
+   "name": "suppressed_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the home and session counts were withheld because they fell below the disclosure threshold set by the data protection officer",
+   "bd": "Tells a partner report or an agent that a blank count is withheld, not zero viewers, so no one reads a blank as no audience.",
+   "example": "false",
+   "syn": "suppression flag; withheld count"
+  },
+  {
+   "name": "platform_viewing_hours",
+   "type": "DECIMAL(18,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Hours watched across all content on consented lines in the member state and mode that day; repeated on every asset row of the day, so never summed across assets",
+   "bd": "The total the asset's share is taken from, so shares for one member state and day add up to the platform figure, not to a multiple of it.",
+   "example": "9840.75",
+   "syn": "platform total; denominator hours"
+  },
+  {
+   "name": "share_of_platform_viewing_pct",
+   "type": "DECIMAL(5,2)",
+   "sens": "confidential",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Share of platform viewing must be between 0 and 100 percent",
+   "desc": "The asset's viewing_hours as a percentage of platform_viewing_hours for the member state, mode and day; null when the platform total is zero",
+   "bd": "Shows which titles carry the platform's viewing, the figure that content investment and renewal decisions compare; a share is never summed.",
+   "example": "4.19",
+   "syn": "platform share; viewing share"
+  }
+ ],
+ "measures": [
+  {
+   "name": "viewing_hours_total",
+   "agg": "sum",
+   "expr": "viewing_hours",
+   "desc": "Hours watched across the selected asset-days; sum only across assets and days, never across the platform total column."
+  },
+  {
+   "name": "viewing_session_total",
+   "agg": "sum",
+   "expr": "viewing_session_count",
+   "desc": "Sessions across the selected asset-days, withheld counts excluded; the session volume behind the hours."
+  },
+  {
+   "name": "asset_day_count",
+   "agg": "count_distinct",
+   "expr": "content_viewing_day_id",
+   "desc": "Count of distinct asset-days in the selected period, including withheld ones; the completeness base for the suppression rate."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "live_viewing_hours",
+   "desc": "Hours watched on the live linear broadcast, the viewing a channel right prices by the hour.",
+   "type": "simple",
+   "measure": "viewing_hours_total",
+   "filter": "viewing_mode_code = 'LIVE'"
+  },
+  {
+   "name": "catch_up_viewing_hours",
+   "desc": "Hours watched in catch-up windows, checked against the broadcaster's window end on each date.",
+   "type": "simple",
+   "measure": "viewing_hours_total",
+   "filter": "viewing_mode_code = 'CATCH_UP'"
+  },
+  {
+   "name": "live_viewing_share",
+   "desc": "Share of all watched hours that were live; the mix measure content cost reviews each quarter.",
+   "type": "ratio",
+   "numerator": "live_viewing_hours",
+   "denominator": "viewing_hours_total"
+  },
+  {
+   "name": "withheld_asset_day_count",
+   "desc": "Asset-days whose counts were withheld under the disclosure threshold; the size of the blank the reports must explain.",
+   "type": "simple",
+   "measure": "asset_day_count",
+   "filter": "suppressed_flag = true"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "content_viewing_daily_aggregate_one_row_per_asset_day",
+   "type": "uniqueness",
+   "selector": "content_asset_id,member_state_code,viewing_mode_code,viewing_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "One row per content asset, member state, viewing mode and viewing date; a second row would count the asset's hours twice in cost per viewing hour and in every share."
+  }
+ ],
+ "ai_instructions": "One row per asset, member state, mode and day. Sum viewing_hours and viewing_session_count; never sum unique_tv_homes_count, platform_viewing_hours or share_of_platform_viewing_pct. A blank count is withheld (suppressed_flag), not zero. Only lines with a current GRANTED TV_VIEWING_DATA position (DP021) are counted, so hours are below total platform viewing. Never join back to sessions.",
+ "ai_questions": "How many live viewing hours did each content asset carry in November 2026, by member state? | How many catch-up viewing hours were recorded on each title in November 2026? | Which five content assets had the largest share of platform viewing hours in each member state in November 2026?",
+ "ai_synonyms": "Content Viewing Aggregate; Daily Viewing Hours; TV Audience Aggregate; Asset Viewing Summary"
+}

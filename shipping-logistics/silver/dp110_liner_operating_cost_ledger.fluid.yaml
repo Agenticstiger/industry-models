@@ -1,0 +1,876 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP110 | Liner Network, Booking and Equipment
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.liner-finance.cost-line.v1 -> Databricks Unity Catalog sl_silver.liner_network.liner_operating_cost_ledger (Delta)
+# Lineage   : Vendor invoice feeds, DP091, DP092, DP126, DP398 -> DP110 -> DP122 (freight audit and cost per box); also read by DP107
+# Grain     : One row per cost line for one operated activity (a move, a call, a container day or a haul), accrued or invoiced
+# Standards : ISO 4217
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_liner_network.liner_operating_cost_ledger_v1
+name: Liner Operating Cost Ledger
+description: 'Ledger of the vendor costs the group''s container line pays for activities it operates: terminal handling,
+  restows, storage, reefer plug-in, feeder slots, inland haulage, depots, repairs and empty moves. One row per cost
+  line, linked to the container move, port call, box and booking it relates to, with quantity, rate, amount, entry
+  type and the reconciliation result. Carrier procurement and freight audit read it to find overbilling and measure
+  cost per box.'
+domain: Liner Network, Booking and Equipment
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- liner-network
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp110
+  taxonomy-domain: liner_network
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-liner
+  business-value: Without reconciling each vendor line to an operated move, overbilling goes unnoticed, unbilled
+    activity is never recovered and cost per box stays unknown, so the line cannot price its service or negotiate
+    with its vendors.
+  grain: One row per cost line for one operated activity (a move, a call, a container day or a haul), accrued or
+    invoiced
+  consumers: freight-auditors, finance-controllers, carrier-procurement-managers, ai-agents
+  generated-by: industry-models
+  standards: ISO 4217
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-liner
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-liner'
+    oncall: sl-liner-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Liner Network, Booking and Equipment
+    subdomain: Demurrage, Detention and Contribution
+    businessCapability: vendor cost lines reconciled to the operated move, call or container day
+    valueStream: Commercial
+exposes:
+- exposeId: liner_operating_cost_ledger
+  title: Liner Operating Cost Ledger
+  description: 'Without reconciling each vendor line to an operated move, overbilling goes unnoticed, unbilled activity
+    is never recovered and cost per box stays unknown, so the line cannot price its service or negotiate with its
+    vendors. Grain: One row per cost line for one operated activity (a move, a call, a container day or a haul),
+    accrued or invoiced'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - liner-network
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: liner_network
+      table: liner_operating_cost_ledger
+      region: eu-central-1
+      partitionBy: &id001
+      - activity_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: cost_line_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one vendor cost line, minted when the accrual or vendor invoice line is
+        received
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Cost Line ID
+      businessDefinition: The key a dispute, an accrual and a later invoice all cite for the same cost; an accrual
+        and its invoice share the key so the cost is not counted twice.
+      validationRules:
+      - type: regex
+        constraint: ^OCL-[0-9]{9}$
+        message: Value must match pattern ^OCL-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: OCL-000412771
+        synonyms: cost line key; ledger line id
+    - name: vendor_party_id
+      type: STRING
+      required: true
+      description: Vendor that performed the activity and bills the cost (terminal, feeder operator, haulier, depot
+        or repairer), from the Party Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vendor Party ID
+      businessDefinition: The party the line must be reconciled and disputed with; cost per box and overbilling
+        are reported vendor by vendor.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000418820
+        synonyms: vendor; supplier; service provider
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: cost_type_code
+      type: STRING
+      required: true
+      description: TERMINAL_HANDLING terminal moves; RESTOW on-board restows; STORAGE terminal days; REEFER_PLUG
+        power; FEEDER_SLOT feeder space; INLAND_HAULAGE road or rail; DEPOT days; MAINTENANCE_AND_REPAIR; EMPTY_REPOSITIONING
+      sensitivity: internal
+      businessName: Cost Type Code
+      businessDefinition: Each type is priced and negotiated differently, so the cost of a box is built up by type
+        and the largest cost pools are the first to renegotiate.
+      validationRules:
+      - type: enum
+        constraint: TERMINAL_HANDLING,RESTOW,STORAGE,REEFER_PLUG,FEEDER_SLOT,INLAND_HAULAGE,DEPOT,MAINTENANCE_AND_REPAIR,EMPTY_REPOSITIONING
+        message: 'Value must be one of: TERMINAL_HANDLING, RESTOW, STORAGE, REEFER_PLUG, FEEDER_SLOT, INLAND_HAULAGE,
+          DEPOT, MAINTENANCE_AND_REPAIR, EMPTY_REPOSITIONING'
+      tags:
+      - dimension
+      labels:
+        example: TERMINAL_HANDLING
+        synonyms: cost type; cost category
+    - name: container_move_id
+      type: STRING
+      required: false
+      description: Container move the cost relates to, from the Container Move Register; null when the cost is for
+        a port call or a container day
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Container Move ID
+      businessDefinition: Ties the cost to the exact move it pays for, which is how an invoice for a move that never
+        happened is caught.
+      tags:
+      - foreign-key
+      labels:
+        example: MOV-000412771
+        synonyms: move; activity move
+        references: silver.sl_liner_network.container_move_register_v1.container_move_id
+    - name: port_call_id
+      type: STRING
+      required: false
+      description: Port call the cost relates to, from the Port Call Register; null when the cost is for a single
+        move
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Port Call ID
+      businessDefinition: Ties port-level costs such as feeder slots and berth-side services to the call they were
+        bought for.
+      tags:
+      - foreign-key
+      labels:
+        example: PC-2026-0004127
+        synonyms: call; port visit
+        references: bronze.sl_ports_terminals.port_call_register_v1.port_call_id
+    - name: container_number
+      type: STRING
+      required: false
+      description: ISO 6346 container number the cost is incurred on, as marked on the box (field format only);
+        null for costs not tied to one box
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Container Number
+      businessDefinition: The box that a handling, storage or repair charge was paid for. Held as a value because
+        vendors handle boxes that the group does not own.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{3}U[0-9]{7}$
+        message: Value must match pattern ^[A-Z]{3}U[0-9]{7}$
+      labels:
+        example: SLGU1234563
+        synonyms: container number; box number
+    - name: booking_id
+      type: STRING
+      required: false
+      description: Booking the cost is charged to, from the Booking Register; null for costs not tied to a customer
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Booking ID
+      businessDefinition: Lets cost per booking and contribution per customer net off the vendor costs that served
+        it.
+      tags:
+      - foreign-key
+      labels:
+        example: BKG-00412771
+        synonyms: booking key; booking id
+        references: silver.sl_liner_network.booking_register_v1.booking_id
+    - name: quantity
+      type: DECIMAL(12,2)
+      required: true
+      description: Units the vendor bills for the activity, in the unit held in quantity_unit_code (moves, boxes,
+        TEU, box-days, plug-days, hours, kilometres or jobs)
+      sensitivity: internal
+      businessName: Quantity
+      businessDefinition: The volume the rate is applied to; a quantity above the activity count in the ledger is
+        the first overbilling signal the audit checks.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: quantity cannot be negative
+      labels:
+        example: '2.00'
+        synonyms: units; billed quantity
+    - name: quantity_unit_code
+      type: STRING
+      required: true
+      description: Unit the vendor bills quantity and unit_rate in, a list this product owns, as the vendor contract
+        states it
+      sensitivity: internal
+      businessName: Quantity Unit Code
+      businessDefinition: MOVE a lift or gate move; CONTAINER per box; TEU per TEU slot; BOX_DAY storage or depot
+        day; PLUG_DAY reefer power day; HOUR labour or plug hour; KM haulage distance; JOB a repair. Quantities
+        add only within one unit.
+      validationRules:
+      - type: enum
+        constraint: MOVE,CONTAINER,TEU,BOX_DAY,PLUG_DAY,HOUR,KM,JOB
+        message: 'Value must be one of: MOVE, CONTAINER, TEU, BOX_DAY, PLUG_DAY, HOUR, KM, JOB'
+      tags:
+      - dimension
+      labels:
+        example: MOVE
+        synonyms: billing unit; rate unit
+    - name: unit_rate
+      type: DECIMAL(24,2)
+      required: true
+      description: Rate per unit of quantity in the currency held in currency_code, as agreed with the vendor
+      sensitivity: confidential
+      businessName: Unit Rate
+      businessDefinition: The price the group agreed; a billed rate above the contracted rate is recovered in the
+        reconciliation, so the rate is kept per line.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: unit rate cannot be negative
+      labels:
+        example: '145.00'
+        synonyms: rate; price per unit
+    - name: amount
+      type: DECIMAL(24,2)
+      required: true
+      description: Amount of the cost line in the currency held in currency_code, as accrued or invoiced by the
+        vendor
+      sensitivity: confidential
+      businessName: Amount
+      businessDefinition: The cost the line records; amounts are added only within one currency, and the accrued
+        and invoiced amounts of one line are never both counted.
+      labels:
+        example: '290.00'
+        synonyms: cost amount; line amount; value
+    - name: currency_code
+      type: STRING
+      required: true
+      description: ISO 4217 currency in which the vendor bills the line
+      sensitivity: internal
+      semanticType: currency_code
+      businessName: Currency Code
+      businessDefinition: Vendor costs come in several currencies, so the currency travels with each amount and
+        totals are taken one currency at a time.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{3}$
+        message: Value must match pattern ^[A-Z]{3}$
+      labels:
+        example: EUR
+        synonyms: currency; billing currency
+    - name: ledger_entry_type_code
+      type: STRING
+      required: true
+      description: Whether the line is an ACCRUAL booked before the vendor's invoice or an INVOICE received from
+        the vendor
+      sensitivity: internal
+      businessName: Ledger Entry Type Code
+      businessDefinition: Accruals are the group's estimate of the cost before invoice; invoices replace them. Reporting
+        counts the invoice, and the accrual is reversed when it arrives.
+      validationRules:
+      - type: enum
+        constraint: ACCRUAL,INVOICE
+        message: 'Value must be one of: ACCRUAL, INVOICE'
+      tags:
+      - dimension
+      labels:
+        example: INVOICE
+        synonyms: entry type; accrual or invoice
+    - name: vendor_invoice_reference
+      type: STRING
+      required: false
+      description: Invoice number the vendor printed on the invoice line; null for accruals not yet invoiced
+      sensitivity: internal
+      businessName: Vendor Invoice Reference
+      businessDefinition: The handle the vendor's accounts team uses in a dispute; reconciliation starts from this
+        number, which is not unique across vendors.
+      labels:
+        example: INV-2026-004127
+        synonyms: vendor invoice number; supplier invoice
+    - name: reconciliation_status
+      type: STRING
+      required: true
+      description: 'Result of matching the line to the operated activity: MATCHED agrees with the move or call;
+        OVERBILLED charged above the activity or the agreed rate; UNBILLED activity with no vendor line yet; DISPUTED
+        under challenge'
+      sensitivity: internal
+      businessName: Reconciliation Status
+      businessDefinition: OVERBILLED lines are money to recover and UNBILLED ones are cost not yet booked; both
+        are the audit's work queue, so each is counted apart.
+      validationRules:
+      - type: enum
+        constraint: MATCHED,OVERBILLED,UNBILLED,DISPUTED
+        message: 'Value must be one of: MATCHED, OVERBILLED, UNBILLED, DISPUTED'
+      tags:
+      - dimension
+      labels:
+        example: MATCHED
+        synonyms: reconciliation status; match result
+    - name: activity_date
+      type: DATE
+      required: true
+      description: Date the operated activity took place (move, call, container day or haul); the business as-of
+        date of the row and the partition key
+      sensitivity: internal
+      businessName: Activity Date
+      businessDefinition: Dates the cost to when the work was done rather than when it was invoiced, so cost per
+        box is matched to the volume it served in the same period.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-13'
+        synonyms: activity date; service date; as of date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: liner_operating_cost_ledger_key_unique
+        type: uniqueness
+        selector: cost_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (cost_line_id) must be unique per record.
+      - id: liner_operating_cost_ledger_required_complete
+        type: completeness
+        selector: vendor_party_id,cost_type_code,quantity,quantity_unit_code,unit_rate,amount,currency_code,ledger_entry_type_code,reconciliation_status,activity_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: liner_operating_cost_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: liner_operating_cost_ledger_cost_line_id_valid
+        type: valid_values
+        selector: cost_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^OCL-[0-9]{9}$.
+      - id: liner_operating_cost_ledger_cost_type_code_valid
+        type: valid_values
+        selector: cost_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: TERMINAL_HANDLING, RESTOW, STORAGE, REEFER_PLUG, FEEDER_SLOT, INLAND_HAULAGE,
+          DEPOT, MAINTENANCE_AND_REPAIR, EMPTY_REPOSITIONING.'
+      - id: liner_operating_cost_ledger_container_number_valid
+        type: valid_values
+        selector: container_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{3}U[0-9]{7}$.
+      - id: liner_operating_cost_ledger_quantity_unit_code_valid
+        type: valid_values
+        selector: quantity_unit_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MOVE, CONTAINER, TEU, BOX_DAY, PLUG_DAY, HOUR, KM, JOB.'
+      - id: liner_operating_cost_ledger_currency_code_valid
+        type: valid_values
+        selector: currency_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{3}$.
+      - id: liner_operating_cost_ledger_ledger_entry_type_code_valid
+        type: valid_values
+        selector: ledger_entry_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ACCRUAL, INVOICE.'
+      - id: liner_operating_cost_ledger_reconciliation_status_valid
+        type: valid_values
+        selector: reconciliation_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MATCHED, OVERBILLED, UNBILLED, DISPUTED.'
+      - id: liner_operating_cost_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: liner_operating_cost_ledger_vendor_party_id_ref
+        type: valid_values
+        selector: vendor_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vendor_party_id must exist in Party Register (DP398).
+      - id: liner_operating_cost_ledger_container_move_id_ref
+        type: valid_values
+        selector: container_move_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null container_move_id must exist in Container Move Register (DP092).
+      - id: liner_operating_cost_ledger_port_call_id_ref
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null port_call_id must exist in Port Call Register (DP126).
+      - id: liner_operating_cost_ledger_booking_id_ref
+        type: valid_values
+        selector: booking_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null booking_id must exist in Booking Register (DP091).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-liner
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-freight-auditors
+      - group:sl-finance-controllers
+      - group:sl-carrier-procurement-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-liner_network-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Vendor cost lines reconciled to the operated move, call or container day within the Liner
+        Network, Booking and Equipment domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: liner_operating_cost_ledger_semantic_model
+    description: 'Business semantics of Liner Operating Cost Ledger (DP110) for analysts, BI tools and AI agents.
+      Grain: One row per cost line for one operated activity (a move, a call, a container day or a haul), accrued
+      or invoiced Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: activity_date
+    entities:
+    - name: cost_line_id
+      type: primary
+      expr: cost_line_id
+      description: Primary key. One row per cost line for one operated activity (a move, a call, a container day
+        or a haul), accrued or invoiced
+    - name: vendor_party_id
+      type: foreign
+      expr: vendor_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Vendor that
+        performed the activity and bills the cost (terminal, feeder operator, haulier, depot or repairer), from
+        the Party Register
+    - name: container_move_id
+      type: foreign
+      expr: container_move_id
+      description: References Container Move Register (DP092); joins to its primary entity of the same name. Container
+        move the cost relates to, from the Container Move Register; null when the cost is for a port call or a container
+        day
+    - name: port_call_id
+      type: foreign
+      expr: port_call_id
+      description: References Port Call Register (DP126); joins to its primary entity of the same name. Port call
+        the cost relates to, from the Port Call Register; null when the cost is for a single move
+    - name: booking_id
+      type: foreign
+      expr: booking_id
+      description: References Booking Register (DP091); joins to its primary entity of the same name. Booking the
+        cost is charged to, from the Booking Register; null for costs not tied to a customer
+    dimensions:
+    - name: cost_type_code
+      type: categorical
+      expr: cost_type_code
+      description: TERMINAL_HANDLING terminal moves; RESTOW on-board restows; STORAGE terminal days; REEFER_PLUG
+        power; FEEDER_SLOT feeder space; INLAND_HAULAGE road or rail; DEPOT days; MAINTENANCE_AND_REPAIR; EMPTY_REPOSITIONING
+    - name: quantity_unit_code
+      type: categorical
+      expr: quantity_unit_code
+      description: Unit the vendor bills quantity and unit_rate in, a list this product owns, as the vendor contract
+        states it
+    - name: ledger_entry_type_code
+      type: categorical
+      expr: ledger_entry_type_code
+      description: Whether the line is an ACCRUAL booked before the vendor's invoice or an INVOICE received from
+        the vendor
+    - name: reconciliation_status
+      type: categorical
+      expr: reconciliation_status
+      description: 'Result of matching the line to the operated activity: MATCHED agrees with the move or call;
+        OVERBILLED charged above the activity or the agreed rate; UNBILLED activity with no vendor line yet; DISPUTED
+        under challenge'
+    - name: activity_date
+      type: time
+      expr: activity_date
+      description: Date the operated activity took place (move, call, container day or haul); the business as-of
+        date of the row and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: cost_line_count
+      description: Count of distinct cost lines in the selection.
+      agg: count_distinct
+      expr: cost_line_id
+      createMetric: false
+      aggTimeDimension: activity_date
+    - name: amount_total
+      description: Sum of cost line amounts, each in its own currency_code; add up one currency at a time, never
+        across currencies.
+      agg: sum
+      expr: amount
+      createMetric: false
+      aggTimeDimension: activity_date
+    metrics:
+    - name: overbilled_line_count
+      description: Cost lines billed above the operated activity or the agreed rate, the lines the audit recovers.
+      type: simple
+      measure: cost_line_count
+      filter: reconciliation_status = 'OVERBILLED'
+      owner: sl-liner
+    - name: unreconciled_line_count
+      description: Cost lines not yet matched to the activity, the open work of the reconciliation team.
+      type: simple
+      measure: cost_line_count
+      filter: reconciliation_status <> 'MATCHED'
+      owner: sl-liner
+    - name: overbilled_share
+      description: Share of cost lines in the period billed above the activity or the agreed rate; a read on vendor
+        billing accuracy.
+      type: ratio
+      numerator: overbilled_line_count
+      denominator: cost_line_count
+      owner: sl-liner
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per cost line for one operated activity (a move, a call, a container day or a haul), accrued
+        or invoiced
+      ai-instructions: 'One row per vendor cost line. A line is either an ACCRUAL or an INVOICE; when an invoice
+        arrives it replaces the accrual sharing its cost_line_id, so count the invoice only. Totals are per currency_code,
+        never across currencies. Join on cost_line_id, container_move_id or port_call_id. Vendor rates are confidential:
+        show a vendor''s rates only to the procurement team that holds that contract.'
+      ai-example-questions: How many terminal handling lines in November 2026 were overbilled, by vendor? | What
+        is the amount of unreconciled inland haulage cost in EUR this quarter? | Which cost lines are attached to
+        port call PC-2026-0004127 and what is their reconciliation status?
+      ai-synonyms: liner cost ledger; vendor cost ledger; operating cost lines; box cost ledger
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp110_liner_operating_cost_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-liner-operating-cost-ledger
+  description: Continuously lands sl.liner-finance.cost-line.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_silver.liner_network.liner_operating_cost_ledger on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - liner_operating_cost_ledger
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.liner-finance.cost-line.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/liner_network/dlq/liner_operating_cost_ledger
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.liner-finance.cost-line.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-liner-operating-cost-ledger-v1
+consumes:
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column vendor_party_id is a foreign key into DP398, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_liner_network.container_move_register_v1
+  exposeId: container_move_register
+  versionConstraint: ^1.0.0
+  purpose: Column container_move_id is a foreign key into DP092, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_ports_terminals.port_call_register_v1
+  exposeId: port_call_register
+  versionConstraint: ^1.0.0
+  purpose: Column port_call_id is a foreign key into DP126, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_liner_network.booking_register_v1
+  exposeId: booking_register
+  versionConstraint: ^1.0.0
+  purpose: Column booking_id is a foreign key into DP091, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_liner_network.container_maintenance_repair_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_liner_network.booking_contribution_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_liner_network.container_move_register_v1
+    exposeId: container_move_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_ports_terminals.port_call_register_v1
+    exposeId: port_call_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_liner_network.booking_register_v1
+    exposeId: booking_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Vendor invoices and accruals from terminal, feeder, haulage, depot and repair partners (incremental
+      merge over Redpanda), reconciled to the container move and port call records
+    taxonomy-lineage: Vendor invoice feeds, DP091, DP092, DP126, DP398 -> DP110 -> DP122 (freight audit and cost
+      per box); also read by DP107
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-liner
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp110_liner_operating_cost_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp110_liner_operating_cost_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-freight-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-carrier-procurement-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-liner_network-pipeline
+    permissions:
+    - write
+    - insert
+    - update

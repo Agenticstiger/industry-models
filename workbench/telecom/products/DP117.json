@@ -1,0 +1,90 @@
+{
+ "ref": "DP117",
+ "name": "Pooled Allowance Daily Consumption",
+ "layer": "silver",
+ "schema_name": "usage_charging",
+ "table": "pooled_allowance_daily_consumption",
+ "domain": "Usage, Mediation and Charging",
+ "domain_code": "usage_charging",
+ "subdomain": "Online Charging and Balances",
+ "capability": "the daily draw on each shared allowance pool, to show where runaway devices and overage start and what pool sizes customers need",
+ "value_stream": "Revenue",
+ "owner_team": "tc-charging",
+ "grain": "One row per pooled allowance bucket of a shared pool per usage date, as the bucket stood at the close of that day.",
+ "description": "The daily consumption of every shared allowance pool (family, business and IoT device group), one row per pooled data, voice or SMS bucket: lines enrolled and active that day, the quantity drawn that day and left at its close, the largest single line's share of the day's use and the overage charged beyond the pool. Built nightly from pool accounts, shared plan and IoT group membership, bucket snapshots and rated usage. Per-line traffic in aggregate form, kept 6 months and read for a line only under DP021 consent.",
+ "business_value": "Without a daily pool view the operator cannot see a runaway IoT device draining a shared allowance until the overage bill arrives, or size family and business pools from real use, so customers pay for overage they could have avoided.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P6M",
+ "refresh": "daily",
+ "consumers": [
+  "billing-operations",
+  "revenue-assurance-analysts",
+  "customer-operations",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "billing-operations",
+  "revenue-assurance-analysts"
+ ],
+ "standards": [
+  "TM Forum TMF654 Prepay Balance Management",
+  "Directive 2002/58/EC (ePrivacy) Article 6"
+ ],
+ "derived": true,
+ "build_schedule": "15 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that takes each shared pool account in DP100 (shared_pool_flag = true) and its pooled DATA, VOICE and SMS buckets from DP099, reads the day's change in each bucket's DP113 position, counts enrolled lines from DP080 or DP400, sums the member lines' draws and uncovered charges from DP097 for the date, and derives the top member's share; the pool type comes from DP400 membership or the DP027 segment.",
+ "consumes": [
+  ["DP113", "Allowance and balance daily snapshot of the pool's bucket: consumed quantity to date and remaining quantity at the close of the day and of the day before."],
+  ["DP099", "Bucket versions of the pool, giving the bucket type, the unit and the granting offering."],
+  ["DP100", "Charging accounts with shared_pool_flag = true: the pools reported and the owner line that holds each."],
+  ["DP097", "Rated usage events charged to the pool account that day, giving each member line's draw, the active members and the overage charge."],
+  ["DP080", "Current members of the shared plan group whose owner line holds the pool account: the enrolled lines of family and business pools."],
+  ["DP400", "Live IoT connections of the device group that draws on the pool account: the enrolled lines of IoT device group pools."],
+  ["DP027", "Market segment of the offering that granted the pool bucket, which splits family (consumer) pools from business pools."]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "business",
+  "iot"
+ ],
+ "upstream_systems": "Balance snapshot (DP113) and rated usage (DP097) built in Databricks (derived), pool accounts from the charging account register (DP100) and pool membership from shared plan groups (DP080) and IoT connections (DP400)",
+ "taxonomy_lineage": "DP097, DP099, DP100, DP113 -> DP117 -> DP119 readers, IoT and family pool sizing",
+ "unique": [
+  "pool_usage_day_id",
+  "balance_bucket_id",
+  "usage_date"
+ ],
+ "partition_by": [
+  "usage_date"
+ ],
+ "columns": [
+  {"name": "pool_usage_day_id", "type": "STRING", "req": true, "pk": true, "sens": "internal", "semanticType": "identifier", "regex": "^PUD-[0-9]{8}-[0-9A-F]{16}$", "desc": "Key built as a hash of the pooled bucket and the usage date, prefixed PUD- and the date YYYYMMDD; stable across rebuilds of the same day", "bd": "The one handle an analyst uses for one pooled allowance on one day; it is a hash, so it never reveals the account or the lines in it.", "example": "PUD-20261201-7C2E9A41B5D03F86", "syn": "pool day id; pool usage key"},
+  {"name": "charging_account_id", "type": "STRING", "req": true, "fk": "DP100.charging_account_id", "sens": "pii", "semanticType": "identifier", "regex": "^CHA-[0-9]{10}$", "desc": "Charging Account Register (DP100) key of the shared pool account that holds the allowance; the account is shared_pool_flag true", "bd": "Names the pool whose allowance was drawn, so an overage is traced to the family, business or IoT group that ran out.", "example": "CHA-0004823117", "syn": "pool account; shared account; balance account"},
+  {"name": "balance_bucket_id", "type": "STRING", "req": true, "fk": "DP099.balance_bucket_id", "sens": "internal", "semanticType": "identifier", "regex": "^BKT-[0-9]{10}$", "desc": "Balance and Bucket Register (DP099) key of the pooled bucket whose position this row reports", "bd": "Ties the pool's day to the bucket that holds its allowance, so the consumed and remaining quantities are read from the right bucket.", "example": "BKT-0004823118", "syn": "pool bucket; allowance bucket; bucket id"},
+  {"name": "bucket_type_code", "type": "STRING", "req": true, "dim": true, "sens": "internal", "enum": ["DATA", "VOICE", "SMS"], "desc": "Type of the pooled allowance as DP099 bucket_type_code records it, the pooled subset of its list: DATA (MB), VOICE (SECOND) or SMS (EVENT)", "bd": "DATA pools drain fastest and carry most overage; VOICE and SMS pools are read apart, since their quantities never add to data.", "example": "DATA"},
+  {"name": "usage_date", "type": "DATE", "req": true, "tdim": true, "granularity": "day", "sens": "internal", "desc": "Usage date in the home network's local time, the same basis as DP097 usage_date; the time dimension and partition key of the table", "bd": "The day the pool's draw counts in for overage, runaway-device alerts and pool sizing.", "example": "2026-12-01", "syn": "usage day; pool day; consumption date"},
+  {"name": "pool_type_code", "type": "STRING", "req": true, "dim": true, "sens": "internal", "enum": ["FAMILY", "BUSINESS", "IOT_DEVICE_GROUP"], "desc": "Kind of pool: IOT_DEVICE_GROUP when its members are DP400 IoT connections, else FAMILY or BUSINESS by the DP027 market segment (CONSUMER or a business segment) of the granting offering", "bd": "IOT_DEVICE_GROUP pools are where runaway devices drain allowances fastest, so overage is read by pool type.", "example": "IOT_DEVICE_GROUP", "syn": "pool type; shared pool kind; group type"},
+  {"name": "member_subscriptions", "type": "INTEGER", "req": true, "sens": "internal", "range": ">= 0", "range_msg": "a count of lines is zero or more", "desc": "Lines enrolled in the pool on the usage date: current DP080 members of the shared plan group whose owner line holds the pool account, or the live DP400 connections of the IoT device group", "bd": "The size of the pool, the figure that the pool's allowance is sized against.", "example": "4", "syn": "enrolled lines; pool members; group size"},
+  {"name": "active_members", "type": "INTEGER", "req": true, "sens": "internal", "range": ">= 0", "range_msg": "a count of lines is zero or more", "desc": "Enrolled lines with any DP097 rated usage of this bucket's type charged to the pool account on the usage date", "bd": "How many members actually used the pool that day; a few active members out of many points to one heavy line or a device.", "example": "2", "syn": "active lines; users that day; lines drawing"},
+  {"name": "day_consumed_quantity", "type": "DECIMAL(24,6)", "req": true, "sens": "confidential", "range": ">= 0", "range_msg": "consumed quantity is zero or more", "desc": "Quantity drawn from the pool bucket on the usage date, in the bucket's unit: DP113 consumed_quantity at the day's close less the day before's in the same allowance period", "bd": "How much of the shared allowance the group used that day, the figure that signals a pool running out.", "example": "51200.000000", "syn": "drawn quantity; pool used; consumed"},
+  {"name": "remaining_quantity", "type": "DECIMAL(24,6)", "req": true, "sens": "confidential", "range": ">= 0", "range_msg": "remaining quantity is zero or more", "desc": "Quantity left in the pool bucket at the close of the usage date, in the bucket's unit, from DP113", "bd": "What the group has left at day end; zero means the next day's use is overage.", "example": "8192.000000", "syn": "pool remaining; left at day end; balance left"},
+  {"name": "top_member_share_pct", "type": "DECIMAL(5,2)", "sens": "pii", "range": ">= 0 AND <= 100", "range_msg": "a share is between 0 and 100 per cent", "desc": "Largest single enrolled line's share of the pool's use on the usage date, as a percentage of the day's draw; null when the pool drew nothing", "bd": "A share near 100 per cent means one device or line drains the pool, which is the runaway pattern the operator must alert on.", "example": "87.40", "syn": "top member share; largest user share; concentration"},
+  {"name": "overage_charge_eur", "type": "DECIMAL(24,2)", "req": true, "sens": "confidential", "range": ">= 0", "range_msg": "an overage charge is zero or more euro", "desc": "Charges in EUR ex VAT on member lines' DP097 events of this bucket's usage type that the pool did not cover on the usage date; zero when the pool covered the use", "bd": "The money customers paid beyond the pool, which is the bill-shock figure the operator tracks for group allowances.", "example": "12.40", "syn": "overage amount; charges beyond pool; out of pool charge"}
+ ],
+ "measures": [
+  {"name": "pool_day_count", "agg": "count_distinct", "expr": "pool_usage_day_id", "desc": "Count of distinct pooled bucket-days selected; read one usage date at a time for a point in time."},
+  {"name": "pool_count", "agg": "count_distinct", "expr": "charging_account_id", "desc": "Count of distinct shared pool accounts selected, whatever the number of pooled buckets each holds."},
+  {"name": "overage_charge_eur_sum", "agg": "sum", "expr": "overage_charge_eur", "desc": "Total overage charges in EUR ex VAT across the pool-days selected."},
+  {"name": "member_subscriptions_sum", "agg": "sum", "expr": "member_subscriptions", "non_additive": true, "desc": "Total enrolled lines across the pools selected, for one date and one bucket type only, since a line counts in every day and every pooled bucket of its pool."}
+ ],
+ "metrics": [
+  {"name": "iot_pool_day_count", "type": "simple", "measure": "pool_day_count", "filter": "pool_type_code = 'IOT_DEVICE_GROUP'", "desc": "IoT device group pooled bucket-days on the usage dates selected; the population for runaway-device checks."},
+  {"name": "overage_pool_day_count", "type": "simple", "measure": "pool_day_count", "filter": "overage_charge_eur > 0", "desc": "Pooled bucket-days on which members were charged beyond the pool; the count of pools that ran out, by bucket type."},
+  {"name": "pool_overage_eur", "type": "simple", "measure": "overage_charge_eur_sum", "desc": "Overage charges in EUR ex VAT beyond shared pools on the dates selected."}
+ ],
+ "ai_instructions": "One row per pooled bucket per day: read one usage_date and one bucket_type_code at a time; never add remaining or day_consumed_quantity across days or types, and count pools with distinct charging_account_id. top_member_share_pct and member counts describe identifiable lines: for a single line, use them for marketing, churn or retention only where DP021 holds a granted TRAFFIC_DATA_MARKETING position. Never read the hashed key as an account number.",
+ "ai_questions": "How many IoT device group pools had overage charges on 30 November 2026? | What was the total overage in EUR ex VAT beyond shared pools in November 2026? | On 30 November 2026, how many pools had one line taking at least 80 per cent of their use?",
+ "ai_synonyms": "Shared Pool Daily; Pooled Allowance Daily; Family and IoT Pool Consumption"
+}

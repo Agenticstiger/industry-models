@@ -1,0 +1,246 @@
+{
+ "ref": "DP455",
+ "name": "Handling Equipment Event Stream",
+ "layer": "bronze",
+ "schema_name": "warehousing",
+ "table": "handling_equipment_event_stream",
+ "domain": "Warehousing and Contract Logistics",
+ "domain_code": "warehousing",
+ "subdomain": "Labour and Productivity",
+ "capability": "stops, faults and restarts of sorters, conveyors, AS/RS and forklifts at landside sites",
+ "value_stream": "Operations",
+ "owner_team": "sl-warehousing",
+ "grain": "One row per stop, fault or restart event of one sorter, conveyor, AS/RS or forklift at a group warehouse site or parcel hub, as its control system emits it",
+ "description": "Event stream of every stop, fault and restart the control systems of the group's warehouses and parcel hubs report for their sorters, conveyors, automated storage and retrieval systems and forklifts: the machine from the handling equipment master, the site or hub, the stop category, the controller's fault code, the stop duration on each restart and any maintenance work order raised. Automation downtime sets hub and warehouse throughput and peak capacity; no other product holds it for landside sites.",
+ "business_value": "Without the event stream, a sorter that stops for jams forty times a night shows only as missed linehaul cut-offs, maintenance is planned from memory, and peak capacity is promised on machines whose real availability nobody has measured.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "warehouse-managers",
+  "parcel-network-managers",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EU) 2016/679 (GDPR)"
+ ],
+ "topic": "sl.mhe-control.equipment-event.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Sort control, warehouse control and AS/RS controllers and forklift fleet telematics, events normalised by the site integration layer (streaming over Redpanda); operator log-ins are dropped at landing",
+ "taxonomy_lineage": "Sort control, warehouse control, AS/RS controllers and forklift telematics, DP138, DP319, DP339 -> DP455 -> no reader yet (hub and warehouse availability and peak capacity analysis)",
+ "sectors": [
+  "contract-logistics"
+ ],
+ "partition_by": [
+  "event_at"
+ ],
+ "columns": [
+  {
+   "name": "handling_equipment_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^HEV-[0-9]{10}$",
+   "desc": "Group surrogate key of one machine event: HEV- plus 10 digits, minted by the integration layer when the event lands and never reused",
+   "bd": "One key per event, so a stop is counted once even when the controller resends it, and a restart can point at the stop it ends.",
+   "example": "HEV-0004127710",
+   "syn": "machine event id; equipment event id; alarm id"
+  },
+  {
+   "name": "terminal_equipment_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP138.terminal_equipment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^TEQ-[0-9]{6}$",
+   "desc": "Site Handling Equipment Register (DP138) key of the machine, resolved at landing from the controller's own machine code and the site",
+   "bd": "Ties every stop to one machine, its type, age and power source, so the worst machines and models are found across sites.",
+   "example": "TEQ-004127",
+   "syn": "machine id; equipment key"
+  },
+  {
+   "name": "warehouse_site_id",
+   "type": "STRING",
+   "fk": "DP319.warehouse_site_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WHS-[0-9]{4}$",
+   "desc": "Warehouse Site Register (DP319) key of the warehouse where the machine stood when the event happened; null for parcel-hub events",
+   "bd": "Reads downtime per warehouse, the site whose dispatch cut-offs and labour plan the stop disrupts.",
+   "example": "WHS-0041",
+   "syn": "site id; warehouse id"
+  },
+  {
+   "name": "network_node_id",
+   "type": "STRING",
+   "fk": "DP339.network_node_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^NODE-[0-9]{4}$",
+   "desc": "Parcel Network Node Register (DP339) key of the hub or depot where the machine stood when the event happened; null for warehouse events",
+   "bd": "Reads sorter downtime per hub, set against the node's sort capacity and inbound cut-off to see which stops cost linehaul departures.",
+   "example": "NODE-0412",
+   "syn": "hub; depot; network node"
+  },
+  {
+   "name": "machine_event_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "STOP",
+    "RESTART",
+    "FAULT"
+   ],
+   "desc": "Kind of event (a code list this product owns): the machine stopped, restarted after a stop, or raised a fault alarm, which may or may not stop it",
+   "bd": "STOP opens a stoppage; RESTART closes one and carries its duration; FAULT is an alarm, often a warning before a stop. Downtime is read from RESTART rows, fault frequency from FAULT rows.",
+   "example": "RESTART",
+   "syn": "event type; machine event"
+  },
+  {
+   "name": "stop_category_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PLANNED_MAINTENANCE",
+    "PLANNED_IDLE",
+    "TECHNICAL_FAULT",
+    "JAM",
+    "BLOCKED_OR_STARVED",
+    "SAFETY_STOP",
+    "POWER_OR_IT_OUTAGE",
+    "OTHER"
+   ],
+   "desc": "Why the machine stopped (a code list this product owns), on STOP rows and repeated on the RESTART that ends the stop; null on FAULT rows",
+   "bd": "PLANNED_*: maintenance window, no shift or wave; TECHNICAL_FAULT; JAM of product or carton; BLOCKED_OR_STARVED by neighbours; SAFETY_STOP e-stop, light curtain or impact lockout; POWER_OR_IT_OUTAGE; OTHER.",
+   "example": "JAM",
+   "syn": "stop reason; downtime category"
+  },
+  {
+   "name": "controller_fault_code",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Fault or alarm code as the machine's controller emitted it, held as text without a group code list (the codes are the equipment supplier's); null when none was given",
+   "bd": "Lets engineers group repeat faults of one machine model and send the supplier the evidence; never compared across machine types, whose codes differ.",
+   "example": "E-2041",
+   "syn": "alarm code; error code; fault code"
+  },
+  {
+   "name": "event_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Time (UTC) the event happened, as the controller stamped it; the event time of the row and the partition key",
+   "bd": "Places the stop in the shift and in the sort or dispatch wave it hit, so downtime is read against the cut-offs it put at risk.",
+   "example": "2026-12-04T02:41:18Z",
+   "syn": "event time; alarm time"
+  },
+  {
+   "name": "stop_duration_min",
+   "type": "DECIMAL(10,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A stop duration is never negative",
+   "desc": "Minutes from the STOP event to this RESTART, computed by the integration layer; set on RESTART rows only, null on STOP and FAULT rows",
+   "bd": "The downtime of one stoppage; summed by machine, category and shift it is the capacity lost, and its mean is the time to restore the machine.",
+   "example": "12.50",
+   "syn": "downtime minutes; stop length; time to restart"
+  },
+  {
+   "name": "paired_stop_event_id",
+   "type": "STRING",
+   "sens": "internal",
+   "regex": "^HEV-[0-9]{10}$",
+   "desc": "On a RESTART row, the handling_equipment_event_id of the STOP it ends (a plain self-reference in this product's format); null on STOP and FAULT rows",
+   "bd": "Pairs each stop with its restart, so stops still open are found and no stoppage is counted twice.",
+   "example": "HEV-0004127702",
+   "syn": "stop event; paired stop"
+  },
+  {
+   "name": "maintenance_work_order_ref",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Reference of the maintenance work order raised for the event in the site's maintenance system, held as text; null when none was raised",
+   "bd": "Shows which stops led to a repair and which were cleared on the spot, and links repeat faults to the work already done on the machine.",
+   "example": "MWO-0412-2026-0877",
+   "syn": "work order; maintenance ticket"
+  }
+ ],
+ "measures": [
+  {
+   "name": "machine_event_count",
+   "agg": "count_distinct",
+   "expr": "handling_equipment_event_id",
+   "desc": "Count of distinct machine events in the selection; filter the event type and category for stops, restarts or faults."
+  },
+  {
+   "name": "stop_duration_min_total",
+   "agg": "sum",
+   "expr": "stop_duration_min",
+   "desc": "Stop minutes across the selected RESTART rows; the only rows that carry a duration."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unplanned_restart_count",
+   "type": "simple",
+   "measure": "machine_event_count",
+   "filter": "machine_event_type_code = 'RESTART' AND stop_category_code IN ('TECHNICAL_FAULT', 'JAM', 'SAFETY_STOP', 'POWER_OR_IT_OUTAGE', 'OTHER')",
+   "desc": "Unplanned stoppages ended in the period, by machine, site and shift; planned stops and blocked or starved machines left out."
+  },
+  {
+   "name": "unplanned_stop_min",
+   "type": "simple",
+   "measure": "stop_duration_min_total",
+   "filter": "machine_event_type_code = 'RESTART' AND stop_category_code IN ('TECHNICAL_FAULT', 'JAM', 'SAFETY_STOP', 'POWER_OR_IT_OUTAGE', 'OTHER')",
+   "desc": "Minutes machines stood still for unplanned reasons, by machine, site and shift; the capacity automation lost."
+  },
+  {
+   "name": "mean_unplanned_stop_min",
+   "type": "ratio",
+   "numerator": "unplanned_stop_min",
+   "denominator": "unplanned_restart_count",
+   "desc": "Mean minutes to restore a machine after an unplanned stop, by machine type and site; a rising mean points at spares or maintenance cover."
+  },
+  {
+   "name": "safety_stop_count",
+   "type": "simple",
+   "measure": "machine_event_count",
+   "filter": "machine_event_type_code = 'STOP' AND stop_category_code = 'SAFETY_STOP'",
+   "desc": "Stops by an emergency stop or another safety function, by machine and site; a site with many is reviewed for unsafe working around the machine."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "handling_equipment_event_one_site",
+   "type": "accuracy",
+   "selector": "warehouse_site_id,network_node_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Exactly one of warehouse_site_id and network_node_id is set on every event; quay and yard machines at terminals are not in this stream."
+  },
+  {
+   "id": "handling_equipment_restart_pairs_stop",
+   "type": "accuracy",
+   "selector": "machine_event_type_code,paired_stop_event_id,stop_duration_min,stop_category_code",
+   "threshold": 0.995,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "A RESTART has a duration and a paired STOP of the same machine with the same category; STOP and FAULT rows have neither duration nor pair."
+  }
+ ],
+ "ai_instructions": "Event log: one row per stop, fault or restart; count on handling_equipment_event_id. Stop time sits only on RESTART rows (paired to the STOP by paired_stop_event_id): sum it there, and leave BLOCKED_OR_STARVED and planned stops out of machine availability. Fault codes differ by supplier: compare them within one machine type. No operator is held: never attribute a stop to a person.",
+ "ai_questions": "Which machines at hub NODE-0412 lost the most minutes to unplanned stops last week? | What is the mean time to restart after a jam per site this month? | How many safety stops were recorded at site WHS-0041 in November 2026?",
+ "ai_synonyms": "Automation Downtime Log; Sorter Stop Events; MHE Fault Stream; Conveyor and AS/RS Alarms"
+}

@@ -1,0 +1,359 @@
+{
+ "ref": "DP319",
+ "name": "National Case-Level Activity Return",
+ "layer": "gold",
+ "schema_name": "revenue",
+ "table": "national_case_level_activity_return",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Case-Mix Classification and Activity Returns",
+ "capability": "assembling and tracking the case-level return to the national DRG data office",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per hospital case (a billable episode, keyed by its index admission) in each submission of the case-level activity return to the national DRG data office for a reporting period: the case as reported in that submission, with the data office's verdict.",
+ "description": "The health system's case-level return to the national DRG data office: per site, reporting period and submission, each case with the coded version reported, the demographic items the return asks for (year of birth, gender, area of residence), admission and discharge, the billed amount and a status from draft to the data office's verdict. The diagnosis and procedure lines are the DP304 lines of the reported version. A daily dbt model builds the open period; submitted records freeze.",
+ "business_value": "Without it the return is assembled late from several systems, cases go missing or are rejected, national deductions follow (for example at least EUR 20,000 per site under § 21 KHEntgG), and next year's weights are set on incomplete data.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "regulatory-reporting",
+  "clinical-coders",
+  "revenue-cycle-teams",
+  "finance-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "regulatory-reporting",
+  "clinical-coders"
+ ],
+ "standards": [
+  "WHO ICD-10",
+  "Regulation (EU) 2016/679 (GDPR) Article 9(2)(h)",
+  "Regulation (EU) 2016/679 (GDPR) Article 5(1)(c)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from coded episodes, code lines, invoices, encounters and the patient index), with the data office's feedback files loaded by the return workflow",
+ "taxonomy_lineage": "DP305, DP304, DP311, DP028, DP010, DP006, DP007 -> DP319 -> national DRG data office case-level return",
+ "sectors": [
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that assembles the open period's draft from final coded episodes discharged in it, runs local plausibility checks to VALIDATED, freezes each file's records under a new submission_sequence when sent, and applies the data office's feedback as QUERIED, ACCEPTED or REJECTED.",
+ "consumes": [
+  [
+   "DP305",
+   "Final coded versions in force at assembly, with discharge time and index encounter: the cases the period's return must hold."
+  ],
+  [
+   "DP304",
+   "Diagnosis and procedure lines of each reported version, which the return file carries and the local plausibility checks test."
+  ],
+  [
+   "DP311",
+   "Invoices and credit notes per coded episode, netted to the billed amount of the case."
+  ],
+  [
+   "DP010",
+   "Birth date, administrative gender and small area of residence of each case's patient, read through the index encounter."
+  ]
+ ],
+ "unique": [
+  "activity_return_record_id",
+  "reporting_period_end_date",
+  "submission_sequence",
+  "encounter_id"
+ ],
+ "partition_by": [
+  "reporting_period_end_date"
+ ],
+ "columns": [
+  {
+   "name": "activity_return_record_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CLR-[0-9]{8}-[0-9]{2}-[0-9]{11}$",
+   "desc": "Key of one case in one submission: CLR-, the reporting period end as yyyymmdd, the two-digit submission_sequence and the 11 digits of the index encounter_id, derived from the natural key",
+   "bd": "The reference quoted to the data office when it queries or rejects a record, tying each reported case to the submission it was sent in.",
+   "example": "CLR-20251231-01-20251030417",
+   "syn": "return record; case record key"
+  },
+  {
+   "name": "reporting_period_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "Last day of the reporting period the case is returned for, by its discharge date (a year, or a month or quarter where the national return is periodic); the partition key",
+   "bd": "Fixes which return a case belongs to, so year-end discharges are counted in the right year and the period's deadline can be checked.",
+   "example": "2025-12-31",
+   "syn": "reporting period; return year; period end"
+  },
+  {
+   "name": "submission_sequence",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "The first submission of a period is 1",
+   "desc": "Sequence of the submission within the reporting period: 1 for the first file sent, then 2, 3 for each corrected resubmission; draft records carry the next sequence",
+   "bd": "Separates the first return from its corrections: the latest sequence of a period is the return in force, and the first shows what was sent by the deadline.",
+   "example": "1",
+   "syn": "submission number; return version"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the case's index admission, the hospital case number the return carries",
+   "bd": "Identifies the case across submissions and recodings, so a corrected record replaces the same case instead of adding another.",
+   "example": "EN-20251030417",
+   "syn": "case number; index admission"
+  },
+  {
+   "name": "coded_episode_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP305.coded_episode_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Coded Episode and DRG Register (DP305) key of the coded version reported, whose DRG, grouper version and diagnosis and procedure lines (DP304) the record carries",
+   "bd": "Freezes which coding the data office received, so a recode after an audit is sent as a correction rather than lost between returns.",
+   "example": "CE-0004418721",
+   "syn": "coded episode; reported coding version",
+   "regex": "^CE-[0-9]{10}$"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital site the case is reported under",
+   "bd": "Deductions for late or incomplete data are set per site, so completeness and acceptance are tracked site by site.",
+   "example": "ORG-000147",
+   "syn": "site; hospital"
+  },
+  {
+   "name": "birth_year",
+   "type": "INTEGER",
+   "sens": "pii",
+   "range": ">= 1880",
+   "range_msg": "A year of birth before 1880 is an error",
+   "desc": "Patient's year of birth, taken from the Master Patient Index (DP010) birth date at assembly, as the return requires it",
+   "bd": "The return's age item; with gender and area it lets the data office build age-standardised statistics and weights. Never shown per case to agents.",
+   "example": "1958",
+   "syn": "year of birth"
+  },
+  {
+   "name": "administrative_gender",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MALE",
+    "FEMALE",
+    "OTHER",
+    "UNKNOWN"
+   ],
+   "desc": "Administrative gender of the patient from DP010 (FHIR AdministrativeGender), mapped by the file writer to the return's own codes",
+   "bd": "The return's gender item, used in national statistics and plausibility checks such as sex-specific diagnoses; a missing value is a common rejection.",
+   "example": "FEMALE",
+   "syn": "gender; administrative sex"
+  },
+  {
+   "name": "residence_geo_area_id",
+   "type": "STRING",
+   "fk": "DP007.geo_area_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GEO-[0-9]{6}$",
+   "desc": "Public Health Geography and Deprivation Reference (DP007) key of the patient's small area of residence (DP010), from which the file writer takes the area code the return asks for; null for residents abroad",
+   "bd": "Shows the data office and planners where patients come from; counts by area are suppressed below small_cell_threshold (default 10, a national parameter).",
+   "example": "GEO-104233",
+   "syn": "area of residence; residence area"
+  },
+  {
+   "name": "admission_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Local calendar date the index admission began (date of DP028 actual_start_at)",
+   "bd": "With the discharge date it gives the length of stay the data office checks against the DRG, and it picks the catalogue where rules group by admission date.",
+   "example": "2025-10-30",
+   "syn": "admission date; date admitted"
+  },
+  {
+   "name": "discharge_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Local calendar date the billable episode ended (date of DP028 actual_end_at of its last stay); it assigns the case to a reporting period",
+   "bd": "Decides which return a case belongs to; a case discharged after the period end waits for the next return.",
+   "example": "2025-11-04",
+   "syn": "discharge date; date discharged"
+  },
+  {
+   "name": "admission_method",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ELECTIVE",
+    "EMERGENCY",
+    "TRANSFER"
+   ],
+   "desc": "How the index admission began, from DP028 (same list), mapped by the file writer to the return's admission reason codes",
+   "bd": "The return's admission item: emergency against planned and transferred admissions feeds national activity statistics and the weights of emergency cases.",
+   "example": "EMERGENCY",
+   "syn": "admission type; admission route"
+  },
+  {
+   "name": "discharge_disposition",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "enum": [
+    "HOME",
+    "CARE_HOME",
+    "OTHER_HOSPITAL",
+    "REHABILITATION",
+    "HOSPICE",
+    "SELF_DISCHARGE",
+    "DIED",
+    "OTHER"
+   ],
+   "desc": "Where the patient went at discharge, from DP028 (same list over the HL7 discharge-disposition codes), mapped to the return's discharge reason codes",
+   "bd": "The return's discharge item: deaths, transfers and discharges home feed national outcome statistics; per case it is health data, never shown to agents.",
+   "example": "HOME",
+   "syn": "discharge destination; discharge reason"
+  },
+  {
+   "name": "billed_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Total billed for the case in euro across its invoices net of credit notes (DP311), equal to the sum of the charges the return lists for the case",
+   "bd": "Reconciles the return with billing: charges missing from a record make it incomplete and are a frequent reason for the data office to query it.",
+   "example": "6417.20",
+   "syn": "billed amount; case charges"
+  },
+  {
+   "name": "submission_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "DRAFT",
+    "VALIDATED",
+    "SUBMITTED",
+    "QUERIED",
+    "ACCEPTED",
+    "REJECTED"
+   ],
+   "desc": "State of the record from assembly to the data office's verdict: DP139's steps plus REJECTED, set from local checks, the file sent and the data office's feedback file",
+   "bd": "DRAFT rebuilt daily; VALIDATED passed local checks; SUBMITTED sent; QUERIED warnings to confirm; ACCEPTED passed the data office; REJECTED failed and goes in a corrected resubmission.",
+   "example": "ACCEPTED",
+   "syn": "record status; return status"
+  },
+  {
+   "name": "submitted_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the submission carrying the record was sent to the data office; null while DRAFT or VALIDATED",
+   "bd": "Proves the return was sent by the national deadline (for example 31 March for the previous year), the test a late-data deduction turns on.",
+   "example": "2026-03-24T09:12:00Z",
+   "syn": "sent at; submission time"
+  }
+ ],
+ "measures": [
+  {
+   "name": "record_count",
+   "agg": "count_distinct",
+   "expr": "activity_return_record_id",
+   "desc": "Count of distinct return records; read one reporting period and submission at a time."
+  },
+  {
+   "name": "case_count",
+   "agg": "count_distinct",
+   "expr": "encounter_id",
+   "desc": "Count of distinct cases in the selection; a case counts once across submissions."
+  },
+  {
+   "name": "billed_amount_total_eur",
+   "agg": "sum",
+   "expr": "billed_amount_eur",
+   "desc": "Billed amount of the selected records in euro; sum within one submission, never across submissions."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "submitted_records",
+   "type": "simple",
+   "measure": "record_count",
+   "filter": "submission_status IN ('SUBMITTED', 'QUERIED', 'ACCEPTED', 'REJECTED')",
+   "desc": "Records sent to the data office, whatever its verdict: the base of the acceptance rate."
+  },
+  {
+   "name": "accepted_records",
+   "type": "simple",
+   "measure": "record_count",
+   "filter": "submission_status = 'ACCEPTED'",
+   "desc": "Records the data office accepted, the cases that count as complete for the period."
+  },
+  {
+   "name": "data_office_acceptance_share",
+   "type": "ratio",
+   "numerator": "accepted_records",
+   "denominator": "submitted_records",
+   "desc": "Share of submitted records the data office accepted, by site and submission; the completeness the deduction rules test."
+  },
+  {
+   "name": "rejected_records",
+   "type": "simple",
+   "measure": "record_count",
+   "filter": "submission_status = 'REJECTED'",
+   "desc": "Records the data office rejected, which must be corrected and resubmitted before the correction window closes."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "national_case_level_activity_return_key_derived",
+   "type": "accuracy",
+   "selector": "activity_return_record_id,reporting_period_end_date,submission_sequence,encounter_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "activity_return_record_id equals CLR- plus reporting_period_end_date as yyyymmdd, the two-digit submission_sequence and the 11 digits of encounter_id, so each case appears once per submission."
+  },
+  {
+   "id": "national_case_level_activity_return_complete_against_coding",
+   "type": "accuracy",
+   "selector": "reporting_period_end_date,organisation_id,submission_sequence,coded_episode_id,discharge_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "In each site's latest submission for a period, every billable episode with a final DP305 version and a discharge date in the period appears exactly once, and discharge_date falls inside the period, so no discharged case is missing."
+  }
+ ],
+ "ai_instructions": "Read one reporting_period_end_date and, for the return in force, each site's latest submission_sequence; never add submissions together. birth_year and discharge_disposition are personal and health data: answer with counts by site, status, admission method and period, suppress counts by residence area below small_cell_threshold (default 10), and never list a case.",
+ "ai_questions": "How many cases did each site report in the latest submission of the 2025 return, and how many did the data office reject? | What share of submitted records did the data office accept at each site, by submission sequence? | How many records of the open reporting period are still DRAFT or VALIDATED at each site?",
+ "ai_synonyms": "Case-Level Activity Return; National DRG Case Return; Hospital Case Data Return; Activity Dataset Submission"
+}

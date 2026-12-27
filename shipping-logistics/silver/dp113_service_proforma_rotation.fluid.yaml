@@ -1,0 +1,879 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP113 | Liner Network, Booking and Equipment
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.network-planning.proforma-call.v1 -> Databricks Unity Catalog sl_silver.liner_network.service_proforma_rotation (Delta)
+# Lineage   : Network planning system, DP097, DP127, DP399 -> DP113 -> network design, berth window negotiation and transit times sold to customers (no product reads it yet)
+# Grain     : One row per call position in one version of a liner service's proforma rotation (service, proforma version and call sequence), every version kept
+# Standards : DCSA Operational Vessel Schedules 3.0; UN/LOCODE
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_liner_network.service_proforma_rotation_v1
+name: Service Proforma Rotation
+description: 'The design schedule of each liner service, version by version: one row per call in the proforma rotation,
+  with the port and terminal, the weekly berth window (day and local time) and whether the terminal has agreed it,
+  the planned port stay, and the sea time and distance to the next call. Network design, berth window talks with
+  terminals, the transit times sold to customers and the number of ships a loop needs are planned on it.'
+domain: Liner Network, Booking and Equipment
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- liner-network
+- class-internal
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp113
+  taxonomy-domain: liner_network
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: sl-liner
+  business-value: Without the proforma by version the line cannot show which berth windows terminals agreed, why
+    a loop needs the ships it has, or which rotation change moved a transit time customers were sold.
+  grain: One row per call position in one version of a liner service's proforma rotation (service, proforma version
+    and call sequence), every version kept
+  consumers: liner-network-planners, terminal-planners, capacity-and-yield-managers, customer-service-agents, ai-agents
+  generated-by: industry-models
+  standards: DCSA Operational Vessel Schedules 3.0; UN/LOCODE
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-liner
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-liner'
+    oncall: sl-liner-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Liner Network, Booking and Equipment
+    subdomain: Network, Schedules and Slots
+    businessCapability: proforma port rotations of the line's services, version by version
+    valueStream: Commercial
+exposes:
+- exposeId: service_proforma_rotation
+  title: Service Proforma Rotation
+  description: 'Without the proforma by version the line cannot show which berth windows terminals agreed, why a
+    loop needs the ships it has, or which rotation change moved a transit time customers were sold. Grain: One row
+    per call position in one version of a liner service''s proforma rotation (service, proforma version and call
+    sequence), every version kept'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - liner-network
+  - class-internal
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: liner_network
+      table: service_proforma_rotation
+      region: eu-central-1
+      partitionBy: &id001
+      - proforma_valid_from_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: proforma_rotation_id
+      type: STRING
+      required: true
+      description: 'Group surrogate key of one call position in one proforma version: the service''s digits, the
+        version and the call sequence'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Proforma Rotation ID
+      businessDefinition: The one reference for a contracted call slot, so berth window agreements and transit-time
+        quotes point at one version of one call, not at a port name.
+      validationRules:
+      - type: regex
+        constraint: ^PFR-[0-9]{4}-[0-9]{3}-[0-9]{2}$
+        message: Value must match pattern ^PFR-[0-9]{4}-[0-9]{3}-[0-9]{2}$
+      tags:
+      - primary-key
+      labels:
+        example: PFR-0041-003-07
+        synonyms: proforma call id; rotation key
+    - name: service_id
+      type: STRING
+      required: true
+      description: Liner service the rotation belongs to, from the Liner Service Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Service ID
+      businessDefinition: Groups the calls into the loop the ships sail; the service register holds the current
+        frequency and ship count, this product every version's calls.
+      validationRules:
+      - type: regex
+        constraint: ^SVC-[0-9]{4}$
+        message: Value must match pattern ^SVC-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: SVC-0041
+        synonyms: service; loop
+        references: silver.sl_liner_network.liner_service_register_v1.service_id
+    - name: proforma_version_number
+      type: INTEGER
+      required: true
+      description: Version of the service's proforma, counted from 1 and raised at each change of ports, call order,
+        berth windows or ship count
+      sensitivity: internal
+      businessName: Proforma Version Number
+      businessDefinition: Keeps each rotation change apart, so the windows and transit times in force on a date
+        can be found and network changes compared before and after.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Proforma versions start at 1
+      labels:
+        example: '3'
+        synonyms: proforma version; rotation version
+    - name: proforma_valid_from_date
+      type: DATE
+      required: true
+      description: First date the proforma version applies to sailings, as the network planning system sets it;
+        the as-of date and the partition key
+      sensitivity: internal
+      businessName: Proforma Valid From Date
+      businessDefinition: Dates each version, so voyages are read against the proforma in force when they sailed
+        and network changes are compared by season.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-05'
+        synonyms: valid from; proforma start date; as of date
+    - name: proforma_valid_to_date
+      type: DATE
+      required: false
+      description: Last date the proforma version applies to sailings; null while it is the current or a future
+        version
+      sensitivity: internal
+      businessName: Proforma Valid To Date
+      businessDefinition: Closes a version when the next one starts, so two versions never apply to the same sailing.
+      labels:
+        example: '2027-03-28'
+        synonyms: valid to; proforma end date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: 'True on the rows of the version in force today: valid from on or before today and not yet closed'
+      sensitivity: internal
+      businessName: Current Version Flag
+      businessDefinition: Lets readers take today's rotation without date logic; planning views and counts of calls
+        and agreed windows read current rows only.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; in force
+    - name: call_sequence
+      type: INTEGER
+      required: true
+      description: Position of the call in the proforma round voyage, counted from the proforma's first call
+      sensitivity: internal
+      businessName: Call Sequence
+      businessDefinition: Orders the calls of the loop, so port pairs, transit times and the leg back to the first
+        call are read in sailing order.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Call sequence starts at 1
+      labels:
+        example: '7'
+        synonyms: call order; port sequence
+    - name: location_id
+      type: STRING
+      required: true
+      description: Port of the call, from the Location Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Location ID
+      businessDefinition: Names the port the loop calls, so a service's port coverage and the port pairs offered
+        to customers are read from the rotation.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{6}$
+        message: Value must match pattern ^LOC-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000412
+        synonyms: port; port of call
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: unlocode
+      type: STRING
+      required: true
+      description: UN/LOCODE of the port of call, copied from the Location Register as a plain attribute
+      sensitivity: none
+      businessName: Unlocode
+      businessDefinition: The code customers, partners and schedules quote for the port, so rotations are read and
+        compared without a lookup.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}[A-Z2-9]{3}$
+        message: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$
+      tags:
+      - dimension
+      labels:
+        example: NLRTM
+        synonyms: port code; UN/LOCODE
+    - name: terminal_id
+      type: STRING
+      required: false
+      description: Terminal the call is planned at, from the Terminal Register; null while the port's terminal is
+        not yet chosen
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Terminal ID
+      businessDefinition: Berth windows are agreed terminal by terminal, so the rotation shows which terminal holds
+        each window and must work the call.
+      validationRules:
+      - type: regex
+        constraint: ^TRM-[0-9]{4}$
+        message: Value must match pattern ^TRM-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: TRM-0012
+        synonyms: terminal
+        references: bronze.sl_ports_terminals.terminal_register_v1.terminal_id
+    - name: berth_window_day_of_week
+      type: INTEGER
+      required: false
+      description: Day of the week the berth window opens, 1 Monday to 7 Sunday, in port local time; null while
+        no window is set
+      sensitivity: internal
+      businessName: Berth Window Day Of Week
+      businessDefinition: With the start time, the fixed weekly slot the ship is to berth in; a weekly loop must
+        hit it or the terminal's other services slip too.
+      validationRules:
+      - type: range
+        constraint: '>= 1 AND <= 7'
+        message: Day of week is 1 (Monday) to 7 (Sunday)
+      labels:
+        example: '1'
+        synonyms: berth day; window day
+    - name: berth_window_start_time_local
+      type: STRING
+      required: false
+      description: Port local time (HH:MM) the berth window opens on that day, as agreed with or proposed to the
+        terminal
+      sensitivity: internal
+      businessName: Berth Window Start Time Local
+      businessDefinition: Sets the planned berthing; with the port stay it gives the planned departure that the
+        next leg's sea time starts from.
+      validationRules:
+      - type: regex
+        constraint: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+        message: Value must match pattern ^([01][0-9]|2[0-3]):[0-5][0-9]$
+      labels:
+        example: 06:00
+        synonyms: berth time; window start
+    - name: berth_window_agreed_flag
+      type: BOOLEAN
+      required: true
+      description: True when the terminal has confirmed the berth window for this proforma version; false while
+        it is only proposed
+      sensitivity: internal
+      businessName: Berth Window Agreed Flag
+      businessDefinition: An unconfirmed window can be moved by the terminal at any time, so a service sold on windows
+        not yet agreed carries schedule risk.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: window agreed; window confirmed
+    - name: port_stay_hours
+      type: DECIMAL(10,2)
+      required: true
+      description: Planned hours from berthing to unberthing at the call in the proforma
+      sensitivity: internal
+      businessName: Port Stay Hours
+      businessDefinition: The time the terminal must work the call in; summed over a version with the sea legs it
+        gives the round voyage and so the ships the loop needs.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Port stay hours cannot be negative
+      labels:
+        example: '36.00'
+        synonyms: port stay; port time
+    - name: transit_to_next_call_hours
+      type: DECIMAL(10,2)
+      required: true
+      description: Planned hours from unberthing at this call to berthing at the next in sequence; from the last
+        call, back to the first
+      sensitivity: internal
+      businessName: Transit To Next Call Hours
+      businessDefinition: The sea time each leg is planned on; it sets the speed and fuel the loop needs and the
+        transit times sold between port pairs.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Transit hours cannot be negative
+      labels:
+        example: '52.50'
+        synonyms: sea time; transit hours
+    - name: distance_to_next_call_nm
+      type: DECIMAL(10,2)
+      required: false
+      description: Planned sea distance in nautical miles from this call to the next in sequence, by the route the
+        proforma assumes
+      sensitivity: internal
+      businessName: Distance To Next Call Nm
+      businessDefinition: With the sea time it gives each leg's planned speed, so slow steaming and fuel are planned
+        and a route change, such as a diversion, shows in miles.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Distance cannot be negative
+      labels:
+        example: '683.00'
+        synonyms: leg distance; distance to next port
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: service_proforma_rotation_key_unique
+        type: uniqueness
+        selector: proforma_rotation_id,service_id,proforma_version_number,call_sequence
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (proforma_rotation_id, service_id, proforma_version_number, call_sequence) must
+          be unique per record.
+      - id: service_proforma_rotation_required_complete
+        type: completeness
+        selector: service_id,proforma_version_number,proforma_valid_from_date,current_version_flag,call_sequence,location_id,unlocode,berth_window_agreed_flag,port_stay_hours,transit_to_next_call_hours
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: service_proforma_rotation_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: service_proforma_rotation_proforma_rotation_id_valid
+        type: valid_values
+        selector: proforma_rotation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PFR-[0-9]{4}-[0-9]{3}-[0-9]{2}$.
+      - id: service_proforma_rotation_service_id_valid
+        type: valid_values
+        selector: service_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SVC-[0-9]{4}$.
+      - id: service_proforma_rotation_location_id_valid
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{6}$.
+      - id: service_proforma_rotation_unlocode_valid
+        type: valid_values
+        selector: unlocode
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$.
+      - id: service_proforma_rotation_terminal_id_valid
+        type: valid_values
+        selector: terminal_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TRM-[0-9]{4}$.
+      - id: service_proforma_rotation_berth_window_start_time_local_valid
+        type: valid_values
+        selector: berth_window_start_time_local
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^([01][0-9]|2[0-3]):[0-5][0-9]$.
+      - id: service_proforma_rotation_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: service_proforma_rotation_service_id_ref
+        type: valid_values
+        selector: service_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null service_id must exist in Liner Service Register (DP097).
+      - id: service_proforma_rotation_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Location Register (DP399).
+      - id: service_proforma_rotation_terminal_id_ref
+        type: valid_values
+        selector: terminal_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null terminal_id must exist in Terminal Register (DP127).
+      - id: one_row_per_call_position
+        type: uniqueness
+        selector: service_id,proforma_version_number,call_sequence
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: service_id, proforma_version_number and call_sequence are unique together, so each version
+          holds each call position once.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-liner
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-liner-network-planners
+      - group:sl-terminal-planners
+      - group:sl-capacity-and-yield-managers
+      - group:sl-customer-service-agents
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-liner_network-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Proforma port rotations of the line's services, version by version within the Liner Network,
+        Booking and Equipment domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: service_proforma_rotation_semantic_model
+    description: 'Business semantics of Service Proforma Rotation (DP113) for analysts, BI tools and AI agents.
+      Grain: One row per call position in one version of a liner service''s proforma rotation (service, proforma
+      version and call sequence), every version kept Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: proforma_valid_from_date
+    entities:
+    - name: proforma_rotation_id
+      type: primary
+      expr: proforma_rotation_id
+      description: Primary key. One row per call position in one version of a liner service's proforma rotation
+        (service, proforma version and call sequence), every version kept
+    - name: service_id
+      type: foreign
+      expr: service_id
+      description: References Liner Service Register (DP097); joins to its primary entity of the same name. Liner
+        service the rotation belongs to, from the Liner Service Register
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Port of the
+        call, from the Location Register
+    - name: terminal_id
+      type: foreign
+      expr: terminal_id
+      description: References Terminal Register (DP127); joins to its primary entity of the same name. Terminal
+        the call is planned at, from the Terminal Register; null while the port's terminal is not yet chosen
+    dimensions:
+    - name: proforma_valid_from_date
+      type: time
+      expr: proforma_valid_from_date
+      description: First date the proforma version applies to sailings, as the network planning system sets it;
+        the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: 'True on the rows of the version in force today: valid from on or before today and not yet closed'
+    - name: unlocode
+      type: categorical
+      expr: unlocode
+      description: UN/LOCODE of the port of call, copied from the Location Register as a plain attribute
+    - name: berth_window_agreed_flag
+      type: categorical
+      expr: berth_window_agreed_flag
+      description: True when the terminal has confirmed the berth window for this proforma version; false while
+        it is only proposed
+    measures:
+    - name: proforma_call_count
+      description: Count of distinct proforma call positions in the selection.
+      agg: count_distinct
+      expr: proforma_rotation_id
+      createMetric: false
+      aggTimeDimension: proforma_valid_from_date
+    - name: service_count
+      description: Count of distinct services with proforma calls in the selection.
+      agg: count_distinct
+      expr: service_id
+      createMetric: false
+      aggTimeDimension: proforma_valid_from_date
+    - name: port_stay_hours_total
+      description: Planned port hours over the selected calls; add up within one proforma version only.
+      agg: sum
+      expr: port_stay_hours
+      createMetric: false
+      aggTimeDimension: proforma_valid_from_date
+    - name: sea_transit_hours_total
+      description: Planned sea hours over the selected legs; add up within one proforma version only.
+      agg: sum
+      expr: transit_to_next_call_hours
+      createMetric: false
+      aggTimeDimension: proforma_valid_from_date
+    - name: distance_nm_total
+      description: Planned sea distance over the selected legs; add up within one proforma version only.
+      agg: sum
+      expr: distance_to_next_call_nm
+      createMetric: false
+      aggTimeDimension: proforma_valid_from_date
+    metrics:
+    - name: current_proforma_call_count
+      description: Calls in the proformas in force today, the port coverage of the network.
+      type: simple
+      measure: proforma_call_count
+      filter: current_version_flag = true
+      owner: sl-liner
+    - name: agreed_window_call_count
+      description: Calls in today's proformas whose berth window the terminal has confirmed.
+      type: simple
+      measure: proforma_call_count
+      filter: current_version_flag = true AND berth_window_agreed_flag = true
+      owner: sl-liner
+    - name: agreed_berth_window_share
+      description: Share of calls in today's proformas with a berth window the terminal has confirmed; the rest
+        carry schedule risk.
+      type: ratio
+      numerator: agreed_window_call_count
+      denominator: current_proforma_call_count
+      owner: sl-liner
+    - name: current_round_voyage_port_hours
+      description: Planned hours alongside over today's rotations; read per service, the port time of one round
+        voyage.
+      type: simple
+      measure: port_stay_hours_total
+      filter: current_version_flag = true
+      owner: sl-liner
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per call position in one version of a liner service's proforma rotation (service, proforma
+        version and call sequence), every version kept
+      ai-instructions: One row per call position in one proforma version. Use current_version_flag = true for today's
+        rotation, or the version whose validity covers a sailing's date. Round voyage hours are port_stay_hours
+        plus transit_to_next_call_hours summed over one version's rows; never sum across versions. Berth windows
+        are in port local time, not UTC.
+      ai-example-questions: What is the current port rotation of service SVC-0041, with its berth windows? | Which
+        calls in today's proformas have berth windows the terminal has not yet agreed? | How did the planned round
+        voyage hours of service SVC-0041 change between proforma versions 2 and 3?
+      ai-synonyms: Proforma Schedule; Service Rotation; Proforma Rotation; Long-Term Schedule; Port Rotation
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp113_service_proforma_rotation.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-service-proforma-rotation
+  description: Continuously lands sl.network-planning.proforma-call.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table sl_silver.liner_network.service_proforma_rotation on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - service_proforma_rotation
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.network-planning.proforma-call.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/liner_network/dlq/service_proforma_rotation
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.network-planning.proforma-call.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-service-proforma-rotation-v1
+consumes:
+- productId: silver.sl_liner_network.liner_service_register_v1
+  exposeId: liner_service_register
+  versionConstraint: ^1.0.0
+  purpose: Column service_id is a foreign key into DP097, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: Column location_id is a foreign key into DP399, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_ports_terminals.terminal_register_v1
+  exposeId: terminal_register
+  versionConstraint: ^1.0.0
+  purpose: Column terminal_id is a foreign key into DP127, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: silver.sl_liner_network.liner_service_register_v1
+    exposeId: liner_service_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_ports_terminals.terminal_register_v1
+    exposeId: terminal_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Network planning system (proforma rotations by version over Redpanda, merged on proforma_rotation_id),
+      joined to the Liner Service, Terminal and Location registers
+    taxonomy-lineage: Network planning system, DP097, DP127, DP399 -> DP113 -> network design, berth window negotiation
+      and transit times sold to customers (no product reads it yet)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-liner
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp113_service_proforma_rotation.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp113_service_proforma_rotation.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-liner-network-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-terminal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-capacity-and-yield-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customer-service-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-liner_network-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: service_proforma_rotation
+    rules:
+    - id: one_current_version_per_service
+      type: accuracy
+      selector: service_id,proforma_version_number,current_version_flag,proforma_valid_from_date,proforma_valid_to_date
+      threshold: 1.0
+      operator: '>='
+      severity: warn
+      description: Each active service has one version with current_version_flag true, and the validity periods
+        of its versions do not overlap.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: service_id (STRING), current_version_flag
+        (BOOLEAN), proforma_valid_from_date (DATE), proforma_valid_to_date (DATE)'

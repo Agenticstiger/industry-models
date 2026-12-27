@@ -1,0 +1,408 @@
+{
+ "ref": "DP300",
+ "name": "Barge Voyage Performance Daily",
+ "layer": "gold",
+ "schema_name": "rail_intermodal",
+ "table": "barge_voyage_performance_daily",
+ "domain": "Rail, Intermodal and Inland Waterways",
+ "domain_code": "rail_intermodal",
+ "subdomain": "Inland Waterways",
+ "capability": "splitting each barge's day into sailing, terminal waiting and terminal work",
+ "value_stream": "Operations",
+ "owner_team": "sl-intermodal",
+ "grain": "One row per barge or pushed convoy (keyed on the lead vessel's ENI) per UTC calendar day on which it worked a group barge voyage or call, plus every day of the barges the group owns or has chartered in for a period; natural key (eni, operating_date)",
+ "description": "Daily performance of each barge or convoy on the group's inland waterway services: how its 24 hours split between sailing, waiting at terminals and working at terminals, the calls it made, the voyages it completed with their hours, TEU and tonnes against TEU capacity, and the lowest observed water level at the voyage's critical gauge. Built daily from the barge voyage, terminal call and River Information Services gauge records, it is the round-time and waiting evidence for barge call planning.",
+ "business_value": "Without it the barge desk sees waiting only call by call and fill only voyage by voyage, so it cannot show how much of each barge's day is lost queuing at deep-sea terminals or what low water costs in TEU per barge-day, and call planning stays anecdotal.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "inland-waterway-operators",
+  "rail-and-intermodal-planners",
+  "terminal-planners",
+  "port-operations-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "Directive (EU) 2016/1629 (ENI)",
+  "Directive 2005/44/EC as amended by Directive (EU) 2025/2482",
+  "ES-RIS (CESNI)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived daily by dbt from the Barge Voyage Register, the Barge Terminal Call Register, the Inland Waterway Fairway and Water Level Record and the Inland Vessel Register)",
+ "taxonomy_lineage": "Barge operations system, barge call planning platform and RIS gauge feeds -> DP276, DP277, DP285, DP286 -> DP300 -> barge terminal call, hinterland timing and low-water planning use case",
+ "sectors": [
+  "rail-intermodal"
+ ],
+ "derived": true,
+ "build_schedule": "40 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that lays one row per lead vessel and UTC day and rebuilds the last seven days to take late call and voyage times. It clips each DP285 call to the day (arrival to start of work is waiting, start of work to departure is working), counts DP286 voyage time outside calls as underway, books each COMPLETED voyage on its arrival day and reads the lowest OBSERVED DP277 level of the day at the voyage's critical gauge, the gauge of its DP286 departure gauge reading.",
+ "consumes": [
+  [
+   "DP286",
+   "Voyages of each lead vessel with departure and arrival times, status, loaded TEU, TEU capacity, cargo tonnes and the departure gauge reading that names the critical gauge."
+  ],
+  [
+   "DP285",
+   "Terminal calls with actual arrival, start of work and departure: waiting and working hours and the call count of each day."
+  ],
+  [
+   "DP277",
+   "Observed water levels at the critical gauge DP286 names for the voyage (through departure_gauge_observation_id), for the day's governing level."
+  ],
+  [
+   "DP276",
+   "The barge's relationship to the group, which sets the controlled fleet that also gets a row on idle days."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "barge_voyage_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^BVD-[0-9]{8}-[0-9]{8}$",
+   "desc": "Group surrogate of one barge-day: BVD, the eight-digit ENI of the lead vessel and the UTC date as YYYYMMDD, so a rebuild keeps the same key",
+   "bd": "Lets the barge desk and terminal planners point at exactly one barge on one day, so a day's waiting or TEU is never counted twice when late call times rebuild the row.",
+   "example": "BVD-09004127-20261205",
+   "syn": "barge day key; barge-day id"
+  },
+  {
+   "name": "eni",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP276.eni",
+   "sens": "none",
+   "semanticType": "identifier",
+   "regex": "^[0-9]{8}$",
+   "desc": "Inland Vessel Register (DP276) key (ENI) of the barge, or of the lead vessel (barge or pusher) of the convoy, that the day describes",
+   "bd": "Names the vessel whose day is split into sailing, waiting and working, so fleet productivity is compared barge by barge and a convoy counts once under its lead unit.",
+   "example": "09004127",
+   "syn": "European Vessel Identification Number; ENI; barge"
+  },
+  {
+   "name": "operating_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "UTC calendar day the row describes; hours and calls are clipped to it and completed voyages booked on it; the partition key",
+   "bd": "Puts each barge's time, calls and deliveries on one day, so waiting and TEU per barge-day can be compared week on week and against the prior year.",
+   "example": "2026-12-05",
+   "syn": "barge day; operating day; day date"
+  },
+  {
+   "name": "barge_voyage_id",
+   "type": "STRING",
+   "fk": "DP286.barge_voyage_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^BVG-[0-9]{8}$",
+   "desc": "Barge Voyage Register (DP286) key of the voyage the barge spent most of the day on; null on a day with no voyage or call",
+   "bd": "Ties the day to its voyage's origin, destination, operator, declared draught and low-water surcharge, so a slow or part-loaded day is explained by the voyage it belongs to.",
+   "example": "BVG-00412771",
+   "syn": "barge voyage; voyage round"
+  },
+  {
+   "name": "group_relationship_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OWNED",
+    "BAREBOAT_IN",
+    "TIME_CHARTER_IN",
+    "VOYAGE_CHARTER_IN"
+   ],
+   "desc": "Relationship of the barge to the group on the day, from the Inland Vessel Register (DP276) when the day was built; a barge it shows as THIRD_PARTY but on a group voyage is VOYAGE_CHARTER_IN",
+   "bd": "OWNED, BAREBOAT_IN and TIME_CHARTER_IN barges are the controlled fleet and get a row every day, idle or not; VOYAGE_CHARTER_IN (spot) barges appear only on voyage days, so fleet TEU per barge-day reads the first three.",
+   "example": "TIME_CHARTER_IN",
+   "syn": "fleet relationship; control basis"
+  },
+  {
+   "name": "on_voyage_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Hours in one day lie between 0 and 24",
+   "desc": "Hours of the day the barge was on a group voyage or at a terminal call: underway_hours plus terminal_waiting_hours plus terminal_working_hours; 24 minus it is idle time",
+   "bd": "The barge's working day: the denominator of the waiting share, and against 24 hours the asset use of the controlled fleet; the rest is laid-up, unfixed or waiting-for-cargo time.",
+   "example": "21.50",
+   "syn": "voyage hours; active hours"
+  },
+  {
+   "name": "underway_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Hours in one day lie between 0 and 24",
+   "desc": "Hours of the day inside a DP286 voyage (departure to arrival) and outside any terminal call: sailing plus lock passages, lock waits and fairway stops, which this product does not split",
+   "bd": "Time spent moving cargo between terminals; lock and berth slot waits stay inside it (DP290 waiting_min holds them per slot), so a rise is checked against lock waits and water levels first.",
+   "example": "12.25",
+   "syn": "sailing hours; underway time"
+  },
+  {
+   "name": "terminal_waiting_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Hours in one day lie between 0 and 24",
+   "desc": "Hours of the day between actual arrival and start of work on the barge's terminal calls (DP285), clipped to the day",
+   "bd": "The queue time at sea and inland terminals that call planning targets: each hour cut here frees barge capacity without chartering another barge.",
+   "example": "5.75",
+   "syn": "terminal waiting time; queue hours"
+  },
+  {
+   "name": "terminal_working_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Hours in one day lie between 0 and 24",
+   "desc": "Hours of the day between start of work and departure on the barge's terminal calls (DP285), clipped to the day",
+   "bd": "Time the terminals spent handling the barge; read with the call register's moves it shows whether a long stay was slow work or simply a large call.",
+   "example": "3.50",
+   "syn": "terminal handling time; working hours"
+  },
+  {
+   "name": "terminal_call_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Call counts are never negative",
+   "desc": "Terminal calls (DP285) of the barge whose actual arrival falls in the day",
+   "bd": "The calls behind the waiting figure: waiting hours per call is the call-planning KPI, and a barge visiting many terminals in one port day shows a rotation to consolidate.",
+   "example": "4",
+   "syn": "barge calls; terminal calls"
+  },
+  {
+   "name": "completed_voyage_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Voyage counts are never negative",
+   "desc": "Voyages of the barge (DP286, status COMPLETED) whose arrival falls in the day; usually 0 or 1",
+   "bd": "Counts the rounds finished, the denominator of average voyage time; a barge completing fewer rounds a month than planned is losing time somewhere in its day split.",
+   "example": "1",
+   "syn": "voyages completed; rounds completed"
+  },
+  {
+   "name": "completed_voyage_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Voyage hours are never negative",
+   "desc": "Departure-to-arrival hours of the voyages completed in the day, as DP286 times them; 0 when none completed",
+   "bd": "Round time booked on the day the voyage ends: divided by completed voyages it is the average voyage time barge operators steer the rotation on.",
+   "example": "31.75",
+   "syn": "round time; voyage duration hours"
+  },
+  {
+   "name": "completed_loaded_teu",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "TEU cannot be negative",
+   "desc": "TEU loaded on the voyages completed in the day, for the whole convoy, from DP286 loaded_teu; 0 when none completed or on tank voyages",
+   "bd": "Containers delivered by the barge: per barge-day it is the fleet productivity the use case is proven on, and against capacity the fill of completed voyages.",
+   "example": "146.00",
+   "syn": "TEU delivered; TEU carried"
+  },
+  {
+   "name": "completed_capacity_teu",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "TEU capacity cannot be negative",
+   "desc": "TEU capacity of the voyages completed in the day, for the whole convoy, from DP286 capacity_teu; 0 when none completed or on tank voyages",
+   "bd": "Slots the barge offered on the voyages it finished: the denominator of fill, so low-water days show as capacity sailed empty rather than as lost voyages.",
+   "example": "208.00",
+   "syn": "TEU capacity offered; slot capacity"
+  },
+  {
+   "name": "completed_cargo_t",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Cargo cannot be negative",
+   "desc": "Cargo tonnes carried on the voyages completed in the day, for the whole convoy, from DP286 cargo_t; 0 when none completed",
+   "bd": "Tonnes delivered: the billing and reporting base for tank and bulk barges that carry no TEU, and the load the declared draught had to carry.",
+   "example": "1820.50",
+   "syn": "tonnes delivered; cargo tonnes"
+  },
+  {
+   "name": "governing_gauge_level_cm",
+   "type": "DECIMAL(7,1)",
+   "sens": "none",
+   "desc": "Lowest OBSERVED water level valid in the day, in cm against the gauge datum, at the critical gauge DP286 names for the row's voyage (the gauge of its departure reading); null when idle or no gauge is named",
+   "bd": "The river the barge sailed against that day, at the same gauge the surcharge and draught check use: low readings explain part-loaded voyages, so fill is read against water level first.",
+   "example": "118.0",
+   "syn": "gauge level; water level; governing gauge"
+  }
+ ],
+ "partition_by": [
+  "operating_date"
+ ],
+ "unique": [
+  "barge_voyage_day_id",
+  "eni",
+  "operating_date"
+ ],
+ "measures": [
+  {
+   "name": "barge_day_count",
+   "agg": "count_distinct",
+   "expr": "barge_voyage_day_id",
+   "desc": "Barge-days in the selection, one per lead vessel per day; the denominator of TEU per barge-day."
+  },
+  {
+   "name": "barge_count",
+   "agg": "count_distinct",
+   "expr": "eni",
+   "desc": "Distinct barges or convoy lead vessels in the selection."
+  },
+  {
+   "name": "on_voyage_hours_total",
+   "agg": "sum",
+   "expr": "on_voyage_hours",
+   "desc": "Hours on voyage or at terminal calls across the selected barge-days."
+  },
+  {
+   "name": "underway_hours_total",
+   "agg": "sum",
+   "expr": "underway_hours",
+   "desc": "Hours underway between terminals across the selected barge-days, lock and fairway stops included."
+  },
+  {
+   "name": "terminal_waiting_hours_total",
+   "agg": "sum",
+   "expr": "terminal_waiting_hours",
+   "desc": "Hours waited from arrival to start of work at terminals across the selected barge-days."
+  },
+  {
+   "name": "terminal_working_hours_total",
+   "agg": "sum",
+   "expr": "terminal_working_hours",
+   "desc": "Hours worked at terminals from start of work to departure across the selected barge-days."
+  },
+  {
+   "name": "terminal_calls",
+   "agg": "sum",
+   "expr": "terminal_call_count",
+   "desc": "Terminal calls arriving on the selected barge-days."
+  },
+  {
+   "name": "voyages_completed",
+   "agg": "sum",
+   "expr": "completed_voyage_count",
+   "desc": "Voyages completed on the selected barge-days, each counted on its arrival day."
+  },
+  {
+   "name": "completed_voyage_hours_total",
+   "agg": "sum",
+   "expr": "completed_voyage_hours",
+   "desc": "Departure-to-arrival hours of the voyages completed on the selected barge-days."
+  },
+  {
+   "name": "teu_delivered",
+   "agg": "sum",
+   "expr": "completed_loaded_teu",
+   "desc": "TEU loaded on the voyages completed on the selected barge-days."
+  },
+  {
+   "name": "teu_capacity_completed",
+   "agg": "sum",
+   "expr": "completed_capacity_teu",
+   "desc": "TEU capacity offered on the voyages completed on the selected barge-days."
+  },
+  {
+   "name": "cargo_t_delivered",
+   "agg": "sum",
+   "expr": "completed_cargo_t",
+   "desc": "Cargo tonnes carried on the voyages completed on the selected barge-days."
+  },
+  {
+   "name": "lowest_gauge_level_cm",
+   "agg": "min",
+   "expr": "governing_gauge_level_cm",
+   "desc": "Lowest governing gauge level in the selection; compare only rows read at the same gauge, since gauges have different datums."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "waiting_hours_per_terminal_call",
+   "type": "ratio",
+   "numerator": "terminal_waiting_hours_total",
+   "denominator": "terminal_calls",
+   "desc": "Hours waited from arrival to start of work per terminal call, by barge, relationship and month; the call-planning proof read against the prior year."
+  },
+  {
+   "name": "waiting_share_of_voyage_time",
+   "type": "ratio",
+   "numerator": "terminal_waiting_hours_total",
+   "denominator": "on_voyage_hours_total",
+   "desc": "Share of the barges' working hours spent waiting at terminals rather than sailing or being worked; the split the call planning business case rests on."
+  },
+  {
+   "name": "average_voyage_hours",
+   "type": "ratio",
+   "numerator": "completed_voyage_hours_total",
+   "denominator": "voyages_completed",
+   "desc": "Average departure-to-arrival hours of completed voyages, a ratio of totals; the round time barge operators steer the rotation on."
+  },
+  {
+   "name": "teu_per_barge_day",
+   "type": "ratio",
+   "numerator": "teu_delivered",
+   "denominator": "barge_day_count",
+   "desc": "TEU delivered per barge-day; read on OWNED, BAREBOAT_IN and TIME_CHARTER_IN rows for fleet productivity, since spot barges have rows only on voyage days."
+  },
+  {
+   "name": "completed_voyage_teu_fill",
+   "type": "ratio",
+   "numerator": "teu_delivered",
+   "denominator": "teu_capacity_completed",
+   "desc": "TEU loaded over TEU capacity on completed voyages, by arrival day; read against the governing gauge level to see what low water takes away."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "barge_day_hours_add_up",
+   "type": "accuracy",
+   "selector": "on_voyage_hours,underway_hours,terminal_waiting_hours,terminal_working_hours",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "on_voyage_hours equals underway_hours plus terminal_waiting_hours plus terminal_working_hours within 0.01 hours and is at most 24; a gap means two calls overlapped or a call fell outside its voyage."
+  },
+  {
+   "id": "barge_day_teu_reconciles_to_voyages",
+   "type": "accuracy",
+   "selector": "operating_date,completed_loaded_teu",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "Summed by day, completed_loaded_teu equals DP286 loaded_teu of COMPLETED voyages arriving that day within 1 per cent; a larger gap means a voyage was booked to no barge-day or to two.",
+   "tags": [
+    "reconciliation"
+   ]
+  }
+ ],
+ "ai_instructions": "One row per lead vessel and UTC day. Never average ratios across rows: waiting per call is sum(terminal_waiting_hours)/sum(terminal_call_count), voyage time sum(completed_voyage_hours)/sum(completed_voyage_count). Completed-voyage TEU, capacity and tonnes sit on the arrival day only. Read TEU per barge-day on controlled rows, not VOYAGE_CHARTER_IN. Compare gauge levels at one gauge only.",
+ "ai_questions": "Which barges waited the most hours per terminal call in November 2026? | What was TEU per barge-day for the time-chartered barges last month against the same month of 2025? | How did completed-voyage TEU fill change on days when the governing gauge level was lowest?",
+ "ai_synonyms": "Barge Day Performance; Barge Round Time; Barge Waiting Time; Inland Barge Productivity"
+}

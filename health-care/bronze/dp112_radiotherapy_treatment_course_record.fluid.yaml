@@ -1,0 +1,849 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP112 | Clinical Records and Care
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.radiotherapy.course.v1 -> Databricks Unity Catalog hc_bronze.clinical.radiotherapy_treatment_course_record (Delta)
+# Lineage   : Oncology radiotherapy information system -> DP112 -> DP111; also read by DP044
+# Grain     : One row per version of a prescribed radiotherapy course, with intent, target site, prescribed and delivered dose and fractions, start, end and interruptions, as committed by CDC from the oncology information system.
+# Standards : DICOM; SNOMED CT; Directive 2013/59/Euratom Article 56; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_clinical.radiotherapy_treatment_course_record_v1
+name: Radiotherapy Treatment Course Record
+description: 'Each version of a prescribed radiotherapy course held in the oncology information system: the treatment
+  intent, the target body site, the dose prescribed and delivered in gray, fractions prescribed and delivered, interruptions,
+  and the start and end dates. It holds no plan geometry, image or dose-volume data, which stay in the planning
+  system and DICOM objects. Medical physics and dose reporting rely on it for the individually planned exposure
+  record; the pack keeps dose records 30 years.'
+domain: Clinical Records and Care
+tags:
+- health-care
+- bronze
+- source-aligned
+- clinical
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp112
+  taxonomy-domain: clinical
+  industry: health-care
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P30Y
+  owner-team: hc-clinical-records
+  business-value: Without one course record per patient, a course stopped short or interrupted looks complete, and
+    nobody can check the dose a patient received against the dose prescribed, the record the radiation protection
+    rules require to be kept.
+  grain: One row per version of a prescribed radiotherapy course, with intent, target site, prescribed and delivered
+    dose and fractions, start, end and interruptions, as committed by CDC from the oncology information system.
+  consumers: clinicians, medical-physics-experts, regulatory-reporting
+  generated-by: industry-models
+  standards: DICOM; SNOMED CT; Directive 2013/59/Euratom Article 56; Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-clinical-records
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-clinical-records'
+    oncall: hc-clinical-records-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Records and Care
+    subdomain: Primary, Chronic and Specialist Care
+    businessCapability: record of each radiotherapy course, its intent, dose and fractions delivered
+    valueStream: Deliver Safe Care
+exposes:
+- exposeId: radiotherapy_treatment_course_record
+  title: Radiotherapy Treatment Course Record
+  description: 'Without one course record per patient, a course stopped short or interrupted looks complete, and
+    nobody can check the dose a patient received against the dose prescribed, the record the radiation protection
+    rules require to be kept. Grain: One row per version of a prescribed radiotherapy course, with intent, target
+    site, prescribed and delivered dose and fractions, start, end and interruptions, as committed by CDC from the
+    oncology information system.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - clinical
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P30Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: clinical
+      table: radiotherapy_treatment_course_record
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: radiotherapy_course_id
+      type: STRING
+      required: true
+      description: Identifier of one radiotherapy course, set when the oncology system first records it and kept
+        through every version; owned by this product
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Radiotherapy Course ID
+      businessDefinition: 'Counts courses, not versions: current_version_flag picks each course''s latest version,
+        so a course revised five times counts once.'
+      validationRules:
+      - type: regex
+        constraint: ^RTC-[0-9]{10}$
+        message: Value must match pattern ^RTC-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: RTC-0004417231
+        synonyms: radiotherapy course id; RT course id
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient receiving the course
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Lets clinical and physics teams find the course for a person; on any row it reveals cancer
+        treatment, so it never reaches analysts in clear.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient number; enterprise patient id
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: treating_location_id
+      type: STRING
+      required: false
+      description: Care Location Register (DP001) key of the radiotherapy unit that delivers the course
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Treating Location ID
+      businessDefinition: Shows which unit treats the patient, so slot capacity and waiting for treatment can be
+        planned by unit.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: LOC-0030417
+        synonyms: treating unit; radiotherapy unit
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: treatment_intent
+      type: STRING
+      required: true
+      description: 'Intent of the course as the oncology system records it, in the list DP155 Systemic Anti-Cancer
+        Therapy Cycle Records uses: CURATIVE (radical treatment, including prophylactic irradiation given with curative
+        aim), ADJUVANT (after surgery), NEOADJUVANT (before surgery) or PALLIATIVE (symptom control or prolonging
+        life)'
+      sensitivity: phi
+      businessName: Treatment Intent
+      businessDefinition: Intent sets the expected outcome of the course, so curative and palliative courses are
+        reported and reviewed apart, and radiotherapy and systemic therapy read one intent list across a cancer
+        pathway.
+      validationRules:
+      - type: enum
+        constraint: CURATIVE,ADJUVANT,NEOADJUVANT,PALLIATIVE
+        message: 'Value must be one of: CURATIVE, ADJUVANT, NEOADJUVANT, PALLIATIVE'
+      tags:
+      - dimension
+      labels:
+        example: CURATIVE
+        synonyms: treatment intent; intent of treatment
+    - name: target_body_site_code
+      type: STRING
+      required: false
+      description: SNOMED CT body structure code of the anatomical site the course irradiates, one code per course
+      sensitivity: phi
+      businessName: Target Body Site Code
+      businessDefinition: The site treated is the first thing a reviewer checks against the referral and the cancer
+        registry, and courses are grouped by site in reporting.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{6,18}$
+        message: Value must match pattern ^[0-9]{6,18}$
+      labels:
+        example: '999011100'
+        synonyms: target site; treatment site
+    - name: prescribed_dose_gy
+      type: DECIMAL(7,2)
+      required: false
+      description: Total dose prescribed for the course in gray (UCUM Gy) at the prescription point, as the treatment
+        plan states it
+      sensitivity: phi
+      businessName: Prescribed Dose Gy
+      businessDefinition: Delivered dose is judged against this prescription; a gap between the two is what the
+        physics team reviews after the course.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Prescribed dose cannot be negative
+      labels:
+        example: '50.00'
+        synonyms: prescribed dose; planned dose
+    - name: delivered_dose_gy
+      type: DECIMAL(7,2)
+      required: false
+      description: Total dose delivered to date in gray (UCUM Gy), summed from the recorded fraction doses; equals
+        the prescribed dose when the course completes as planned
+      sensitivity: phi
+      businessName: Delivered Dose Gy
+      businessDefinition: The dose the patient has actually received, which the radiation dose record must keep
+        for the life of the patient record.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Delivered dose cannot be negative
+      labels:
+        example: '46.00'
+        synonyms: delivered dose; dose given
+    - name: prescribed_fractions
+      type: INTEGER
+      required: true
+      description: Number of fractions prescribed for the course, each a single session of the planned dose
+      sensitivity: phi
+      businessName: Prescribed Fractions
+      businessDefinition: Fractions spread the dose; a course that ends with fewer fractions delivered than prescribed
+        is an incomplete treatment.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: A course has at least one fraction
+      labels:
+        example: '20'
+        synonyms: prescribed fractions; planned fractions
+    - name: delivered_fractions
+      type: INTEGER
+      required: true
+      description: Number of fractions recorded as delivered to date, counted from the treatment record of each
+        session
+      sensitivity: phi
+      businessName: Delivered Fractions
+      businessDefinition: Counts the treatment actually given; compared with the prescribed fractions to find courses
+        delivered short or still running.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Delivered fractions cannot be negative
+      labels:
+        example: '18'
+        synonyms: fractions given; delivered sessions
+    - name: interruption_count
+      type: INTEGER
+      required: true
+      description: 'Number of treatment interruptions recorded on the course: breaks in delivery, not planned breaks
+        in the schedule'
+      sensitivity: phi
+      businessName: Interruption Count
+      businessDefinition: Each interruption extends the course and needs a recorded reason, so courses with any
+        interruption are reviewed.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Interruption count cannot be negative
+      labels:
+        example: '1'
+        synonyms: interruptions; treatment breaks
+    - name: course_start_date
+      type: DATE
+      required: true
+      description: Date of the first fraction delivered, or the planned start until delivery begins, on the health
+        system's local calendar day
+      sensitivity: internal
+      businessName: Course Start Date
+      businessDefinition: Starts the clock for the cancer waiting-time standards and for the course length measure.
+      labels:
+        example: '2026-10-12'
+        synonyms: start date; first fraction date
+    - name: course_end_date
+      type: DATE
+      required: false
+      description: Date of the last fraction delivered, or the date the course was stopped early; null while the
+        course is open
+      sensitivity: internal
+      businessName: Course End Date
+      businessDefinition: A null end date means the course is still being treated; a set date closes it for the
+        open-course count.
+      labels:
+        example: '2026-11-14'
+        synonyms: end date; last fraction date
+    - name: change_type
+      type: STRING
+      required: true
+      description: 'CDC operation the oncology system emitted: INSERT for a course''s first version, UPDATE for
+        each later version, DELETE when a version is retracted'
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: Rebuilds a course's history on any date; a DELETE only retracts a version filed against
+        the wrong patient.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the version was committed in the oncology system
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Dates each version against the course's delivery, so a dose change can be tied to the
+        day it was recorded.
+      labels:
+        example: '2026-11-14T16:20:44Z'
+        synonyms: version time; source commit time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) the version was committed; the as-of date of the version and the partition
+        key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: 'Answers which course version held on a given day: take each course''s latest version
+        on or before it.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-14'
+        synonyms: as of date; version date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each radiotherapy_course_id that is not a DELETE; the landing job
+        sets it false on every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for courses as they stand: without it a course revised four times counts four
+        times.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest version
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: radiotherapy_treatment_course_record_key_unique
+        type: uniqueness
+        selector: radiotherapy_course_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (radiotherapy_course_id, changed_at) must be unique per record.
+      - id: radiotherapy_treatment_course_record_required_complete
+        type: completeness
+        selector: patient_id,treatment_intent,prescribed_fractions,delivered_fractions,interruption_count,course_start_date,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: radiotherapy_treatment_course_record_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: radiotherapy_treatment_course_record_radiotherapy_course_id_valid
+        type: valid_values
+        selector: radiotherapy_course_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RTC-[0-9]{10}$.
+      - id: radiotherapy_treatment_course_record_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: radiotherapy_treatment_course_record_treating_location_id_valid
+        type: valid_values
+        selector: treating_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: radiotherapy_treatment_course_record_treatment_intent_valid
+        type: valid_values
+        selector: treatment_intent
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CURATIVE, ADJUVANT, NEOADJUVANT, PALLIATIVE.'
+      - id: radiotherapy_treatment_course_record_target_body_site_code_valid
+        type: valid_values
+        selector: target_body_site_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{6,18}$.
+      - id: radiotherapy_treatment_course_record_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: radiotherapy_treatment_course_record_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: radiotherapy_treatment_course_record_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: radiotherapy_treatment_course_record_treating_location_id_ref
+        type: valid_values
+        selector: treating_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null treating_location_id must exist in Care Location Register (DP001).
+      - id: radiotherapy_delivered_within_prescription
+        type: accuracy
+        selector: delivered_fractions,prescribed_fractions,delivered_dose_gy,prescribed_dose_gy
+        threshold: 0.99
+        operator: '>='
+        severity: warn
+        description: Delivered fractions and dose do not exceed the prescription on current versions; any excess
+          is sent to the medical physics review.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-clinical-records
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-clinicians
+      - group:hc-medical-physics-experts
+      - group:hc-regulatory-reporting
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-clinical-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - treatment_intent
+        - target_body_site_code
+        - prescribed_dose_gy
+        - delivered_dose_gy
+        - prescribed_fractions
+        - delivered_fractions
+        - interruption_count
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-regulatory-reporting
+        columns:
+        - patient_id
+        - treatment_intent
+        - target_body_site_code
+        - prescribed_dose_gy
+        - delivered_dose_gy
+        - prescribed_fractions
+        - delivered_fractions
+        - interruption_count
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Record of each radiotherapy course, its intent, dose and fractions delivered within the
+        Clinical Records and Care domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: radiotherapy_treatment_course_record_semantic_model
+    description: 'Business semantics of Radiotherapy Treatment Course Record (DP112) for analysts, BI tools and
+      AI agents. Grain: One row per version of a prescribed radiotherapy course, with intent, target site, prescribed
+      and delivered dose and fractions, start, end and interruptions, as committed by CDC from the oncology information
+      system. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: radiotherapy_course_id
+      type: primary
+      expr: radiotherapy_course_id
+      description: Primary key. One row per version of a prescribed radiotherapy course, with intent, target site,
+        prescribed and delivered dose and fractions, start, end and interruptions, as committed by CDC from the
+        oncology information system.
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient receiving the course
+    - name: treating_location_id
+      type: foreign
+      expr: treating_location_id
+      description: References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the radiotherapy unit that delivers the course
+    dimensions:
+    - name: treatment_intent
+      type: categorical
+      expr: treatment_intent
+      description: 'Intent of the course as the oncology system records it, in the list DP155 Systemic Anti-Cancer
+        Therapy Cycle Records uses: CURATIVE (radical treatment, including prophylactic irradiation given with curative
+        aim), ADJUVANT (after surgery), NEOADJUVANT (before surgery) or PALLIATIVE (symptom control or prolonging
+        life)'
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: 'CDC operation the oncology system emitted: INSERT for a course''s first version, UPDATE for
+        each later version, DELETE when a version is retracted'
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) the version was committed; the as-of date of the version and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each radiotherapy_course_id that is not a DELETE; the landing job
+        sets it false on every earlier version
+    measures:
+    - name: course_count
+      description: Distinct radiotherapy courses; filter current_version_flag = true so each course counts once
+        whatever its version history.
+      agg: count_distinct
+      expr: radiotherapy_course_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: treated_patient_count
+      description: Distinct patients with a course in the filter; one person can hold more than one course, so never
+        add it across rows.
+      agg: count_distinct
+      expr: patient_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: current_course_count
+      description: Courses as they stand, each counted once; the denominator of the interruption share.
+      type: simple
+      measure: course_count
+      filter: current_version_flag = true AND change_type IN (concat('INS', 'ERT'), concat('UPD', 'ATE'))
+      owner: hc-clinical-records
+    - name: open_course_count
+      description: Courses still being treated, with no end date recorded.
+      type: simple
+      measure: course_count
+      filter: current_version_flag = true AND change_type IN (concat('INS', 'ERT'), concat('UPD', 'ATE')) AND course_end_date
+        IS NULL
+      owner: hc-clinical-records
+    - name: interrupted_course_count
+      description: Courses with at least one recorded treatment interruption.
+      type: simple
+      measure: course_count
+      filter: current_version_flag = true AND change_type IN (concat('INS', 'ERT'), concat('UPD', 'ATE')) AND interruption_count
+        > 0
+      owner: hc-clinical-records
+    - name: interrupted_course_share
+      description: Share of current courses with a treatment interruption; a rate, never summed.
+      type: ratio
+      numerator: interrupted_course_count
+      denominator: current_course_count
+      owner: hc-clinical-records
+    - name: short_delivered_course_count
+      description: Closed courses that delivered fewer fractions than prescribed, for the physics review.
+      type: simple
+      measure: course_count
+      filter: current_version_flag = true AND change_type IN (concat('INS', 'ERT'), concat('UPD', 'ATE')) AND course_end_date
+        IS NOT NULL AND delivered_fractions < prescribed_fractions
+      owner: hc-clinical-records
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per version of a prescribed radiotherapy course, with intent, target site, prescribed and delivered
+        dose and fractions, start, end and interruptions, as committed by CDC from the oncology information system.
+      ai-instructions: 'CDC versions: filter current_version_flag = true and change_type not DELETE. Count courses
+        with course_count and people with treated_patient_count; never add doses across courses. Read interruptions
+        and short delivery as shares of current courses. Every row is cancer treatment data: answer with counts
+        by intent, unit and month, suppress cells under small_cell_threshold (default 10) and never name or list
+        a patient.'
+      ai-example-questions: How many radiotherapy courses are still open today, by treatment intent? | What share
+        of current radiotherapy courses recorded a treatment interruption? | How many courses that closed in the
+        last quarter delivered fewer fractions than prescribed?
+      ai-synonyms: Radiotherapy Courses; RT Course Record; Radiotherapy Treatment Courses
+  lifecycle:
+    state: preview
+    retention: P30Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp112_radiotherapy_treatment_course_record.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-radiotherapy-treatment-course-record
+  description: Continuously lands health.radiotherapy.course.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table hc_bronze.clinical.radiotherapy_treatment_course_record on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - radiotherapy_treatment_course_record
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.radiotherapy.course.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/clinical/dlq/radiotherapy_treatment_course_record
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.radiotherapy.course.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-radiotherapy-treatment-course-record-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.hc_access.cancer_pathway_tracker_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: bronze.hc_clinical.radiotherapy_fraction_delivery_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Oncology radiotherapy information system, course records (CDC over Redpanda)
+    taxonomy-lineage: Oncology radiotherapy information system -> DP112 -> DP111; also read by DP044
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-clinical-records
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P30Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp112_radiotherapy_treatment_course_record.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp112_radiotherapy_treatment_course_record.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-clinicians
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-medical-physics-experts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-regulatory-reporting
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-clinical-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: radiotherapy_treatment_course_record
+    rules:
+    - id: radiotherapy_course_single_current_version
+      type: accuracy
+      selector: radiotherapy_course_id,changed_at,change_type,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each radiotherapy_course_id has at most one version with current_version_flag = true, it is the
+        latest by changed_at and it is not a DELETE; otherwise courses are double counted.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: radiotherapy_course_id (STRING), changed_at
+        (TIMESTAMP), change_type (STRING), current_version_flag (BOOLEAN)'

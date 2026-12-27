@@ -1,0 +1,753 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP137 | Ports and Terminals
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.tos.crane-cycle.v1 -> Databricks Unity Catalog sl_bronze.ports_terminals.quay_crane_cycle_stream (Delta)
+# Lineage   : Terminal operating system crane events, DP126, DP127, DP138 -> DP137 -> DP146 (stop hours per crane shift) and the berth productivity and crane analytics use case
+# Grain     : One row per quay crane cycle (one lift and move), as the terminal operating system closed it
+# Standards : SMDG code lists (delay reason)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_ports_terminals.quay_crane_cycle_stream_v1
+name: Quay Crane Cycle Stream
+description: 'Each cycle a quay crane works at a group container terminal: the crane, the terminal, the vessel call,
+  the shift, the cycle start and end in UTC, the moves the cycle completed (discharge, load or restow), the minutes
+  the crane stood still inside it and the SMDG delay reason code of a coded stop. It is the raw measure behind moves
+  per crane hour and why a crane stopped, read by the berth productivity review; high volume, so the Crane Productivity
+  by Shift product (DP146) rolls it up to crane shifts.'
+domain: Ports and Terminals
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- ports-terminals
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp137
+  taxonomy-domain: ports_terminals
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-ports
+  business-value: Without cycle-level records a terminal sees crane productivity only as a shift total, so it cannot
+    tell whether a slow shift lost time to weather, to a gang change or to a crane fault, and the same stop is repeated
+    shift after shift.
+  grain: One row per quay crane cycle (one lift and move), as the terminal operating system closed it
+  consumers: terminal-planners, port-operations-managers, ai-agents
+  generated-by: industry-models
+  standards: SMDG code lists (delay reason)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-ports
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-ports'
+    oncall: sl-ports-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Ports and Terminals
+    subdomain: Quay and Yard Operations
+    businessCapability: each quay crane lift cycle, with its moves and any coded stop
+    valueStream: Operations
+exposes:
+- exposeId: quay_crane_cycle_stream
+  title: Quay Crane Cycle Stream
+  description: 'Without cycle-level records a terminal sees crane productivity only as a shift total, so it cannot
+    tell whether a slow shift lost time to weather, to a gang change or to a crane fault, and the same stop is repeated
+    shift after shift. Grain: One row per quay crane cycle (one lift and move), as the terminal operating system
+    closed it'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - ports-terminals
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: ports_terminals
+      table: quay_crane_cycle_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - cycle_started_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: crane_cycle_id
+      type: STRING
+      required: true
+      description: 'Group surrogate key of one crane cycle: CCY- plus the year and nine digits, never reused.'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Crane Cycle ID
+      businessDefinition: The key a crane shift, a delay analysis or a move record cites when it refers to one lift,
+        so a cycle is counted once.
+      validationRules:
+      - type: regex
+        constraint: ^CCY-[0-9]{4}-[0-9]{9}$
+        message: Value must match pattern ^CCY-[0-9]{4}-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: CCY-2026-000412771
+        synonyms: crane cycle key; lift id; cycle id
+    - name: cycle_started_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the crane began the cycle, from the terminal operating system's crane event.
+      sensitivity: internal
+      businessName: Cycle Started At
+      businessDefinition: Places the lift in its shift and its vessel call; with cycle_ended_at it gives the time
+        the crane was working, the base of moves per crane hour.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-02T06:41:18Z'
+        synonyms: cycle start; lift start; crane start time
+    - name: cycle_ended_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the crane finished the cycle and was free for its next lift; set on every row, as
+        a cycle lands only once the terminal system closes it.
+      sensitivity: internal
+      businessName: Cycle Ended At
+      businessDefinition: 'Closes the cycle: from start to end the crane was busy with this lift, stops included,
+        so long cycles point at the stop minutes recorded with it.'
+      labels:
+        example: '2026-12-02T06:42:03Z'
+        synonyms: cycle end; lift end; crane end time
+    - name: terminal_id
+      type: STRING
+      required: true
+      description: Terminal Register (DP127) key of the terminal where the crane works.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Terminal ID
+      businessDefinition: Lets crane productivity be compared terminal by terminal, since crane numbers such as
+        QC-07 repeat at every terminal.
+      validationRules:
+      - type: regex
+        constraint: ^TRM-[0-9]{4}$
+        message: Value must match pattern ^TRM-[0-9]{4}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: TRM-0012
+        synonyms: terminal; terminal key
+        references: bronze.sl_ports_terminals.terminal_register_v1.terminal_id
+    - name: terminal_equipment_id
+      type: STRING
+      required: true
+      description: Site Handling Equipment Register (DP138) key of the quay crane that made the lift.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Terminal Equipment ID
+      businessDefinition: Ties the lift to the crane's rated capacity, outreach and power source, so productivity
+        is read against the machine that did the work.
+      validationRules:
+      - type: regex
+        constraint: ^TEQ-[0-9]{6}$
+        message: Value must match pattern ^TEQ-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: TEQ-004127
+        synonyms: crane key; machine key; equipment key
+        references: bronze.sl_ports_terminals.site_handling_equipment_register_v1.terminal_equipment_id
+    - name: equipment_id
+      type: STRING
+      required: true
+      description: The crane's number in the terminal operating system, unique within one terminal only, as the
+        move record carries it.
+      sensitivity: internal
+      businessName: Equipment ID
+      businessDefinition: Matches the crane number on move records; never join on it alone, because every terminal
+        reuses numbers such as QC-07.
+      labels:
+        example: QC-07
+        synonyms: crane number; crane code; equipment code
+    - name: port_call_id
+      type: STRING
+      required: true
+      description: Port Call Register (DP126) key of the vessel call the crane worked in this cycle.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Port Call ID
+      businessDefinition: Attributes each lift to a vessel call, so crane productivity and stops are read per call
+        and per ship's turnaround.
+      validationRules:
+      - type: regex
+        constraint: ^PC-[0-9]{4}-[0-9]{7}$
+        message: Value must match pattern ^PC-[0-9]{4}-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: PC-2026-0004127
+        synonyms: vessel call; port call key
+        references: bronze.sl_ports_terminals.port_call_register_v1.port_call_id
+    - name: shift_code
+      type: STRING
+      required: true
+      description: The terminal's shift code for the cycle, the same value the crane productivity and gang records
+        use.
+      sensitivity: internal
+      businessName: Shift Code
+      businessDefinition: Groups cycles into the shifts a planner staffs and reviews, and joins each cycle to its
+        crane shift record.
+      tags:
+      - dimension
+      labels:
+        example: EARLY
+        synonyms: shift; shift code; work shift
+    - name: terminal_move_type_code
+      type: STRING
+      required: true
+      description: 'Move the crane completed in the cycle: DISCHARGE or LOAD (productive ship work) or RESTOW (stacking
+        inside the ship).'
+      sensitivity: internal
+      businessName: Terminal Move Type Code
+      businessDefinition: DISCHARGE and LOAD are the productive crane work; RESTOW is counted apart and is never
+        read as productive.
+      validationRules:
+      - type: enum
+        constraint: DISCHARGE,LOAD,RESTOW
+        message: 'Value must be one of: DISCHARGE, LOAD, RESTOW'
+      tags:
+      - dimension
+      labels:
+        example: DISCHARGE
+        synonyms: move type; cycle move type
+    - name: move_count
+      type: INTEGER
+      required: true
+      description: 'Container moves completed in the cycle: 1 for a single lift, 2 for a twin or tandem lift, up
+        to 4 for a twin-tandem lift; 0 when the lift was aborted and no box moved.'
+      sensitivity: internal
+      businessName: Move Count
+      businessDefinition: Counts the moves a crane produced, so a twin lift is read as two moves in one cycle, and
+        the cycle moves of a crane shift reconcile with the move stream (DP134).
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 4'
+        message: A quay crane cycle moves at most four boxes (twin-tandem lift)
+      labels:
+        example: '1'
+        synonyms: lift count; moves in cycle; cycle moves
+    - name: paused_min
+      type: DECIMAL(10,2)
+      required: true
+      description: Minutes the crane stood still inside the cycle, from the terminal system's crane stop events
+        (wind, gang change, breakdown, waiting for trucks); 0 when it never stopped
+      sensitivity: internal
+      businessName: Paused Min
+      businessDefinition: 'The time a stop cost on this lift: summed by crane, shift and delay reason it shows where
+        gross crane hours go, which no shift total can.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '0.00'
+        synonyms: stop minutes; crane idle time; pause duration
+    - name: smdg_delay_reason_code
+      type: STRING
+      required: false
+      description: Delay reason coded for a stop inside the cycle, a code of the SMDG delay reason code list, value
+        only as loaded from that list (values not yet checked against it); null when there was no stop or no code.
+      sensitivity: none
+      businessName: Smdg Delay Reason Code
+      businessDefinition: Says why a crane stopped (weather, a gang change, a fault), the evidence for the idle-crane
+        review; a stop with paused_min but no code cannot be explained to the line.
+      tags:
+      - dimension
+      labels:
+        example: SMDG-CODE
+        synonyms: delay reason; stop reason; pause code
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: quay_crane_cycle_stream_key_unique
+        type: uniqueness
+        selector: crane_cycle_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (crane_cycle_id) must be unique per record.
+      - id: quay_crane_cycle_stream_required_complete
+        type: completeness
+        selector: cycle_started_at,cycle_ended_at,terminal_id,terminal_equipment_id,equipment_id,port_call_id,shift_code,terminal_move_type_code,move_count,paused_min
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: quay_crane_cycle_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: quay_crane_cycle_stream_crane_cycle_id_valid
+        type: valid_values
+        selector: crane_cycle_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CCY-[0-9]{4}-[0-9]{9}$.
+      - id: quay_crane_cycle_stream_terminal_id_valid
+        type: valid_values
+        selector: terminal_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TRM-[0-9]{4}$.
+      - id: quay_crane_cycle_stream_terminal_equipment_id_valid
+        type: valid_values
+        selector: terminal_equipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TEQ-[0-9]{6}$.
+      - id: quay_crane_cycle_stream_port_call_id_valid
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PC-[0-9]{4}-[0-9]{7}$.
+      - id: quay_crane_cycle_stream_terminal_move_type_code_valid
+        type: valid_values
+        selector: terminal_move_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DISCHARGE, LOAD, RESTOW.'
+      - id: quay_crane_cycle_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: quay_crane_cycle_stream_terminal_id_ref
+        type: valid_values
+        selector: terminal_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null terminal_id must exist in Terminal Register (DP127).
+      - id: quay_crane_cycle_stream_terminal_equipment_id_ref
+        type: valid_values
+        selector: terminal_equipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null terminal_equipment_id must exist in Site Handling Equipment Register (DP138).
+      - id: quay_crane_cycle_stream_port_call_id_ref
+        type: valid_values
+        selector: port_call_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null port_call_id must exist in Port Call Register (DP126).
+      - id: quay_crane_cycle_stop_coded
+        type: completeness
+        selector: paused_min,smdg_delay_reason_code
+        threshold: 0.95
+        operator: '>='
+        severity: warn
+        description: Cycles with paused_min above 0 carry smdg_delay_reason_code; uncoded stops cannot be explained
+          in the berth review or to the line.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-ports
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-terminal-planners
+      - group:sl-port-operations-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-ports_terminals-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Each quay crane lift cycle, with its moves and any coded stop within the Ports and Terminals
+        domain only; outputs must respect the product's classification and sovereignty policy, and no customer-facing
+        generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: quay_crane_cycle_stream_semantic_model
+    description: 'Business semantics of Quay Crane Cycle Stream (DP137) for analysts, BI tools and AI agents. Grain:
+      One row per quay crane cycle (one lift and move), as the terminal operating system closed it Exports to an
+      Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: cycle_started_at
+    entities:
+    - name: crane_cycle_id
+      type: primary
+      expr: crane_cycle_id
+      description: Primary key. One row per quay crane cycle (one lift and move), as the terminal operating system
+        closed it
+    - name: terminal_id
+      type: foreign
+      expr: terminal_id
+      description: References Terminal Register (DP127); joins to its primary entity of the same name. Terminal
+        Register (DP127) key of the terminal where the crane works.
+    - name: terminal_equipment_id
+      type: foreign
+      expr: terminal_equipment_id
+      description: References Site Handling Equipment Register (DP138); joins to its primary entity of the same
+        name. Site Handling Equipment Register (DP138) key of the quay crane that made the lift.
+    - name: port_call_id
+      type: foreign
+      expr: port_call_id
+      description: References Port Call Register (DP126); joins to its primary entity of the same name. Port Call
+        Register (DP126) key of the vessel call the crane worked in this cycle.
+    dimensions:
+    - name: cycle_started_at
+      type: time
+      expr: cycle_started_at
+      description: Time (UTC) the crane began the cycle, from the terminal operating system's crane event.
+      typeParams:
+        timeGranularity: day
+    - name: shift_code
+      type: categorical
+      expr: shift_code
+      description: The terminal's shift code for the cycle, the same value the crane productivity and gang records
+        use.
+    - name: terminal_move_type_code
+      type: categorical
+      expr: terminal_move_type_code
+      description: 'Move the crane completed in the cycle: DISCHARGE or LOAD (productive ship work) or RESTOW (stacking
+        inside the ship).'
+    - name: smdg_delay_reason_code
+      type: categorical
+      expr: smdg_delay_reason_code
+      description: Delay reason coded for a stop inside the cycle, a code of the SMDG delay reason code list, value
+        only as loaded from that list (values not yet checked against it); null when there was no stop or no code.
+    measures:
+    - name: crane_cycle_count
+      description: Count of distinct crane cycles in the selection.
+      agg: count_distinct
+      expr: crane_cycle_id
+      createMetric: false
+      aggTimeDimension: cycle_started_at
+    - name: cycle_move_total
+      description: Container moves completed across the selected cycles, each move counted once.
+      agg: sum
+      expr: move_count
+      createMetric: false
+      aggTimeDimension: cycle_started_at
+    - name: paused_min_total
+      description: Minutes the selected cranes stood still inside their cycles; group by smdg_delay_reason_code
+        for the time lost per reason.
+      agg: sum
+      expr: paused_min
+      createMetric: false
+      aggTimeDimension: cycle_started_at
+    metrics:
+    - name: productive_cycle_moves
+      description: Discharge and load moves the cranes completed, the productive work; per crane and shift it reconciles
+        with DP146 productive_move_count.
+      type: simple
+      measure: cycle_move_total
+      filter: terminal_move_type_code IN ('DISCHARGE', 'LOAD')
+      owner: sl-ports
+    - name: paused_cycle_count
+      description: 'Cycles in which the crane stood still at least once, coded or not: the stops a berth review
+        has to explain.'
+      type: simple
+      measure: crane_cycle_count
+      filter: paused_min > 0
+      owner: sl-ports
+    - name: paused_cycle_share
+      description: Share of crane cycles with a stop; a rising share at one crane or shift points at weather, gang
+        or equipment stops.
+      type: ratio
+      numerator: paused_cycle_count
+      denominator: crane_cycle_count
+      owner: sl-ports
+    - name: coded_pause_min
+      description: Crane stop minutes with a coded delay reason; grouped by smdg_delay_reason_code it shows why
+        cranes stop and which stops the line can be told about.
+      type: simple
+      measure: paused_min_total
+      filter: smdg_delay_reason_code IS NOT NULL
+      owner: sl-ports
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per quay crane cycle (one lift and move), as the terminal operating system closed it
+      ai-instructions: One row per crane cycle, landed when the terminal system closes it. Count distinct crane_cycle_id,
+        never rows. Read a crane by terminal_id and equipment_id together (or terminal_equipment_id), as crane numbers
+        repeat across terminals. Only DISCHARGE and LOAD moves are productive; RESTOW is not. Add paused_min, never
+        average cycle times; crane hours and moves per crane hour come from DP146.
+      ai-example-questions: How many crane cycles on port call PC-2026-0004127 paused, and for how many minutes,
+        by crane? | Which quay cranes at terminal TRM-0012 had the highest paused cycle share in November 2026?
+        | How many productive moves did crane QC-07 at TRM-0012 complete on the EARLY shift last week, and how many
+        minutes did it stand still for each SMDG delay reason?
+      ai-synonyms: Crane Cycles; Lift Cycles; Quay Crane Cycle Log; Crane Cycle Stream
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp137_quay_crane_cycle_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-quay-crane-cycle-stream
+  description: Continuously lands sl.tos.crane-cycle.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table sl_bronze.ports_terminals.quay_crane_cycle_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - quay_crane_cycle_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.tos.crane-cycle.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/ports_terminals/dlq/quay_crane_cycle_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.tos.crane-cycle.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-quay-crane-cycle-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_ports_terminals.crane_productivity_by_shift_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Terminal operating system crane work-queue events (streaming over Redpanda), joined to the
+      Terminal Register and the Site Handling Equipment Register
+    taxonomy-lineage: Terminal operating system crane events, DP126, DP127, DP138 -> DP137 -> DP146 (stop hours
+      per crane shift) and the berth productivity and crane analytics use case
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-ports
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp137_quay_crane_cycle_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp137_quay_crane_cycle_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-terminal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-port-operations-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-ports_terminals-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: quay_crane_cycle_stream
+    rules:
+    - id: quay_crane_cycle_times_consistent
+      type: accuracy
+      selector: cycle_started_at,cycle_ended_at,paused_min
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: cycle_ended_at is after cycle_started_at, and paused_min is not more than the minutes between
+        them; a longer stop was booked on the wrong cycle.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: cycle_started_at (TIMESTAMP), cycle_ended_at
+        (TIMESTAMP)'

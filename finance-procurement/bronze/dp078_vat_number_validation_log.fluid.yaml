@@ -1,0 +1,885 @@
+# FLUID data product contract - Finance and Procurement industry horizontal (schema v0.7.6)
+# Taxonomy  : DP078 | Tax and E-invoicing
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic fp.tax-engine.vat-number-check.v1 -> Databricks Unity Catalog fp_bronze.tax.vat_number_validation_log (Delta)
+# Lineage   : Tax engine and MDG VAT number checks -> DP078 -> DP082, DP178; the VIES validation and ViDA readiness views
+# Grain     : One row per check of one VAT number of a supplier, a customer billing account or a group entity against VIES or a national validation service, as the check returns; re-checks are new rows and nothing is updated.
+# Standards : Council Directive (EU) 2018/1910 (VAT number as a substantive condition of the intra-EU supply exemption); Council Directive 2006/112/EC (VAT Directive); Council Directive (EU) 2025/516 (ViDA)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.fp_tax.vat_number_validation_log_v1
+name: VAT Number Validation Log
+description: 'Every check of a VAT number the group runs: whose number, the number itself, its country, the service
+  asked (VIES or a national service), why it was checked, the result, whether the returned name matched the master,
+  and for a qualified VIES check the consultation number and the group registration that requested it. Since 2020
+  a valid customer VAT number is a substantive condition of the intra-EU supply exemption, so this log is the evidence
+  per supply date.'
+domain: Tax and E-invoicing
+tags:
+- finance-procurement
+- bronze
+- source-aligned
+- tax
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+- kind-core
+- scope-universal
+labels:
+  taxonomy-id: dp078
+  taxonomy-domain: tax
+  industry: finance-procurement
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: fin-tax
+  business-value: Without a dated check per counterparty, an intra-EU supply invoiced without VAT loses its exemption
+    on audit, supplier numbers on invoices go unchallenged, and the group cannot prove it checked before it invoiced.
+  grain: One row per check of one VAT number of a supplier, a customer billing account or a group entity against
+    VIES or a national validation service, as the check returns; re-checks are new rows and nothing is updated.
+  consumers: tax-teams, supplier-master-data-teams, internal-auditors, external-auditors, ai-agents
+  generated-by: industry-models
+  standards: Council Directive (EU) 2018/1910 (VAT number as a substantive condition of the intra-EU supply exemption);
+    Council Directive 2006/112/EC (VAT Directive); Council Directive (EU) 2025/516 (ViDA)
+  source-platform: redpanda-kafka
+  product-kind: core
+  industry-scope: universal
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: fin-tax
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#fin-tax'
+    oncall: fin-tax-oncall
+  createdAt: '2026-12-14T00:00:00Z'
+  businessContext:
+    domain: Tax and E-invoicing
+    subdomain: Tax Reference and Registrations
+    businessCapability: evidence of every VAT number check, with result and proof reference
+    valueStream: Tax Right, Reported Fast
+exposes:
+- exposeId: vat_number_validation_log
+  title: VAT Number Validation Log
+  description: 'Without a dated check per counterparty, an intra-EU supply invoiced without VAT loses its exemption
+    on audit, supplier numbers on invoices go unchallenged, and the group cannot prove it checked before it invoiced.
+    Grain: One row per check of one VAT number of a supplier, a customer billing account or a group entity against
+    VIES or a national validation service, as the check returns; re-checks are new rows and nothing is updated.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - finance-procurement
+  - bronze
+  - source-aligned
+  - tax
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  - kind-core
+  - scope-universal
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: fp_bronze
+      schema: tax
+      table: vat_number_validation_log
+      region: eu-central-1
+      partitionBy: &id001
+      - check_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: fp_bronze
+  contract:
+    schema:
+    - name: vat_validation_id
+      type: STRING
+      required: true
+      description: 'Key of one check minted by the tax engine: VVL, the check date as yyyymmdd and an eight-digit
+        sequence of the day'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vat Validation ID
+      businessDefinition: The reference a VAT determination line cites as its evidence that the counterparty's number
+        was valid when the supply was invoiced.
+      validationRules:
+      - type: regex
+        constraint: ^VVL-[0-9]{8}-[0-9]{8}$
+        message: Value must match pattern ^VVL-[0-9]{8}-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: VVL-20261118-00041273
+        synonyms: VAT check; validation id; VIES check
+    - name: party_type_code
+      type: STRING
+      required: true
+      description: Whose number was checked, the list of E-invoicing Participant Directory (DP076); it sets which
+        one of the three party keys is filled
+      sensitivity: none
+      businessName: Party Type Code
+      businessDefinition: SUPPLIER a number quoted by a supplier; CUSTOMER a number a billing account quotes for
+        exempt or reverse-charge supplies; GROUP_ENTITY the group's own registration, checked as customers will
+        see it.
+      validationRules:
+      - type: enum
+        constraint: SUPPLIER,CUSTOMER,GROUP_ENTITY
+        message: 'Value must be one of: SUPPLIER, CUSTOMER, GROUP_ENTITY'
+      tags:
+      - dimension
+      labels:
+        example: CUSTOMER
+        synonyms: party type; counterparty type
+    - name: supplier_id
+      type: STRING
+      required: false
+      description: Supplier Master (DP136) key of the supplier checked, on SUPPLIER rows; null otherwise
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Supplier ID
+      businessDefinition: Ties the check to the supplier record, so onboarding and periodic re-checks can show that
+        a supplier's number was valid when its invoices were received.
+      tags:
+      - foreign-key
+      labels:
+        example: SUP-0004127
+        synonyms: supplier; vendor
+        references: bronze.fp_supplier_management.supplier_master_v1.supplier_id
+    - name: customer_account_id
+      type: STRING
+      required: false
+      description: Customer Account Anchor (DP185) key of the billing account whose holder's number was checked,
+        on CUSTOMER rows; null otherwise
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Customer Account ID
+      businessDefinition: Links the evidence to the account invoiced without VAT, so each intra-EU or reverse-charge
+        supply can show a valid check on or before its date.
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-ACC-00081234
+        synonyms: billing account; customer account
+        references: bronze.fp_anchors.customer_account_anchor_v1.customer_account_id
+    - name: tax_registration_id
+      type: STRING
+      required: false
+      description: Tax Registration Register (DP074) key of the group registration whose number was checked, on
+        GROUP_ENTITY rows; null otherwise
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Tax Registration ID
+      businessDefinition: Catches a group number that VIES no longer shows as valid, for example after a deregistration,
+        before customers' own checks find it and stop deducting VAT.
+      tags:
+      - foreign-key
+      labels:
+        example: TR-ES01-ES-VAT
+        synonyms: own registration checked; group VAT registration
+        references: bronze.fp_tax.tax_registration_register_v1.tax_registration_id
+    - name: vat_number
+      type: STRING
+      required: true
+      description: VAT identification number checked, with its two-letter prefix (EL for Greece), as sent to the
+        service; in clear only here, in Supplier Master (DP136) and Customer Account Anchor (DP185)
+      sensitivity: pii
+      businessName: Vat Number
+      businessDefinition: The number the evidence is about; for a sole trader it is personal data, so only tax and
+        supplier master data teams read it, and agents never see it.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}[0-9A-Z+*]{2,12}$
+        message: Value must match pattern ^[A-Z]{2}[0-9A-Z+*]{2,12}$
+      labels:
+        example: ESB12345674
+        synonyms: VAT ID; VAT identification number
+    - name: country_code
+      type: STRING
+      required: true
+      description: ISO 3166-1 alpha-2 country that issued the number (GR for numbers with the EL prefix)
+      sensitivity: none
+      semanticType: country_code
+      businessName: Country Code
+      businessDefinition: Groups checks by member state, whose services go down separately, and shows where invalid
+        numbers cluster among the group's trading partners.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}$
+        message: Value must match pattern ^[A-Z]{2}$
+      tags:
+      - dimension
+      labels:
+        example: ES
+        synonyms: issuing country; member state
+    - name: validation_service_code
+      type: STRING
+      required: true
+      description: 'Service asked, a list this product owns: VIES for EU numbers, or a national validation service,
+        for example for a country outside the EU'
+      sensitivity: none
+      businessName: Validation Service Code
+      businessDefinition: VIES checks are the evidence EU tax authorities expect for intra-EU supplies; NATIONAL_SERVICE
+        covers numbers VIES does not hold, which prove validity only under that country's rules.
+      validationRules:
+      - type: enum
+        constraint: VIES,NATIONAL_SERVICE
+        message: 'Value must be one of: VIES, NATIONAL_SERVICE'
+      tags:
+      - dimension
+      labels:
+        example: VIES
+        synonyms: validation service; check service
+    - name: check_trigger_code
+      type: STRING
+      required: true
+      description: 'Why the check ran, a list this product owns: onboarding, a change of the number on a master,
+        the scheduled re-check, a check before issuing an exempt invoice, or a person''s request'
+      sensitivity: none
+      businessName: Check Trigger Code
+      businessDefinition: 'Shows whether checks happen where the evidence is needed: a number checked only at onboarding
+        years ago does not prove validity on today''s supply date.'
+      validationRules:
+      - type: enum
+        constraint: ONBOARDING,MASTER_DATA_CHANGE,PERIODIC,PRE_INVOICE,MANUAL
+        message: 'Value must be one of: ONBOARDING, MASTER_DATA_CHANGE, PERIODIC, PRE_INVOICE, MANUAL'
+      tags:
+      - dimension
+      labels:
+        example: PRE_INVOICE
+        synonyms: check reason; trigger
+    - name: validation_result_code
+      type: STRING
+      required: true
+      description: 'Outcome of the check, a list this product owns: the service''s valid or invalid answer, a number
+        rejected for its format before sending, or no answer from the service'
+      sensitivity: none
+      businessName: Validation Result Code
+      businessDefinition: VALID evidences the exemption on the check date; INVALID stops an exempt invoice; FORMAT_ERROR
+        is a keying fault to fix at source; SERVICE_UNAVAILABLE is no result and must be retried.
+      validationRules:
+      - type: enum
+        constraint: VALID,INVALID,FORMAT_ERROR,SERVICE_UNAVAILABLE
+        message: 'Value must be one of: VALID, INVALID, FORMAT_ERROR, SERVICE_UNAVAILABLE'
+      tags:
+      - dimension
+      labels:
+        example: VALID
+        synonyms: check result; validation result
+    - name: name_match_flag
+      type: BOOLEAN
+      required: false
+      description: True when the trader name the service returned matches the name on the master, false when it
+        differs; null when the member state returns no name. The returned name itself is not kept
+      sensitivity: none
+      businessName: Name Match Flag
+      businessDefinition: A valid number registered to another business is a classic missing-trader sign; a mismatch
+        sends the counterparty to supplier master data or tax for review.
+      labels:
+        example: 'true'
+        synonyms: name match; trader name matches
+    - name: vies_consultation_number
+      type: STRING
+      required: false
+      description: Reference VIES returns for a qualified check, in which the group quoted its own VAT number; null
+        for simple checks, national services and failed checks
+      sensitivity: internal
+      businessName: Vies Consultation Number
+      businessDefinition: The proof an authority accepts that the group checked the number on that date; a valid
+        simple check without it is weaker evidence in an audit.
+      labels:
+        example: Q4ZK7T2M9P1X
+        synonyms: consultation number; VIES reference
+    - name: requester_tax_registration_id
+      type: STRING
+      required: false
+      description: Tax Registration Register (DP074) key of the group registration quoted as requester in a qualified
+        VIES check; null for simple checks
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Requester Tax Registration ID
+      businessDefinition: Shows which group entity holds the proof; the consultation number evidences the supplies
+        of that entity, not of the whole group.
+      tags:
+      - foreign-key
+      labels:
+        example: TR-DE01-DE-VAT
+        synonyms: requesting registration; requester VAT number
+        references: bronze.fp_tax.tax_registration_register_v1.tax_registration_id
+    - name: checked_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the service answered, or gave up for SERVICE_UNAVAILABLE
+      sensitivity: none
+      businessName: Checked At
+      businessDefinition: 'Dates the evidence: the check that counts for a supply is the latest completed one on
+        or before the supply or invoice date.'
+      labels:
+        example: '2026-11-18T09:41:07Z'
+        synonyms: check time; validated at
+    - name: check_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of checked_at; the time dimension and the partition key
+      sensitivity: none
+      businessName: Check Date
+      businessDefinition: Answers how many numbers were checked, and how many failed, in a day or a month, and which
+        checks were on file for a VAT return period.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-18'
+        synonyms: check date; validation date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: vat_number_validation_log_key_unique
+        type: uniqueness
+        selector: vat_validation_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (vat_validation_id) must be unique per record.
+      - id: vat_number_validation_log_required_complete
+        type: completeness
+        selector: party_type_code,vat_number,country_code,validation_service_code,check_trigger_code,validation_result_code,checked_at,check_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: vat_number_validation_log_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: vat_number_validation_log_vat_validation_id_valid
+        type: valid_values
+        selector: vat_validation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VVL-[0-9]{8}-[0-9]{8}$.
+      - id: vat_number_validation_log_party_type_code_valid
+        type: valid_values
+        selector: party_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SUPPLIER, CUSTOMER, GROUP_ENTITY.'
+      - id: vat_number_validation_log_vat_number_valid
+        type: valid_values
+        selector: vat_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}[0-9A-Z+*]{2,12}$.
+      - id: vat_number_validation_log_country_code_valid
+        type: valid_values
+        selector: country_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}$.
+      - id: vat_number_validation_log_validation_service_code_valid
+        type: valid_values
+        selector: validation_service_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: VIES, NATIONAL_SERVICE.'
+      - id: vat_number_validation_log_check_trigger_code_valid
+        type: valid_values
+        selector: check_trigger_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ONBOARDING, MASTER_DATA_CHANGE, PERIODIC, PRE_INVOICE, MANUAL.'
+      - id: vat_number_validation_log_validation_result_code_valid
+        type: valid_values
+        selector: validation_result_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: VALID, INVALID, FORMAT_ERROR, SERVICE_UNAVAILABLE.'
+      - id: vat_number_validation_log_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: vat_number_validation_log_supplier_id_ref
+        type: valid_values
+        selector: supplier_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null supplier_id must exist in Supplier Master (DP136).
+      - id: vat_number_validation_log_customer_account_id_ref
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_account_id must exist in Customer Account Anchor (DP185).
+      - id: vat_number_validation_log_tax_registration_id_ref
+        type: valid_values
+        selector: tax_registration_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null tax_registration_id must exist in Tax Registration Register (DP074).
+      - id: vat_number_validation_log_requester_tax_registration_id_ref
+        type: valid_values
+        selector: requester_tax_registration_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null requester_tax_registration_id must exist in Tax Registration Register (DP074).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: fin-tax
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:fp-tax-teams
+      - group:fp-supplier-master-data-teams
+      - group:fp-internal-auditors
+      - group:fp-external-auditors
+      - group:fp-ai-agents
+      - group:fp-data-stewards
+      - group:fp-ai-agent-gateway
+      writers:
+      - group:fp-bronze-tax-pipeline
+      columnRestrictions:
+      - principal: group:fp-ai-agent-gateway
+        columns:
+        - customer_account_id
+        - vat_number
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:fp-internal-auditors
+        columns:
+        - customer_account_id
+        - vat_number
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:fp-external-auditors
+        columns:
+        - customer_account_id
+        - vat_number
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:fp-ai-agents
+        columns:
+        - customer_account_id
+        - vat_number
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Evidence of every VAT number check, with result and proof reference within the Tax and
+        E-invoicing domain only; outputs must respect the product's classification and sovereignty policy, and no
+        customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: vat_number_validation_log_semantic_model
+    description: 'Business semantics of VAT Number Validation Log (DP078) for analysts, BI tools and AI agents.
+      Grain: One row per check of one VAT number of a supplier, a customer billing account or a group entity against
+      VIES or a national validation service, as the check returns; re-checks are new rows and nothing is updated.
+      Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: check_date
+    entities:
+    - name: vat_validation_id
+      type: primary
+      expr: vat_validation_id
+      description: Primary key. One row per check of one VAT number of a supplier, a customer billing account or
+        a group entity against VIES or a national validation service, as the check returns; re-checks are new rows
+        and nothing is updated.
+    - name: supplier_id
+      type: foreign
+      expr: supplier_id
+      description: References Supplier Master (DP136); joins to its primary entity of the same name. Supplier Master
+        (DP136) key of the supplier checked, on SUPPLIER rows; null otherwise
+    - name: customer_account_id
+      type: foreign
+      expr: customer_account_id
+      description: References Customer Account Anchor (DP185); joins to its primary entity of the same name. Customer
+        Account Anchor (DP185) key of the billing account whose holder's number was checked, on CUSTOMER rows; null
+        otherwise
+    - name: tax_registration_id
+      type: foreign
+      expr: tax_registration_id
+      description: References Tax Registration Register (DP074); joins to its primary entity of the same name. Tax
+        Registration Register (DP074) key of the group registration whose number was checked, on GROUP_ENTITY rows;
+        null otherwise
+    - name: requester_tax_registration_id
+      type: foreign
+      expr: requester_tax_registration_id
+      description: References Tax Registration Register (DP074); joins to its primary entity of the same name. Tax
+        Registration Register (DP074) key of the group registration quoted as requester in a qualified VIES check;
+        null for simple checks
+    dimensions:
+    - name: party_type_code
+      type: categorical
+      expr: party_type_code
+      description: Whose number was checked, the list of E-invoicing Participant Directory (DP076); it sets which
+        one of the three party keys is filled
+    - name: country_code
+      type: categorical
+      expr: country_code
+      description: ISO 3166-1 alpha-2 country that issued the number (GR for numbers with the EL prefix)
+    - name: validation_service_code
+      type: categorical
+      expr: validation_service_code
+      description: 'Service asked, a list this product owns: VIES for EU numbers, or a national validation service,
+        for example for a country outside the EU'
+    - name: check_trigger_code
+      type: categorical
+      expr: check_trigger_code
+      description: 'Why the check ran, a list this product owns: onboarding, a change of the number on a master,
+        the scheduled re-check, a check before issuing an exempt invoice, or a person''s request'
+    - name: validation_result_code
+      type: categorical
+      expr: validation_result_code
+      description: 'Outcome of the check, a list this product owns: the service''s valid or invalid answer, a number
+        rejected for its format before sending, or no answer from the service'
+    - name: check_date
+      type: time
+      expr: check_date
+      description: Calendar date (UTC) of checked_at; the time dimension and the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: vat_check_count
+      description: Count of distinct VAT number checks in the selected rows.
+      agg: count_distinct
+      expr: vat_validation_id
+      createMetric: false
+      aggTimeDimension: check_date
+    metrics:
+    - name: completed_check_count
+      description: Checks the service answered, by party type, country and trigger; the base of the invalid share.
+      type: simple
+      measure: vat_check_count
+      filter: validation_result_code IN ('VALID', 'INVALID')
+      owner: fin-tax
+    - name: invalid_check_count
+      description: Checks that found the number invalid; each blocks an exempt invoice or sends a supplier record
+        for review.
+      type: simple
+      measure: vat_check_count
+      filter: validation_result_code = 'INVALID'
+      owner: fin-tax
+    - name: invalid_check_share
+      description: Share of answered checks that found the number invalid, by country and party type. A rate, never
+        summed.
+      type: ratio
+      numerator: invalid_check_count
+      denominator: completed_check_count
+      owner: fin-tax
+    - name: valid_vies_check_without_proof_count
+      description: Valid VIES checks run without a consultation number; weaker evidence, to be re-run as qualified
+        checks for customers invoiced without VAT.
+      type: simple
+      measure: vat_check_count
+      filter: validation_service_code = 'VIES' AND validation_result_code = 'VALID' AND vies_consultation_number
+        IS NULL
+      owner: fin-tax
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per check of one VAT number of a supplier, a customer billing account or a group entity against
+        VIES or a national validation service, as the check returns; re-checks are new rows and nothing is updated.
+      ai-instructions: 'Append-only log: each re-check is a new row, never deduplicated away; the evidence for a
+        supply is the latest VALID or INVALID check on or before its date. Count with count_distinct. SERVICE_UNAVAILABLE
+        is no result. vat_number and customer_account_id are personal data, withheld from agents: answer with results,
+        counts and dates. An agent may propose a re-check or a hold; the tax team decides.'
+      ai-example-questions: What share of customer VAT number checks in November 2026 found the number invalid,
+        by country? | How many valid VIES checks lack a consultation number? | Which check triggers produced the
+        most invalid results for suppliers this year?
+      ai-synonyms: VIES Check Log; VAT ID Validation Log; VAT Number Checks; Counterparty VAT Verification
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/dp078_vat_number_validation_log.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/README.md
+builds:
+- id: ingest-vat-number-validation-log
+  description: Continuously lands fp.tax-engine.vat-number-check.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table fp_bronze.tax.vat_number_validation_log on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - vat_number_validation_log
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - fp.tax-engine.vat-number-check.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/fp_bronze/tax/dlq/vat_number_validation_log
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: fp.tax-engine.vat-number-check.v1
+    kafka-cluster: fp-redpanda-events
+    consumer-group: forge-fp-vat-number-validation-log-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.fp_tax.vat_determination_line_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.fp_controls_audit.finance_master_data_quality_exceptions_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Tax engine and supplier master data hub VAT number checks against VIES and national validation
+      services, one event per check (streaming over Redpanda)
+    taxonomy-lineage: Tax engine and MDG VAT number checks -> DP078 -> DP082, DP178; the VIES validation and ViDA
+      readiness views
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - fin-tax
+    - fp-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/dp078_vat_number_validation_log.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/finance-procurement/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/finance-procurement/bronze/dp078_vat_number_validation_log.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-accounting-tax-payments-procurement-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:fp-tax-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-supplier-master-data-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-internal-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-external-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:fp-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:fp-bronze-tax-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: vat_number_validation_log
+    rules:
+    - id: vat_validation_one_party_key
+      type: accuracy
+      selector: party_type_code,supplier_id,customer_account_id,tax_registration_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: 'Exactly one party key is set and it matches the type: supplier_id on SUPPLIER rows, customer_account_id
+        on CUSTOMER rows, tax_registration_id on GROUP_ENTITY rows.'
+      notRunBecause: 'an accuracy bound over columns that are not numeric: party_type_code (STRING), supplier_id
+        (STRING), customer_account_id (STRING), tax_registration_id (STRING)'
+    - id: vat_validation_proof_consistent
+      type: accuracy
+      selector: vat_number,country_code,validation_service_code,validation_result_code,vies_consultation_number,requester_tax_registration_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: The vat_number prefix matches country_code (EL for GR); vies_consultation_number appears only
+        on VIES rows answered VALID or INVALID, and always with requester_tax_registration_id.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: vat_number (STRING), country_code (STRING),
+        validation_service_code (STRING), validation_result_code (STRING), vies_consultation_number (STRING), requester_tax_registration_id
+        (STRING)'

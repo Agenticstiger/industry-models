@@ -1,0 +1,375 @@
+{
+ "ref": "DP069",
+ "name": "Site Energy Daily Balance",
+ "layer": "silver",
+ "schema_name": "energy",
+ "table": "site_energy_daily_balance",
+ "domain": "Energy and Fuel Logistics",
+ "domain_code": "energy",
+ "subdomain": "Site Power",
+ "capability": "daily reconciliation of site energy supply against telecom and site loads",
+ "value_stream": "Energy Cost and Carbon Management",
+ "owner_team": "tm-energy-operations",
+ "grain": "One row per site per local calendar day, holding reconciled energy by source (grid, generator, solar, battery), telecom load, tenant-metered load and the unexplained gap.",
+ "description": "Reconciled daily energy ledger of every site: grid import, generator output, solar yield and battery net discharge on the supply side; telecom load at the power feed, its tenant-metered part and cooling on the demand side; the unexplained gap between them; and diesel burned, generator run hours and grid outage hours. Built daily from meter readings, metering points, run sessions and outage episodes, it gives billing, bill audit, carbon and efficiency work (ITU-T L.1350 SEE) one agreed set of daily figures.",
+ "business_value": "Without one agreed daily balance, billing, bill audit, carbon and cost each re-aggregate raw intervals their own way: tenant energy, grid bills and diesel burn never tie out, and unauthorised connections or unregistered loads hide in the difference.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "energy-managers",
+  "finance-analysts",
+  "esg-reporting",
+  "revenue-assurance",
+  "ai-agents"
+ ],
+ "standards": [
+  "ITU-T L.1350 (10/2016) site energy efficiency",
+  "ETSI ES 202 336 monitoring and control interface series",
+  "IEC 62056 (DLMS/COSEM) metering"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP009, DP010, DP061, DP066, DP067 -> DP069 -> DP071, DP072, DP073, DP075, DP076, DP078",
+ "derived": true,
+ "build_schedule": "30 2 * * *",
+ "build_desc": "Daily dbt model on Databricks that cuts interval readings (DP009) at each site's local midnight, assigns each channel to a balance term by its registered metering point type (DP061), clips generator run sessions (DP066) and grid outage episodes (DP067) to the day, checks diesel burn against tank drawdown (DP010) and computes the unexplained gap. It recomputes the trailing seven days so late readings from sites with intermittent links are absorbed.",
+ "consumes": [
+  [
+   "DP009",
+   "Interval grid, generator, solar, battery and channel readings with their quality grades, summed to the site-day."
+  ],
+  [
+   "DP061",
+   "Metering point type and tenancy of each channel, so every reading lands on the right balance term."
+  ],
+  [
+   "DP066",
+   "Generator run sessions clipped to the day for run hours and diesel burned."
+  ],
+  [
+   "DP067",
+   "Grid outage episodes clipped to the day for outage hours."
+  ],
+  [
+   "DP010",
+   "Consumption checks that confirm the day's metered diesel burn against tank drawdown."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "energy_balance_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of the site-day energy balance, minted by the balance build from the site and the local calendar day",
+   "bd": "Reference that billing disputes, bill audits and carbon evidence cite for one site's figures on one day, so every downstream number traces back to a single reconciled balance.",
+   "example": "EB-TWR-IE-00042-20261118",
+   "syn": "balance id; site-day energy record",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower, rooftop or small-cell site the balance is struck for, from the Site Master (DP001)",
+   "bd": "Enterprise site key that rolls the day's energy into site cost, tenant allocation and emissions, so sites are compared and ranked on the same daily footing.",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "energy_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Calendar day of the balance in the site's local time zone; the partition key",
+   "bd": "Day the energy belongs to: readings are cut at local midnight, so daily, monthly and billing-period totals add up the same way in billing, bill audit and carbon reporting.",
+   "example": "2026-11-18",
+   "syn": "balance date; energy day; as of date"
+  },
+  {
+   "name": "grid_kwh",
+   "type": "DECIMAL(12,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Grid energy imported over the day in kWh, summed from grid-import metering points (EGE in ITU-T L.1350); exported energy is not netted off",
+   "bd": "Mains energy the utility bills the site for: checked against utility bill lines in the bill audit, and priced at the tariff in force to accrue grid cost before the bill arrives.",
+   "example": "39.600",
+   "syn": "mains energy; grid import; EGE"
+  },
+  {
+   "name": "generator_kwh",
+   "type": "DECIMAL(12,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Energy produced by the site's diesel generators over the day in kWh, from generator output meters or controller counters",
+   "bd": "Energy bought with diesel, the costliest and most carbon-intensive source on the site; cutting it is what hybridisation, battery and grid-connection investments are judged on.",
+   "example": "7.000",
+   "syn": "genset output; diesel energy"
+  },
+  {
+   "name": "solar_kwh",
+   "type": "DECIMAL(12,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Solar energy delivered to the site power system over the day in kWh, from solar DC metering points",
+   "bd": "Renewable energy that displaces diesel and grid draw; low yield on a clear day points to soiling, a fault or curtailment, and it is the renewable part of the site's energy mix.",
+   "example": "4.200",
+   "syn": "PV yield; solar generation"
+  },
+  {
+   "name": "battery_net_discharge_kwh",
+   "type": "DECIMAL(14,3)",
+   "sens": "internal",
+   "desc": "Battery discharge minus charge over the day in kWh at the battery terminals; negative when the bank took in more energy than it gave",
+   "bd": "Shows whether batteries carried load through outages or were recharging; it closes the daily balance but is stored energy, never a source in the energy mix or in total site input.",
+   "example": "-0.600",
+   "syn": "battery net energy; storage net flow"
+  },
+  {
+   "name": "total_site_input_kwh",
+   "type": "DECIMAL(14,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Total site energy input over the day in kWh: grid import plus local generation (generator, solar, wind), the ETS term of ITU-T L.1350",
+   "bd": "Denominator of site energy efficiency (SEE) and of every source share; battery throughput is left out so stored energy is not counted twice.",
+   "example": "50.800",
+   "syn": "ETS; total site energy; site input energy"
+  },
+  {
+   "name": "telecom_load_kwh",
+   "type": "DECIMAL(14,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Energy delivered to telecom equipment over the day in kWh at the power feeding interface (DC distribution to telecom loads plus AC-fed tenant equipment): ECT in ITU-T L.1350",
+   "bd": "Numerator of site energy efficiency: what actually reaches tenants' radios and transmission. Its gap to total input is cooling, conversion losses and overheads, the target of efficiency upgrades.",
+   "example": "40.600",
+   "syn": "ECT; telecom equipment energy; DC load"
+  },
+  {
+   "name": "tenant_metered_kwh",
+   "type": "DECIMAL(14,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Part of the telecom load measured on channels registered to a tenancy in DP061 (tenant DC channels and AC sub-meters), over the day in kWh",
+   "bd": "Energy that can be billed on metered evidence; the rest of the telecom load (unmapped channels, TowerCo controllers and transmission) is allocated by estimate in Tenant Energy Allocation (DP072).",
+   "example": "31.500",
+   "syn": "tenant load; sub-metered tenant energy"
+  },
+  {
+   "name": "cooling_kwh",
+   "type": "DECIMAL(14,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Energy used by air-conditioning and free-cooling units over the day in kWh, from cooling metering points; null where cooling is not metered",
+   "bd": "The main non-telecom load on air-conditioned sites; ranks sites for free-cooling and setpoint changes, and a jump with flat telecom load points to a failing unit or an open shelter door.",
+   "example": "4.200",
+   "syn": "cooling energy; HVAC load"
+  },
+  {
+   "name": "unexplained_gap_kwh",
+   "type": "DECIMAL(14,3)",
+   "sens": "internal",
+   "desc": "Supply (total input plus battery net discharge) minus telecom load, cooling and the modelled rectifier conversion loss, over the day in kWh; positive is energy no meter accounts for",
+   "bd": "Leakage lead: a persistent positive gap at a fully metered site is investigated as an unauthorised connection, an unregistered load or a drifting meter; a negative gap points to a meter reading high.",
+   "example": "2.400",
+   "syn": "unaccounted energy; balance residual; energy gap"
+  },
+  {
+   "name": "diesel_litres",
+   "type": "DECIMAL(12,3)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Diesel burned by the site's generators over the day in litres, from run sessions (DP066) and fuel flow meters, checked against tank drawdown (DP010)",
+   "bd": "Fuel burn of record for the day: priced in Site Energy Cost Ledger (DP071), converted to Scope 1 emissions in the GHG ledger, and set against generator kWh to expose sets burning more per kWh than they should.",
+   "example": "2.600",
+   "syn": "diesel burned; fuel burn"
+  },
+  {
+   "name": "generator_run_hours",
+   "type": "DECIMAL(5,2)",
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Value must be between 0 and 24 hours",
+   "desc": "Hours in the local day at least one generator was running, from Generator Run Sessions (DP066) clipped to the day",
+   "bd": "Run hours drive diesel burn, service intervals and engine wear; set against grid outage hours they reveal generators running with mains present, a sign of controller settings or tests.",
+   "example": "1.25",
+   "syn": "genset hours; engine run time"
+  },
+  {
+   "name": "grid_outage_hours",
+   "type": "DECIMAL(5,2)",
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "Value must be between 0 and 24 hours",
+   "desc": "Hours in the local day the site's grid supply was lost, from Grid Outage Episodes (DP067) clipped to the day; null for off-grid sites",
+   "bd": "How reliable each site's mains really is: it explains diesel burn and battery cycling, and long runs of it in storm seasons drive generator and battery autonomy sizing.",
+   "example": "2.00",
+   "syn": "mains outage hours; grid downtime"
+  },
+  {
+   "name": "balance_basis",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "METERED",
+    "GAP_FILLED",
+    "DEEMED"
+   ],
+   "desc": "How the day's figures were obtained: METERED from complete good-quality intervals, GAP_FILLED where missing intervals were estimated, DEEMED from rated load where no meter exists",
+   "bd": "Decides what a day can be used for: only METERED days count toward the unexplained gap and billing-grade checks; DEEMED covers small-cell and venue supplies with no meter of their own.",
+   "example": "METERED",
+   "syn": "data basis; measurement basis"
+  }
+ ],
+ "partition_by": [
+  "energy_date"
+ ],
+ "extra_dq": [
+  {
+   "id": "site_energy_daily_balance_input_sum",
+   "type": "accuracy",
+   "selector": "total_site_input_kwh,grid_kwh,generator_kwh,solar_kwh",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "total_site_input_kwh is never below grid_kwh + generator_kwh + solar_kwh; any excess is other local generation such as wind, and a shortfall means a source was dropped from the balance."
+  },
+  {
+   "id": "site_energy_daily_balance_tenant_within_telecom",
+   "type": "accuracy",
+   "selector": "tenant_metered_kwh,telecom_load_kwh",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "tenant_metered_kwh never exceeds telecom_load_kwh; a breach means a tenant channel is registered twice in DP061 or the rectifier output meter is reading low."
+  }
+ ],
+ "measures": [
+  {
+   "name": "grid_kwh",
+   "agg": "sum",
+   "expr": "grid_kwh",
+   "desc": "Total grid energy imported in kWh over the selected site-days."
+  },
+  {
+   "name": "generator_kwh",
+   "agg": "sum",
+   "expr": "generator_kwh",
+   "desc": "Total generator output in kWh over the selected site-days."
+  },
+  {
+   "name": "solar_kwh",
+   "agg": "sum",
+   "expr": "solar_kwh",
+   "desc": "Total solar energy delivered in kWh over the selected site-days."
+  },
+  {
+   "name": "total_site_input_kwh",
+   "agg": "sum",
+   "expr": "total_site_input_kwh",
+   "desc": "Total site energy input (ETS) in kWh over the selected site-days."
+  },
+  {
+   "name": "telecom_load_kwh",
+   "agg": "sum",
+   "expr": "telecom_load_kwh",
+   "desc": "Total telecom equipment energy (ECT) in kWh over the selected site-days."
+  },
+  {
+   "name": "tenant_metered_kwh",
+   "agg": "sum",
+   "expr": "tenant_metered_kwh",
+   "desc": "Total telecom load measured on tenancy channels in kWh over the selected site-days."
+  },
+  {
+   "name": "cooling_kwh",
+   "agg": "sum",
+   "expr": "cooling_kwh",
+   "desc": "Total metered cooling energy in kWh over the selected site-days."
+  },
+  {
+   "name": "unexplained_gap_kwh",
+   "agg": "sum",
+   "expr": "unexplained_gap_kwh",
+   "desc": "Net unexplained energy in kWh over the selected site-days."
+  },
+  {
+   "name": "diesel_litres",
+   "agg": "sum",
+   "expr": "diesel_litres",
+   "desc": "Total diesel burned in litres over the selected site-days."
+  },
+  {
+   "name": "generator_run_hours",
+   "agg": "sum",
+   "expr": "generator_run_hours",
+   "desc": "Total generator run hours over the selected site-days."
+  },
+  {
+   "name": "grid_outage_hours",
+   "agg": "sum",
+   "expr": "grid_outage_hours",
+   "desc": "Total grid outage hours over the selected on-grid site-days."
+  },
+  {
+   "name": "site_day_count",
+   "agg": "count_distinct",
+   "expr": "energy_balance_id",
+   "desc": "Count of site-day balances; the denominator of per-site-day averages."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "site_energy_efficiency",
+   "type": "ratio",
+   "numerator": "telecom_load_kwh",
+   "denominator": "total_site_input_kwh",
+   "desc": "Site energy efficiency (SEE) per ITU-T L.1350: telecom load over total site input as a fraction (x100 for percent); report it over a year to smooth battery and seasonal swings."
+  },
+  {
+   "name": "generator_energy_share",
+   "type": "ratio",
+   "numerator": "generator_kwh",
+   "denominator": "total_site_input_kwh",
+   "desc": "Share of site input energy produced by diesel generators; the diesel dependency that hybridisation and grid connections are meant to cut."
+  },
+  {
+   "name": "generator_run_hours_per_site_day",
+   "type": "ratio",
+   "numerator": "generator_run_hours",
+   "denominator": "site_day_count",
+   "desc": "Average generator run hours per site per day; read against grid outage hours to find sites running generators with mains present."
+  },
+  {
+   "name": "metered_unexplained_gap_kwh",
+   "measure": "unexplained_gap_kwh",
+   "filter": "balance_basis = 'METERED'",
+   "desc": "Energy unaccounted for on fully metered site-days; the lead list for illegal taps, unregistered loads and drifting meters."
+  }
+ ],
+ "ai_instructions": "One row per site and local day. Sum kWh, litres and hours across sites and days, but compute SEE and source shares as ratios of sums, never averages of daily ratios. tenant_metered_kwh is part of telecom_load_kwh, and battery_net_discharge_kwh is not a source: never add either to total_site_input_kwh. Read unexplained_gap_kwh only on METERED rows, as a lead, never as proof of theft.",
+ "ai_questions": "What was the site energy efficiency (SEE) of site TWR-IE-00042 over the last 12 months? | Which fully metered sites had a positive unexplained energy gap on more than 20 days last month? | Which sites ran their generators for more hours than their grid was out yesterday?",
+ "ai_synonyms": "Site Energy Balance; Daily Energy Ledger; Site Energy Mix; Energy Reconciliation",
+ "sectors": [
+  "macro-towers",
+  "small-cells-das",
+  "energy-services"
+ ]
+}

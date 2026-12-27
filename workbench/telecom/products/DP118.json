@@ -1,0 +1,296 @@
+{
+ "ref": "DP118",
+ "name": "Prepaid Balance Liability Ledger",
+ "layer": "silver",
+ "schema_name": "usage_charging",
+ "table": "prepaid_balance_liability_ledger",
+ "domain": "Usage, Mediation and Charging",
+ "domain_code": "usage_charging",
+ "subdomain": "Prepaid Top-ups and Liability",
+ "capability": "the daily roll-forward of unused prepaid value per company, reconciled to the general ledger",
+ "value_stream": "Revenue",
+ "owner_team": "tc-charging",
+ "grain": "One row per legal entity, balance type and posting date",
+ "description": "The contract liability for unused prepaid value, rolled forward daily for each operating company and balance type: opening liability, top-ups, usage drawn down, expiry, refunds, closing liability and expected breakage. Each row names the general ledger account it posts to and the difference to the ledger, so breaks are cleared before close. Built nightly from balance postings, top-ups and accounts, excluding hosted partner balances. Kept ten years for the financial statements.",
+ "business_value": "Without a ledger that rolls unused prepaid credit forward each day, the company cannot state its contract liability under IFRS 15, cannot recognise breakage correctly and cannot show that refunds on switching were paid.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "finance-controllers",
+  "revenue-assurance-analysts",
+  "regulatory-affairs"
+ ],
+ "standards": [
+  "IFRS 15 Revenue from Contracts with Customers",
+  "TM Forum TMF654 Prepay Balance Management",
+  "Directive (EU) 2018/1972 (EECC) Article 106"
+ ],
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that rolls each entity's and balance type's liability forward one day: completed top-ups net of reversals from DP109 (DP098 TOPUP rows are not added again), usage debits, expiries and refunds from DP098, accounts of hosted partners excluded (DP100), breakage estimated from the DP113 snapshot, and closing liability compared with the ERP trial balance of its account.",
+ "consumes": [
+  [
+   "DP098",
+   "Balance postings (usage debits, expiries, refunds, adjustments) that move the liability each day."
+  ],
+  [
+   "DP109",
+   "Top-ups and vouchers credited to balances, net of reversals, that increase the liability."
+  ],
+  [
+   "DP113",
+   "Daily bucket positions used to estimate expected breakage from unused remaining quantity."
+  ],
+  [
+   "DP100",
+   "Charging accounts whose balances the operator holds, with hosted-partner accounts excluded."
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "wholesale"
+ ],
+ "taxonomy_lineage": "Balance postings (DP098), top-ups (DP109), buckets (DP113), accounts (DP100) -> DP118 -> finance close, IFRS 15 disclosure; also read by DP156, DP515",
+ "unique": [
+  "prepaid_liability_id",
+  "legal_entity_id",
+  "balance_type_code",
+  "posting_date"
+ ],
+ "columns": [
+  {
+   "name": "prepaid_liability_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PLL-[0-9]{8}-LE-[A-Z]{2}-[0-9]{2}-[A-Z_]+$",
+   "desc": "Surrogate key of one legal entity, balance type and posting date: PLL, yyyymmdd, the legal entity key, then the balance type code",
+   "bd": "The ledger line a finance controller ties to the contract liability account for one company and balance type on one day.",
+   "example": "PLL-20261130-LE-ES-01-MONETARY_CREDIT",
+   "syn": "liability key; ledger line key"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP008.legal_entity_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Legal Entity Register (DP008) key of the operating company that holds the contract liability for these balances",
+   "bd": "Puts each prepaid liability in the right company's accounts; the two member-state companies report it separately.",
+   "example": "LE-ES-01",
+   "syn": "operating company; liability entity"
+  },
+  {
+   "name": "posting_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date (UTC) the postings were made; the ledger position is the close of that day",
+   "bd": "The date the liability is reported as at; a month-end figure is the closing row of the last day of the month.",
+   "example": "2026-11-30",
+   "syn": "posting day; ledger date"
+  },
+  {
+   "name": "balance_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MONETARY_CREDIT",
+    "PREPAID_BUNDLE",
+    "BONUS",
+    "UNREDEEMED_VOUCHER"
+   ],
+   "desc": "Type of prepaid value: MONETARY_CREDIT, PREPAID_BUNDLE, BONUS or UNREDEEMED_VOUCHER",
+   "bd": "Separates money a customer can spend from bundles, bonuses and vouchers, whose expiry, breakage and refund rules differ.",
+   "example": "MONETARY_CREDIT",
+   "syn": "balance type; liability type"
+  },
+  {
+   "name": "opening_liability_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "a liability is zero or positive",
+   "desc": "Contract liability at the start of the posting date, EUR, summed over the entity's accounts of this balance type",
+   "bd": "The starting point of the roll-forward; it must equal the previous day's closing liability, or the ledger has a break.",
+   "example": "1842310.55",
+   "syn": "opening liability; start balance"
+  },
+  {
+   "name": "topups_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Credit added to balances on the date, EUR, net of reversed top-ups (DP109), which increase the liability",
+   "bd": "Money received in advance; a reversed top-up is netted here, not counted as income.",
+   "example": "96410.00",
+   "syn": "top-ups; credit added"
+  },
+  {
+   "name": "usage_drawdown_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Value consumed from balances on the date, EUR, from usage debits in DP098",
+   "bd": "Liability released as service is used; the amount recognised as revenue, so it must tie to rated usage.",
+   "example": "101254.20",
+   "syn": "usage debits; drawdown"
+  },
+  {
+   "name": "expiry_forfeiture_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Value expired on the date, EUR, from validity expiry movements in DP098",
+   "bd": "Liability released when unused credit expires under the offer terms, so the expiry rule must match what the customer was told.",
+   "example": "3120.75",
+   "syn": "expiry; forfeiture"
+  },
+  {
+   "name": "refunds_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Value refunded on the date, EUR, including refunds on switching or port-out, from refund movements in DP098",
+   "bd": "Cash returned for unused credit; a refund owed on switching reduces the liability and must be paid on time.",
+   "example": "410.00",
+   "syn": "refunds; switching refunds"
+  },
+  {
+   "name": "closing_liability_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Contract liability at the end of the posting date, EUR: opening plus top-ups, less usage, expiry and refunds",
+   "bd": "The figure the balance sheet carries for unused prepaid value, and the one the finance team and auditors check to the ledger.",
+   "example": "1923210.10",
+   "syn": "closing liability; end balance"
+  },
+  {
+   "name": "expected_breakage_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "expected breakage is zero or positive",
+   "desc": "Estimated part of closing_liability_eur that will never be used, EUR, from historical expiry and non-use patterns",
+   "bd": "The value the company may recognise as revenue in proportion to usage under IFRS 15 breakage rules; the method must be documented.",
+   "example": "214500.00",
+   "syn": "breakage estimate; expected non-use"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP143.gl_account_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "General Ledger Account Register (DP143) key of the contract liability account this balance posts to",
+   "bd": "Ties the liability to the ledger account it is booked in, so the reconciliation finds each company's balance in the right account.",
+   "example": "GL-410200",
+   "syn": "ledger account; contract liability account"
+  },
+  {
+   "name": "gl_difference_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Unexplained difference, EUR, between closing_liability_eur and the trial-balance balance of gl_account_id on the date; zero when reconciled",
+   "bd": "The break a finance controller must clear before close; a non-zero value means the subledger and the ledger disagree.",
+   "example": "0.00",
+   "syn": "reconciling difference; ledger break"
+  }
+ ],
+ "partition_by": [
+  "posting_date"
+ ],
+ "measures": [
+  {
+   "name": "liability_ledger_row_count",
+   "agg": "count_distinct",
+   "expr": "prepaid_liability_id",
+   "desc": "Count of distinct entity, balance type and date rows in the period selected."
+  },
+  {
+   "name": "closing_liability_total_eur",
+   "agg": "sum",
+   "expr": "closing_liability_eur",
+   "non_additive": true,
+   "desc": "Closing contract liability across entities and balance types on one posting date, EUR; a stock, so never summed across dates."
+  },
+  {
+   "name": "gl_difference_total_eur",
+   "agg": "sum",
+   "expr": "gl_difference_eur",
+   "non_additive": true,
+   "desc": "Net unexplained difference to the ledger on one posting date, EUR; read one date at a time."
+  },
+  {
+   "name": "refunds_total_eur",
+   "agg": "sum",
+   "expr": "refunds_eur",
+   "desc": "Prepaid value refunded on the dates selected, EUR; a flow, so it adds across dates."
+  },
+  {
+   "name": "expiry_forfeiture_total_eur",
+   "agg": "sum",
+   "expr": "expiry_forfeiture_eur",
+   "desc": "Prepaid value released by expiry on the dates selected, EUR; a flow, so it adds across dates."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "monetary_credit_liability_eur",
+   "type": "simple",
+   "measure": "closing_liability_total_eur",
+   "filter": "balance_type_code = 'MONETARY_CREDIT'",
+   "desc": "Closing liability for monetary credit on one posting date, EUR; the largest part of the prepaid liability."
+  },
+  {
+   "name": "unreconciled_ledger_row_count",
+   "type": "simple",
+   "measure": "liability_ledger_row_count",
+   "filter": "gl_difference_eur <> 0",
+   "desc": "Entity and balance type rows with a ledger difference on the date; each must be cleared before the close."
+  },
+  {
+   "name": "unreconciled_share",
+   "type": "ratio",
+   "numerator": "unreconciled_ledger_row_count",
+   "denominator": "liability_ledger_row_count",
+   "desc": "Share of liability rows with an unexplained ledger difference; the target is zero at close."
+  },
+  {
+   "name": "prepaid_refunds_eur",
+   "type": "simple",
+   "measure": "refunds_total_eur",
+   "desc": "Prepaid value refunded in the period, EUR, including refunds owed on switching; reconciles to the refund payments finance makes."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "prepaid_liability_rollforward_ties",
+   "type": "accuracy",
+   "selector": "opening_liability_eur,topups_eur,usage_drawdown_eur,expiry_forfeiture_eur,refunds_eur,closing_liability_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "closing_liability_eur equals opening plus top-ups less usage drawdown, expiry and refunds on every row; a break means a posting is missing and the liability cannot be signed off."
+  }
+ ],
+ "ai_instructions": "One row per legal entity, balance type and posting date. Take the closing row for a month-end figure, and never add closing liabilities across dates. Sum across entities or balance types only on one date. Hosted partner balances are excluded by design, so do not add them back. Figures are EUR, confidential; answer with totals and reconciling differences, not with individual accounts.",
+ "ai_questions": "What was the closing contract liability for monetary credit at the last month end, by legal entity? | How many entity and balance type rows had an unexplained ledger difference on a given date? | How much prepaid value was refunded last month, in EUR, by legal entity?",
+ "ai_synonyms": "Prepaid Liability Ledger; Breakage Ledger; Contract Liability Prepaid; Unused Credit Liability",
+ "upstream_systems": "Balance postings, top-ups, charging accounts and general ledger accounts, built in Databricks (derived); the trial balance per ledger account comes from the ERP general ledger feed, outside this pack"
+}

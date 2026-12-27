@@ -1,0 +1,750 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP015 | Customer and Party
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic telco.crm.organisation-relationship.v1 -> Databricks Unity Catalog tc_silver.customer.business_customer_group_hierarchy (Delta)
+# Lineage   : CRM organisation relationship feed -> DP015 (keys from DP003 and DP002) -> group credit and consolidated business billing; read by DP418 and DP535
+# Grain     : One row per business organisation and each of its ancestor organisations in its corporate group, the organisation itself at depth 0 (closure table), at the current state of the links.
+# Standards : TM Forum SID Party; TM Forum TMF632 Party Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_customer.business_customer_group_hierarchy_v1
+name: Business Customer Group Hierarchy
+description: 'Closure table of the corporate groups that business customers belong to: one row for each business
+  organisation and each of its ancestors, with the levels between them, the top parent known, the direct ownership
+  where evidence gives it, the source of the link, the customer record of the top parent where that parent is a
+  customer, and the dates the link applied and was last verified. It follows the TM Forum TMF632 party model and
+  lets group credit and consolidated business billing see the whole relationship.'
+domain: Customer and Party
+tags:
+- telecom
+- silver
+- domain-aggregated
+- customer
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp015
+  taxonomy-domain: customer
+  industry: telecom
+  layer: silver
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: tc-customer
+  business-value: Without it subsidiaries of one group buy separately on separate agreements, group credit exposure
+    stays hidden until one member defaults, and the business billing team rebuilds the group tree by hand for each
+    negotiated contract.
+  grain: One row per business organisation and each of its ancestor organisations in its corporate group, the organisation
+    itself at depth 0 (closure table), at the current state of the links.
+  consumers: business-account-managers, billing-operations, revenue-assurance-analysts
+  generated-by: industry-models
+  standards: TM Forum SID Party; TM Forum TMF632 Party Management
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-customer
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-customer'
+    oncall: tc-customer-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Customer and Party
+    subdomain: Customers, Accounts and Brands
+    businessCapability: corporate group of each business organisation, its ancestors and top parent
+    valueStream: Customer
+exposes:
+- exposeId: business_customer_group_hierarchy
+  title: Business Customer Group Hierarchy
+  description: 'Without it subsidiaries of one group buy separately on separate agreements, group credit exposure
+    stays hidden until one member defaults, and the business billing team rebuilds the group tree by hand for each
+    negotiated contract. Grain: One row per business organisation and each of its ancestor organisations in its
+    corporate group, the organisation itself at depth 0 (closure table), at the current state of the links.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - customer
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: customer
+      table: business_customer_group_hierarchy
+      region: eu-central-1
+      partitionBy: &id001
+      - valid_from
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: org_hierarchy_link_id
+      type: STRING
+      required: true
+      description: Key of one organisation-to-ancestor link in the group closure, minted by the closure job; never
+        reused
+      sensitivity: internal
+      businessName: Org Hierarchy Link ID
+      businessDefinition: Names one ancestor relationship, so a changed group link is traced and repaired without
+        rebuilding the whole tree.
+      validationRules:
+      - type: regex
+        constraint: ^OHL-[0-9]{10}$
+        message: Value must match pattern ^OHL-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: OHL-0004127881
+        synonyms: group link key; hierarchy link id
+    - name: party_id
+      type: STRING
+      required: true
+      description: party_id of the business organisation whose group is described (the child end of the link)
+      sensitivity: pii
+      businessName: Party ID
+      businessDefinition: The organisation a row is about; each organisation has one row per ancestor and one at
+        depth 0.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{12}$
+        message: Value must match pattern ^PTY-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000123456789
+        synonyms: organisation party id; child party
+        references: bronze.tc_customer.party_register_v1.party_id
+    - name: ancestor_party_id
+      type: STRING
+      required: true
+      description: party_id of an ancestor organisation in the group, the organisation itself at depth 0
+      sensitivity: pii
+      businessName: Ancestor Party ID
+      businessDefinition: Each parent up the group; amounts must never be summed across ancestors, so a roll-up
+        takes one ancestor at a time.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{12}$
+        message: Value must match pattern ^PTY-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000123401877
+        synonyms: ancestor party id; parent party
+        references: bronze.tc_customer.party_register_v1.party_id
+    - name: depth
+      type: INTEGER
+      required: true
+      description: 'Levels between the organisation and this ancestor: 0 for the organisation itself, 1 for its
+        direct parent'
+      sensitivity: internal
+      businessName: Depth
+      businessDefinition: Lets a roll-up pick the direct parent at depth 1 or the whole chain above it.
+      labels:
+        example: '2'
+        synonyms: group depth; levels up
+    - name: top_party_id
+      type: STRING
+      required: true
+      description: party_id of the ultimate parent known for the organisation, the organisation itself when it has
+        no parent
+      sensitivity: pii
+      businessName: Top Party ID
+      businessDefinition: Groups every subsidiary under one head for group credit, one negotiated agreement and
+        one consolidated bill.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{12}$
+        message: Value must match pattern ^PTY-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000111222333
+        synonyms: top parent; group head
+        references: bronze.tc_customer.party_register_v1.party_id
+    - name: ownership_pct
+      type: DECIMAL(5,2)
+      required: false
+      description: Percentage of the organisation's capital held directly by the ancestor in this row, where evidence
+        gives it; null at depth 0 and where unknown
+      sensitivity: internal
+      businessName: Ownership %
+      businessDefinition: Shows how far the parent controls the subsidiary, so a reviewer can tell a holding from
+        a loose affiliation; it is never summed or averaged across the group.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 100'
+        message: ownership_pct is a percentage from 0 to 100
+      labels:
+        example: '100.00'
+        synonyms: direct ownership; shareholding
+    - name: relationship_source_code
+      type: STRING
+      required: true
+      description: 'Evidence behind the link: COMPANY_REGISTER extract, LEI_RELATIONSHIP (Legal Entity Identifier
+        relationship data), CUSTOMER_DECLARED by the customer, or ACCOUNT_TEAM judgement'
+      sensitivity: internal
+      businessName: Relationship Source Code
+      businessDefinition: A register-backed link can be relied on for credit and billing; a declared or account-team
+        link needs confirming first.
+      validationRules:
+      - type: enum
+        constraint: COMPANY_REGISTER,LEI_RELATIONSHIP,CUSTOMER_DECLARED,ACCOUNT_TEAM
+        message: 'Value must be one of: COMPANY_REGISTER, LEI_RELATIONSHIP, CUSTOMER_DECLARED, ACCOUNT_TEAM'
+      tags:
+      - dimension
+      labels:
+        example: COMPANY_REGISTER
+        synonyms: link source; evidence
+    - name: group_customer_id
+      type: STRING
+      required: false
+      description: customer_id of the top parent, set only when that top organisation is itself a customer of the
+        operator; null otherwise
+      sensitivity: pii
+      businessName: Group Customer ID
+      businessDefinition: Ties the group to the customer record the operator bills, so group terms are read from
+        that record.
+      validationRules:
+      - type: regex
+        constraint: ^TEL-CUS-[0-9]{8}$
+        message: Value must match pattern ^TEL-CUS-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TEL-CUS-00009001
+        synonyms: group customer key; top customer
+        references: bronze.tc_customer.customer_register_v1.customer_id
+    - name: valid_from
+      type: DATE
+      required: true
+      description: First day the link applied, from the date the evidence gives; the date a group change takes effect
+      sensitivity: internal
+      businessName: Valid From
+      businessDefinition: Dates when the organisation joined its current group, so a group agreement or credit review
+        sees how long the link has stood; ended links leave at the next build, so history stays in the source.
+      tags:
+      - time-dimension
+      labels:
+        example: '2025-07-01'
+        synonyms: link start; applies from
+    - name: verified_at
+      type: TIMESTAMP
+      required: false
+      description: Timestamp (UTC) the link was last confirmed against its evidence; null if never confirmed
+      sensitivity: internal
+      businessName: Verified At
+      businessDefinition: Shows how stale a group link is; a link confirmed long ago needs checking before a group
+        credit decision.
+      labels:
+        example: '2026-10-30T09:00:00Z'
+        synonyms: last verified; confirmation time
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: business_customer_group_hierarchy_key_unique
+        type: uniqueness
+        selector: org_hierarchy_link_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (org_hierarchy_link_id) must be unique per record.
+      - id: business_customer_group_hierarchy_required_complete
+        type: completeness
+        selector: party_id,ancestor_party_id,depth,top_party_id,relationship_source_code,valid_from
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: business_customer_group_hierarchy_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: business_customer_group_hierarchy_org_hierarchy_link_id_valid
+        type: valid_values
+        selector: org_hierarchy_link_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^OHL-[0-9]{10}$.
+      - id: business_customer_group_hierarchy_party_id_valid
+        type: valid_values
+        selector: party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{12}$.
+      - id: business_customer_group_hierarchy_ancestor_party_id_valid
+        type: valid_values
+        selector: ancestor_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{12}$.
+      - id: business_customer_group_hierarchy_top_party_id_valid
+        type: valid_values
+        selector: top_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{12}$.
+      - id: business_customer_group_hierarchy_relationship_source_code_valid
+        type: valid_values
+        selector: relationship_source_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: COMPANY_REGISTER, LEI_RELATIONSHIP, CUSTOMER_DECLARED, ACCOUNT_TEAM.'
+      - id: business_customer_group_hierarchy_group_customer_id_valid
+        type: valid_values
+        selector: group_customer_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TEL-CUS-[0-9]{8}$.
+      - id: business_customer_group_hierarchy_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: business_customer_group_hierarchy_party_id_ref
+        type: valid_values
+        selector: party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null party_id must exist in Party Register (DP003).
+      - id: business_customer_group_hierarchy_ancestor_party_id_ref
+        type: valid_values
+        selector: ancestor_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null ancestor_party_id must exist in Party Register (DP003).
+      - id: business_customer_group_hierarchy_top_party_id_ref
+        type: valid_values
+        selector: top_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null top_party_id must exist in Party Register (DP003).
+      - id: business_customer_group_hierarchy_group_customer_id_ref
+        type: valid_values
+        selector: group_customer_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null group_customer_id must exist in Customer Register (DP002).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-customer
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-business-account-managers
+      - group:tc-billing-operations
+      - group:tc-revenue-assurance-analysts
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-customer-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - party_id
+        - ancestor_party_id
+        - top_party_id
+        - group_customer_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-revenue-assurance-analysts
+        columns:
+        - party_id
+        - ancestor_party_id
+        - top_party_id
+        - group_customer_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Corporate group of each business organisation, its ancestors and top parent within the
+        Customer and Party domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: business_customer_group_hierarchy_semantic_model
+    description: 'Business semantics of Business Customer Group Hierarchy (DP015) for analysts, BI tools and AI
+      agents. Grain: One row per business organisation and each of its ancestor organisations in its corporate group,
+      the organisation itself at depth 0 (closure table), at the current state of the links. Exports to an Open
+      Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: valid_from
+    entities:
+    - name: org_hierarchy_link_id
+      type: primary
+      expr: org_hierarchy_link_id
+      description: Primary key. One row per business organisation and each of its ancestor organisations in its
+        corporate group, the organisation itself at depth 0 (closure table), at the current state of the links.
+    - name: party_id
+      type: foreign
+      expr: party_id
+      description: References Party Register (DP003); joins to its primary entity of the same name. party_id of
+        the business organisation whose group is described (the child end of the link)
+    - name: ancestor_party_id
+      type: foreign
+      expr: ancestor_party_id
+      description: References Party Register (DP003); joins to its primary entity of the same name. party_id of
+        an ancestor organisation in the group, the organisation itself at depth 0
+    - name: top_party_id
+      type: foreign
+      expr: top_party_id
+      description: References Party Register (DP003); joins to its primary entity of the same name. party_id of
+        the ultimate parent known for the organisation, the organisation itself when it has no parent
+    - name: group_customer_id
+      type: foreign
+      expr: group_customer_id
+      description: References Customer Register (DP002); joins to its primary entity of the same name. customer_id
+        of the top parent, set only when that top organisation is itself a customer of the operator; null otherwise
+    dimensions:
+    - name: relationship_source_code
+      type: categorical
+      expr: relationship_source_code
+      description: 'Evidence behind the link: COMPANY_REGISTER extract, LEI_RELATIONSHIP (Legal Entity Identifier
+        relationship data), CUSTOMER_DECLARED by the customer, or ACCOUNT_TEAM judgement'
+    - name: valid_from
+      type: time
+      expr: valid_from
+      description: First day the link applied, from the date the evidence gives; the date a group change takes effect
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: organisation_count
+      description: Count of distinct business organisations; a link row counts its child once.
+      agg: count_distinct
+      expr: party_id
+      createMetric: false
+      aggTimeDimension: valid_from
+    - name: link_count
+      description: Count of distinct organisation-to-ancestor links, including the depth 0 self links.
+      agg: count_distinct
+      expr: org_hierarchy_link_id
+      createMetric: false
+      aggTimeDimension: valid_from
+    metrics:
+    - name: group_member_organisation_count
+      description: 'Business organisations with at least one ancestor, each counted once: the members of a corporate
+        group.'
+      type: simple
+      measure: organisation_count
+      filter: depth > 0
+      owner: tc-customer
+    - name: group_link_count
+      description: 'Ancestor links below depth 0: each organisation-to-ancestor link, the base of the declared-link
+        share.'
+      type: simple
+      measure: link_count
+      filter: depth > 0
+      owner: tc-customer
+    - name: declared_link_count
+      description: Group links resting only on customer or account-team statements, with no register or LEI evidence;
+        they need confirming before group credit relies on them.
+      type: simple
+      measure: link_count
+      filter: depth > 0 AND relationship_source_code IN ('CUSTOMER_DECLARED', 'ACCOUNT_TEAM')
+      owner: tc-customer
+    - name: declared_link_share
+      description: Share of group links resting on declared or account-team evidence rather than a register; it
+        falls as links are verified.
+      type: ratio
+      numerator: declared_link_count
+      denominator: group_link_count
+      owner: tc-customer
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per business organisation and each of its ancestor organisations in its corporate group, the
+        organisation itself at depth 0 (closure table), at the current state of the links.
+      ai-instructions: 'Current state: one row per organisation and each of its ancestors, with depth 0 for the
+        organisation itself. Count organisations with organisation_count, never rows, and never sum ownership_pct
+        or amounts across ancestors. Group members by top_party_id, and treat a declared or account-team link as
+        unconfirmed. Party keys are personal data for sole traders: answer with counts.'
+      ai-example-questions: How many business organisations belong to a corporate group today, and how many distinct
+        groups do they form? | How many group links rest only on customer-declared or account-team evidence? | Which
+        top parents head the largest groups by number of member organisations?
+      ai-synonyms: Corporate Group Closure; Business Group Tree; Organisation Hierarchy; Group Ownership Closure
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp015_business_customer_group_hierarchy.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+builds:
+- id: ingest-business-customer-group-hierarchy
+  description: Continuously lands telco.crm.organisation-relationship.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table tc_silver.customer.business_customer_group_hierarchy on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - business_customer_group_hierarchy
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.crm.organisation-relationship.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_silver/customer/dlq/business_customer_group_hierarchy
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.crm.organisation-relationship.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-business-customer-group-hierarchy-v1
+consumes:
+- productId: bronze.tc_customer.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column top_party_id is a foreign key into DP003, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.tc_customer.customer_register_v1
+  exposeId: customer_register
+  versionConstraint: ^1.0.0
+  purpose: Column group_customer_id is a foreign key into DP002, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_enterprise_iot.business_renewal_and_churn_risk_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.tc_enterprise_iot.business_account_360_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_customer.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_customer.customer_register_v1
+    exposeId: customer_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: CRM organisation relationship feed, checked against company-register and LEI relationship
+      data (incremental merge over Redpanda, daily), joined to the Party Register and Customer Register
+    taxonomy-lineage: CRM organisation relationship feed -> DP015 (keys from DP003 and DP002) -> group credit and
+      consolidated business billing; read by DP418 and DP535
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-customer
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp015_business_customer_group_hierarchy.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp015_business_customer_group_hierarchy.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-business-account-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-customer-pipeline
+    permissions:
+    - write
+    - insert
+    - update

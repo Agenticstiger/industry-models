@@ -1,0 +1,373 @@
+{
+ "ref": "DP064",
+ "name": "Cash Forecast Line",
+ "layer": "silver",
+ "schema_name": "treasury",
+ "table": "cash_forecast_line",
+ "domain": "Treasury, Cash and Payments",
+ "domain_code": "treasury",
+ "subdomain": "Cash and Liquidity",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "daily cash forecast by entity, currency and flow category against the actual",
+ "value_stream": "Cash in Sight",
+ "owner_team": "fin-treasury",
+ "grain": "One row per forecast run, legal entity, currency, cash flow category and value date: the forecast net flow and, once the value date's end-of-day statements are in, the actual net flow and the absolute error.",
+ "description": "The treasury system's cash forecast at line level: for each forecast run and cut-off date, the expected net inflow or outflow per legal entity, currency, cash flow category (customer receipts, supplier payments, payroll, tax, capex, financing, treasury deals, margin, intercompany, dividends) and value date, with its method, and the actual flow from bank statements once the date has passed. Forecast accuracy, buffer sizing, idle cash and FX exposure read it; unpublished periods are restricted under MAR.",
+ "business_value": "Without forecast lines compared with actuals the error stays invisible: the group holds a buffer sized on guesswork, borrows short term when a forecast receipt slips and leaves cash idle when an outflow was overstated.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "treasury-teams",
+  "chief-financial-officer",
+  "fpa-analysts",
+  "financial-controllers",
+  "ai-agents"
+ ],
+ "standards": [
+  "IAS 7 Statement of Cash Flows",
+  "Regulation (EU) No 596/2014 (MAR) Arts 7 and 17",
+  "ISO 4217"
+ ],
+ "topic": "fp.tms.cash-forecast.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Treasury management system cash forecasting (each run's lines by entity, currency, category and value date, and the actuals it assigns from categorised statement entries; daily extract over Redpanda merged on cash_forecast_line_id), conformed to DP184 and DP164 and translated at DP054 closing rates",
+ "taxonomy_lineage": "Treasury management system cash forecasting, DP053, DP054, DP057, DP058, DP059, DP098, DP109, DP164, DP166, DP182 -> DP064 -> DP066; the cash forecasting use cases read it directly",
+ "consumes": [
+  [
+   "DP057",
+   "End-of-day BOOKED entries (CAMT_053, MT940) by value date, whose net flow per entity and currency the actuals of all categories of a run must sum to."
+  ],
+  [
+   "DP053",
+   "Holding entity and currency of each own account, which place every statement entry's flow on the forecast's legal entity and currency."
+  ],
+  [
+   "DP054",
+   "CLOSING rates into EUR at the run's cut-off date, which translate the forecast amount, the absolute error and the absolute actual."
+  ],
+  [
+   "DP098",
+   "Open approved supplier invoices by payment_due_date at the cut-off, which the OPEN_ITEMS supplier payment lines must cover."
+  ],
+  [
+   "DP109",
+   "Open receivable items at the cut-off, which the OPEN_ITEMS customer receipt lines must cover by expected payment date."
+  ],
+  [
+   "DP059",
+   "Drawn amounts, maturities and rate basis of ACTIVE facilities, behind the CONTRACTUAL_SCHEDULE financing lines."
+  ],
+  [
+   "DP058",
+   "Settlement and maturity flows of BOOKED and CONFIRMED deals, behind the TREASURY_DEALS lines."
+  ],
+  [
+   "DP166",
+   "PERIODIC_RESULTS matters: the one with the first period end on or after the value date sets pre_publication_restricted_flag."
+  ],
+  [
+   "DP182",
+   "Settlement days of each currency (settlement_day_flag), on which every forecast value date must fall."
+  ],
+  [
+   "DP216",
+   "Unpaid DEFERMENT and IMMEDIATE charges of every group role, by payment_due_date: customs duty and import VAT outflows forecast as TAX flows (postponed import VAT moves no cash)."
+  ],
+  [
+   "DP211",
+   "Charges advanced for clients not yet collected, with recharge invoice and receivable status: the client reimbursements forecast as CUSTOMER_RECEIPTS once recharged."
+  ]
+ ],
+ "partition_by": [
+  "forecast_cut_off_date"
+ ],
+ "columns": [
+  {
+   "name": "cash_forecast_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CFL-[0-9]{8}-[0-9]{2}-[0-9a-f]{16}$",
+   "desc": "Line key: CFL-, the run's cut-off date and sequence (forecast_run_id without CFR-) and the first 16 hex characters of a SHA-256 of entity, currency, category and value date",
+   "bd": "Gives each forecast amount one stable key, so the actual merged in after the value date updates the same row and an accuracy review can cite the line.",
+   "example": "CFL-20261127-01-4e9a0c7b2f31d856",
+   "syn": "forecast line id; cash forecast key"
+  },
+  {
+   "name": "forecast_run_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CFR-[0-9]{8}-[0-9]{2}$",
+   "desc": "Forecast run: CFR-, the run's cut-off date (yyyymmdd) and a two-digit sequence of runs cut off that day, as the treasury system numbers it; an entity resubmission inside a run replaces its lines",
+   "bd": "Separates successive forecasts, so accuracy compares each run with what happened and a projection is read from one run, never from several mixed.",
+   "example": "CFR-20261127-01",
+   "syn": "forecast run; forecast version"
+  },
+  {
+   "name": "forecast_cut_off_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Date up to which the run used actual balances and open items; the as-of date of the forecast, from which horizon_days counts, and the partition key",
+   "bd": "Dates each forecast, so a 13-week forecast cut off on a Friday is judged only against what was known that Friday.",
+   "example": "2026-11-27",
+   "syn": "cut-off date; forecast date; as-of date"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP184.legal_entity_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Legal Entity Anchor (DP184) key of the group entity whose accounts the flow is expected to move",
+   "bd": "Places each expected flow in the company that must fund or place it, the level at which surpluses are pooled and deficits borrowed.",
+   "example": "LE-529900T8BM49AURSDO55",
+   "syn": "legal entity; company; forecasting entity"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of forecast_amount and actual_amount, the currency the flow will move in",
+   "bd": "Liquidity and FX exposure are managed per currency: a forecast USD outflow is what an FX forward is sized against.",
+   "example": "EUR",
+   "syn": "flow currency; forecast currency"
+  },
+  {
+   "name": "cash_flow_category_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CUSTOMER_RECEIPTS",
+    "SUPPLIER_PAYMENTS",
+    "PAYROLL",
+    "TAX",
+    "CAPEX",
+    "FINANCING",
+    "TREASURY_DEALS",
+    "MARGIN_COLLATERAL",
+    "INTERCOMPANY",
+    "DIVIDENDS",
+    "OTHER"
+   ],
+   "desc": "Treasury cash flow category, a list owned here: CUSTOMER_RECEIPTS, SUPPLIER_PAYMENTS, PAYROLL, TAX, CAPEX, FINANCING, TREASURY_DEALS, MARGIN_COLLATERAL, INTERCOMPANY, DIVIDENDS or OTHER",
+   "bd": "Customer or funder receipts; operating supplier payments; pay runs; taxes; capital spend; debt drawn, repaid and interest; FX and money-market settlements; margin calls; group-internal; dividends paid; rest.",
+   "example": "CUSTOMER_RECEIPTS",
+   "syn": "cash flow category; flow type"
+  },
+  {
+   "name": "value_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "none",
+   "desc": "Date the flow is expected to move on the bank account, a settlement day of the currency (DP182); actuals are matched on DP057 value_date",
+   "bd": "The day cash is expected in or out, on which daily funding is planned; a receipt forecast for the wrong day is borrowing the group did not need.",
+   "example": "2026-12-04",
+   "syn": "value date; expected payment date"
+  },
+  {
+   "name": "horizon_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "none",
+   "range": ">= 0",
+   "range_msg": "The value date cannot fall before the run's cut-off date",
+   "desc": "Calendar days from forecast_cut_off_date to value_date; 0 for the cut-off day itself",
+   "bd": "Groups accuracy by horizon: short horizons drive the daily funding decision, longer ones the size of the buffer, and error usually grows with the horizon.",
+   "example": "7",
+   "syn": "forecast horizon; days ahead"
+  },
+  {
+   "name": "forecast_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Forecast net flow of the line in currency_code, signed as DP057 entries: positive money in, negative money out",
+   "bd": "What treasury expected to move; summed per entity, currency and day within one run it gives the projected net flow that borrowing and placing decisions rest on.",
+   "example": "1840000.00",
+   "syn": "forecast; expected flow"
+  },
+  {
+   "name": "actual_amount",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Realised net flow in currency_code the treasury system assigned to the category from DP057 BOOKED end-of-day entries of this value date, same sign; null until that day's statements are complete",
+   "bd": "What the forecast is judged against; 0.00 where nothing moved, so a receipt that never came counts as a full miss rather than as missing data.",
+   "example": "1512300.00",
+   "syn": "actual flow; realised cash flow"
+  },
+  {
+   "name": "forecast_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "forecast_amount translated to EUR at the DP054 CLOSING rate of the cut-off date (the latest earlier one where none), same sign; equal to it for EUR",
+   "bd": "Adds entities and currencies into one projected net flow per day for the group, the figure idle-cash and short-term funding decisions are made on.",
+   "example": "1840000.00",
+   "syn": "EUR forecast; forecast in group currency"
+  },
+  {
+   "name": "absolute_error_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An absolute error cannot be negative",
+   "desc": "Absolute difference between forecast_amount and actual_amount, in EUR at the same cut-off rate; null until actual_amount is set",
+   "bd": "The forecast miss in money whatever its direction; summed by horizon, entity or category it shows where the liquidity buffer is spent on forecast error.",
+   "example": "327700.00",
+   "syn": "absolute error; forecast miss"
+  },
+  {
+   "name": "absolute_actual_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An absolute actual flow cannot be negative",
+   "desc": "Absolute value of actual_amount in EUR at the same cut-off rate; null until actual_amount is set; the denominator of the weighted error",
+   "bd": "Weighs the error by the size of the flows that actually moved, so a large miss on a small category and a small miss on payroll read in proportion.",
+   "example": "1512300.00",
+   "syn": "absolute actual; gross actual flow"
+  },
+  {
+   "name": "forecast_source_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN_ITEMS",
+    "CONTRACTUAL_SCHEDULE",
+    "ENTITY_INPUT",
+    "MODEL"
+   ],
+   "desc": "Method behind the larger part of the amount, a list owned here: OPEN_ITEMS (payables, receivables), CONTRACTUAL_SCHEDULE (debt, deals, pay and tax calendars), ENTITY_INPUT (an entity's entry) or MODEL",
+   "bd": "Shows which method misses most: open items are right on amount but late on date, entity inputs drift, and a MODEL amount counts only once a named person accepted it in DP164.",
+   "example": "OPEN_ITEMS",
+   "syn": "forecast method; forecast source"
+  },
+  {
+   "name": "ai_suggestion_id",
+   "type": "STRING",
+   "fk": "DP164.ai_suggestion_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Finance AI Suggestion Decision Log (DP164) key of the FORECAST suggestion accepted, modified or overridden for this line, with the human decision; null when no model proposed the amount",
+   "bd": "Proves a model's number entered the forecast only through a named person (rule D6), and lets accuracy compare accepted model figures with entity inputs.",
+   "example": "AIS-20261127-00004127",
+   "syn": "AI suggestion; model proposal"
+  },
+  {
+   "name": "pre_publication_restricted_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True while the DP166 PERIODIC_RESULTS matter with the earliest reporting_period_end_date on or after value_date is pre-publication restricted; false for an unlisted group",
+   "bd": "Unpublished cash results and forecasts can be inside information (MAR Arts 7 and 17): while true only insider-list members (DP169) of the matter read the row, and no AI agent does.",
+   "example": "true",
+   "syn": "pre-publication flag; inside information flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "forecast_line_count",
+   "agg": "count_distinct",
+   "expr": "cash_forecast_line_id",
+   "desc": "Count of distinct forecast lines in the selection."
+  },
+  {
+   "name": "forecast_eur_total",
+   "agg": "sum",
+   "expr": "forecast_amount_eur",
+   "non_additive": true,
+   "desc": "Signed forecast net flow in EUR; adds over value dates, entities and categories within one run, never across runs or cut-off dates."
+  },
+  {
+   "name": "absolute_error_eur_total",
+   "agg": "sum",
+   "expr": "absolute_error_eur",
+   "desc": "Sum of absolute forecast errors in EUR over lines whose actual is known; adds across runs for an accuracy period."
+  },
+  {
+   "name": "absolute_actual_eur_total",
+   "agg": "sum",
+   "expr": "absolute_actual_eur",
+   "desc": "Sum of absolute actual flows in EUR over lines whose actual is known; the base the error is weighed against."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "margin_collateral_forecast_error_eur",
+   "desc": "Absolute forecast miss in EUR on margin and collateral lines whose value date has passed, by horizon, entity and currency: how well treasury foresaw the calls its margin reserve is sized for.",
+   "type": "simple",
+   "measure": "absolute_error_eur_total",
+   "filter": "cash_flow_category_code = 'MARGIN_COLLATERAL' AND actual_amount IS NOT NULL"
+  },
+  {
+   "name": "forecast_error_eur",
+   "type": "simple",
+   "measure": "absolute_error_eur_total",
+   "filter": "actual_amount IS NOT NULL",
+   "desc": "Absolute forecast miss in EUR on lines whose value date has passed, by horizon, entity, currency or category."
+  },
+  {
+   "name": "realised_flow_eur",
+   "type": "simple",
+   "measure": "absolute_actual_eur_total",
+   "filter": "actual_amount IS NOT NULL",
+   "desc": "Gross actual cash flows in EUR on the same lines: the base forecast accuracy is measured against."
+  },
+  {
+   "name": "weighted_forecast_error_share",
+   "type": "ratio",
+   "numerator": "forecast_error_eur",
+   "denominator": "realised_flow_eur",
+   "desc": "Absolute forecast error as a share of gross actual flows (weighted absolute error), by horizon, entity, currency or category; the cash forecast accuracy KPI, lower is better."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "forecast_actuals_tie_to_statements",
+   "type": "accuracy",
+   "selector": "forecast_run_id,legal_entity_id,currency_code,value_date,actual_amount",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Within one run, the actual_amount of all categories of an entity, currency and value date sums to the net DP057 BOOKED end-of-day entry_amount of that entity's accounts in that currency with that value date; flows nobody forecast sit in a zero-forecast line, unclassified ones in OTHER."
+  },
+  {
+   "id": "forecast_line_consistency",
+   "type": "accuracy",
+   "selector": "forecast_cut_off_date,value_date,horizon_days,currency_code,actual_amount,absolute_error_eur,absolute_actual_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "horizon_days equals value_date minus forecast_cut_off_date; value_date is a DP182 day with settlement_day_flag true for currency_code; absolute_error_eur and absolute_actual_eur are null exactly when actual_amount is null."
+  }
+ ],
+ "ai_instructions": "One forecast_run_id per projection: runs repeat value dates, so never add forecasts across runs. Amounts are signed (+ in, - out); EUR uses the cut-off rate. Accuracy is error over realised flow, never an average of line percentages. Leave TREASURY_DEALS out of FX exposure. Read only rows with pre_publication_restricted_flag = false. The agent explains and proposes; a named treasurer decides.",
+ "ai_questions": "What net cash flow in EUR did run CFR-20261127-01 forecast for each legal entity, week by week? | What was the weighted forecast error by horizon week and cash flow category for runs cut off in October 2026? | Which entities and categories had the largest absolute forecast error in EUR for value dates in October 2026?",
+ "ai_synonyms": "Cash Forecast; Liquidity Forecast; 13-Week Cash Forecast; Cash Flow Projection; Forecast versus Actual Cash"
+}

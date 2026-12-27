@@ -1,0 +1,863 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP367 | Workforce, Equipment and Supply
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.acuity.census-entry.v1 -> Databricks Unity Catalog hc_bronze.workforce.patient_acuity_and_dependency_census (Delta)
+# Lineage   : Acuity and dependency tool -> DP367 -> DP381
+# Grain     : One row per inpatient scored at one ward acuity census (usually once or twice a local calendar day), from the validated acuity and dependency tool, merged to its latest status.
+# Standards : HL7 FHIR R5 Observation; Pflegepersonalbemessungsverordnung (PPBV) with PPR 2.0 (Germany, member-state example); Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_workforce.patient_acuity_and_dependency_census_v1
+name: Patient Acuity and Dependency Census
+description: 'Patient-level scores from the health system''s validated acuity and dependency tool at each ward census:
+  one entry per inpatient scored, with the instrument and level, the nursing care hours the level implies for the
+  census period, enhanced observation need, who scored it and when, and its FHIR Observation status. It is the measured
+  demand side of safe staffing: shift staffing against need (DP381), establishment reviews and acuity-led rostering
+  read it; national instruments are parameters.'
+domain: Workforce, Equipment and Supply
+tags:
+- health-care
+- bronze
+- source-aligned
+- workforce
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp367
+  taxonomy-domain: workforce
+  industry: health-care
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: hc-workforce-supply
+  business-value: Without measured acuity, wards are staffed to fixed templates, a shift short of nursing hours
+    against need goes unseen, and establishment reviews and statutory staffing returns rest on estimates instead
+    of the patients actually on the ward.
+  grain: One row per inpatient scored at one ward acuity census (usually once or twice a local calendar day), from
+    the validated acuity and dependency tool, merged to its latest status.
+  consumers: nursing-teams, workforce-planners, rostering-teams, quality-and-safety-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Observation; Pflegepersonalbemessungsverordnung (PPBV) with PPR 2.0 (Germany, member-state
+    example); Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-workforce-supply
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-workforce-supply'
+    oncall: hc-workforce-supply-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Workforce, Equipment and Supply
+    subdomain: Safe Staffing
+    businessCapability: measured patient acuity and dependency at each ward census, to staff to need
+    valueStream: Staff and Equip Care Safely
+exposes:
+- exposeId: patient_acuity_and_dependency_census
+  title: Patient Acuity and Dependency Census
+  description: 'Without measured acuity, wards are staffed to fixed templates, a shift short of nursing hours against
+    need goes unseen, and establishment reviews and statutory staffing returns rest on estimates instead of the
+    patients actually on the ward. Grain: One row per inpatient scored at one ward acuity census (usually once or
+    twice a local calendar day), from the validated acuity and dependency tool, merged to its latest status.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - workforce
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: workforce
+      table: patient_acuity_and_dependency_census
+      region: eu-central-1
+      partitionBy: &id001
+      - census_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: acuity_census_entry_id
+      type: STRING
+      required: true
+      description: 'Key the acuity tool mints for one patient''s score at one ward census: ACE- and a 12-digit sequence;
+        kept through checks and corrections, never reused'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Acuity Census Entry ID
+      businessDefinition: Lets each scored patient count once in a ward's census and be cited when a score is challenged
+        or corrected, however often its status changes.
+      validationRules:
+      - type: regex
+        constraint: ^ACE-[0-9]{12}$
+        message: Value must match pattern ^ACE-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: ACE-000418722113
+        synonyms: acuity entry id; census entry id; acuity score id
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the inpatient scored (FHIR Observation.subject)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Lets nurse leaders check a score against the record and follow dependency across a stay;
+        personal data, so agents count patients and never see the key.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient; patient number
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: encounter_id
+      type: STRING
+      required: true
+      description: Encounter Register (DP028) key of the inpatient or short-stay encounter the patient was in at
+        the census (FHIR Observation.encounter)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Encounter ID
+      businessDefinition: Places the score in its stay, so census completeness is checked against the patients actually
+        admitted and acuity over a stay can be related to its length.
+      validationRules:
+      - type: regex
+        constraint: ^EN-[0-9]{11}$
+        message: Value must match pattern ^EN-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: EN-20261030417
+        synonyms: encounter; admission; inpatient stay
+        references: bronze.hc_access.encounter_register_v1.encounter_id
+    - name: ward_location_id
+      type: STRING
+      required: true
+      description: 'Care Location Register (DP001) key of the ward or unit whose census the entry belongs to: the
+        ward the patient was on at census_at'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ward Location ID
+      businessDefinition: Sums need per ward and census against the staff rostered there (DP381); a ward key is
+        not personal data, so agents count by ward (below 10 suppressed); restricted-category rows follow DP022
+        labels.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: LOC-0021450
+        synonyms: ward; unit; census ward
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: census_date
+      type: DATE
+      required: true
+      description: Local calendar date of census_at; the business date and the partition key
+      sensitivity: internal
+      businessName: Census Date
+      businessDefinition: Counts need by the local day staffing is planned for, matching the roster's shift_date;
+        a correction made later keeps the entry on its census date.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-23'
+        synonyms: census date; acuity date
+    - name: census_at
+      type: TIMESTAMP
+      required: true
+      description: Scheduled time (UTC) of the ward census round the entry belongs to, such as one afternoon census
+        a day or one per shift; one ward and census_at make one ward census
+      sensitivity: internal
+      businessName: Census At
+      businessDefinition: Groups the patients scored together, so a ward's total need is compared with the staffing
+        of the shift it informs; each ward's census times follow the tool's protocol.
+      labels:
+        example: '2026-11-23T14:00:00Z'
+        synonyms: census time; census round
+    - name: assessed_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the score was first recorded in the acuity tool; later checks and corrections keep
+        it
+      sensitivity: internal
+      businessName: Assessed At
+      businessDefinition: Shows scores recorded long after the census, which describe another shift's patients and
+        weaken the staffing decisions and returns built on them.
+      labels:
+        example: '2026-11-23T14:26:00Z'
+        synonyms: scored at; assessment time
+    - name: assessed_by_employee_id
+      type: STRING
+      required: false
+      description: Employee Register (DP358) key of the nurse or midwife who scored the patient; null when the source
+        records no assessor
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Assessed By Employee ID
+      businessDefinition: Supports inter-rater checks and training where scores drift between assessors; staff personal
+        data, never shown to agents or used to rank individuals.
+      validationRules:
+      - type: regex
+        constraint: ^EMP-[0-9]{7}$
+        message: Value must match pattern ^EMP-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: EMP-0187342
+        synonyms: assessed by; scoring nurse
+        references: bronze.hc_workforce.employee_register_v1.employee_id
+    - name: acuity_tool_code
+      type: STRING
+      required: true
+      description: 'Acuity and dependency instrument and version as the tool records it: a national instrument set
+        in law, such as PPR 2.0 under Germany''s PPBV, or a validated local tool'
+      sensitivity: internal
+      businessName: Acuity Tool Code
+      businessDefinition: Levels and hours compare only within one instrument and version; a ward that changes tool
+        starts a new series in staffing trends and establishment reviews.
+      tags:
+      - dimension
+      labels:
+        example: PPR 2.0
+        synonyms: acuity tool; instrument
+    - name: acuity_level_code
+      type: STRING
+      required: true
+      description: Level or group the instrument assigns, on its own scale, such as PPR 2.0's general and special
+        care levels (A2/S2); a STRING because scales differ by instrument
+      sensitivity: phi
+      businessName: Acuity Level Code
+      businessDefinition: Says how dependent the patient is and sets their share of nursing time; it is health data,
+        and levels are compared only within one acuity_tool_code.
+      tags:
+      - dimension
+      labels:
+        example: A2/S2
+        synonyms: acuity level; dependency level; care level
+    - name: required_care_hours
+      type: DECIMAL(8,2)
+      required: false
+      description: Nursing care hours the instrument's time values give the patient for the period the census covers
+        (24 hours for a daily census, the shift for a per-shift census), computed by the tool
+      sensitivity: phi
+      businessName: Required Care Hours
+      businessDefinition: Summed over a ward's patients it is the required staffing the roster is judged against,
+        the measured need behind safe staffing and statutory staffing returns.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Required care hours cannot be negative
+      labels:
+        example: '5.75'
+        synonyms: required care hours; nursing time required
+    - name: enhanced_observation_flag
+      type: BOOLEAN
+      required: true
+      description: True when the patient needs enhanced observation at this census, one-to-one or cohorted within
+        sight of a dedicated staff member, beyond what the acuity level covers
+      sensitivity: phi
+      businessName: Enhanced Observation Flag
+      businessDefinition: Adds staff on top of the acuity requirement and drives requests for extra shifts; it often
+        reflects delirium, falls or self-harm risk, so it is health data.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: enhanced observation; one-to-one care
+    - name: observation_status
+      type: STRING
+      required: true
+      description: 'Status of the score (FHIR R5 Observation.status, upper snake, the subset DP114 uses): PRELIMINARY,
+        FINAL, AMENDED, CORRECTED or ENTERED_IN_ERROR'
+      sensitivity: internal
+      businessName: Observation Status
+      businessDefinition: 'PRELIMINARY: scored, awaiting the nurse in charge''s check; FINAL: confirmed; AMENDED
+        or CORRECTED: changed after confirmation; ENTERED_IN_ERROR: wrong patient or census, never counted.'
+      validationRules:
+      - type: enum
+        constraint: PRELIMINARY,FINAL,AMENDED,CORRECTED,ENTERED_IN_ERROR
+        message: 'Value must be one of: PRELIMINARY, FINAL, AMENDED, CORRECTED, ENTERED_IN_ERROR'
+      tags:
+      - dimension
+      labels:
+        example: FINAL
+        synonyms: score status; entry status
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: patient_acuity_and_dependency_census_key_unique
+        type: uniqueness
+        selector: acuity_census_entry_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (acuity_census_entry_id) must be unique per record.
+      - id: patient_acuity_and_dependency_census_required_complete
+        type: completeness
+        selector: patient_id,encounter_id,ward_location_id,census_date,census_at,assessed_at,acuity_tool_code,acuity_level_code,enhanced_observation_flag,observation_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: patient_acuity_and_dependency_census_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: patient_acuity_and_dependency_census_acuity_census_entry_id_valid
+        type: valid_values
+        selector: acuity_census_entry_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ACE-[0-9]{12}$.
+      - id: patient_acuity_and_dependency_census_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: patient_acuity_and_dependency_census_encounter_id_valid
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EN-[0-9]{11}$.
+      - id: patient_acuity_and_dependency_census_ward_location_id_valid
+        type: valid_values
+        selector: ward_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: patient_acuity_and_dependency_census_assessed_by_employee_id_valid
+        type: valid_values
+        selector: assessed_by_employee_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EMP-[0-9]{7}$.
+      - id: patient_acuity_and_dependency_census_observation_status_valid
+        type: valid_values
+        selector: observation_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PRELIMINARY, FINAL, AMENDED, CORRECTED, ENTERED_IN_ERROR.'
+      - id: patient_acuity_and_dependency_census_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: patient_acuity_and_dependency_census_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: patient_acuity_and_dependency_census_encounter_id_ref
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null encounter_id must exist in Encounter Register (DP028).
+      - id: patient_acuity_and_dependency_census_ward_location_id_ref
+        type: valid_values
+        selector: ward_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null ward_location_id must exist in Care Location Register (DP001).
+      - id: patient_acuity_and_dependency_census_assessed_by_employee_id_ref
+        type: valid_values
+        selector: assessed_by_employee_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null assessed_by_employee_id must exist in Employee Register (DP358).
+      - id: acuity_census_one_entry_per_patient_census
+        type: uniqueness
+        selector: encounter_id,census_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'At most one entry that is not ENTERED_IN_ERROR per encounter_id and census_at: a patient scored
+          twice at one census double counts the ward''s required hours.'
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-workforce-supply
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-nursing-teams
+      - group:hc-workforce-planners
+      - group:hc-rostering-teams
+      - group:hc-quality-and-safety-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-workforce-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - assessed_by_employee_id
+        - acuity_level_code
+        - required_care_hours
+        - enhanced_observation_flag
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-rostering-teams
+        columns:
+        - patient_id
+        - assessed_by_employee_id
+        - acuity_level_code
+        - required_care_hours
+        - enhanced_observation_flag
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-quality-and-safety-teams
+        columns:
+        - patient_id
+        - assessed_by_employee_id
+        - acuity_level_code
+        - required_care_hours
+        - enhanced_observation_flag
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - assessed_by_employee_id
+        - acuity_level_code
+        - required_care_hours
+        - enhanced_observation_flag
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Measured patient acuity and dependency at each ward census, to staff to need within the
+        Workforce, Equipment and Supply domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: patient_acuity_and_dependency_census_semantic_model
+    description: 'Business semantics of Patient Acuity and Dependency Census (DP367) for analysts, BI tools and
+      AI agents. Grain: One row per inpatient scored at one ward acuity census (usually once or twice a local calendar
+      day), from the validated acuity and dependency tool, merged to its latest status. Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: census_date
+    entities:
+    - name: acuity_census_entry_id
+      type: primary
+      expr: acuity_census_entry_id
+      description: Primary key. One row per inpatient scored at one ward acuity census (usually once or twice a
+        local calendar day), from the validated acuity and dependency tool, merged to its latest status.
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the inpatient scored (FHIR Observation.subject)
+    - name: encounter_id
+      type: foreign
+      expr: encounter_id
+      description: References Encounter Register (DP028); joins to its primary entity of the same name. Encounter
+        Register (DP028) key of the inpatient or short-stay encounter the patient was in at the census (FHIR Observation.encounter)
+    - name: ward_location_id
+      type: foreign
+      expr: ward_location_id
+      description: 'References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the ward or unit whose census the entry belongs to: the ward the patient
+        was on at census_at'
+    - name: assessed_by_employee_id
+      type: foreign
+      expr: assessed_by_employee_id
+      description: References Employee Register (DP358); joins to its primary entity of the same name. Employee
+        Register (DP358) key of the nurse or midwife who scored the patient; null when the source records no assessor
+    dimensions:
+    - name: census_date
+      type: time
+      expr: census_date
+      description: Local calendar date of census_at; the business date and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: acuity_tool_code
+      type: categorical
+      expr: acuity_tool_code
+      description: 'Acuity and dependency instrument and version as the tool records it: a national instrument set
+        in law, such as PPR 2.0 under Germany''s PPBV, or a validated local tool'
+    - name: acuity_level_code
+      type: categorical
+      expr: acuity_level_code
+      description: Level or group the instrument assigns, on its own scale, such as PPR 2.0's general and special
+        care levels (A2/S2); a STRING because scales differ by instrument
+    - name: enhanced_observation_flag
+      type: categorical
+      expr: enhanced_observation_flag
+      description: True when the patient needs enhanced observation at this census, one-to-one or cohorted within
+        sight of a dedicated staff member, beyond what the acuity level covers
+    - name: observation_status
+      type: categorical
+      expr: observation_status
+      description: 'Status of the score (FHIR R5 Observation.status, upper snake, the subset DP114 uses): PRELIMINARY,
+        FINAL, AMENDED, CORRECTED or ENTERED_IN_ERROR'
+    measures:
+    - name: census_entry_count
+      description: Count of distinct census entries; filter observation_status so entries entered in error are left
+        out.
+      agg: count_distinct
+      expr: acuity_census_entry_id
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: censused_patient_count
+      description: Count of distinct patients scored in the filter; never added across census rounds or days.
+      agg: count_distinct
+      expr: patient_id
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: required_care_hours_total
+      description: Sum of required nursing care hours; each entry covers its own census period, so it adds across
+        patients, rounds and days.
+      agg: sum
+      expr: required_care_hours
+      createMetric: false
+      aggTimeDimension: census_date
+    metrics:
+    - name: valid_census_entry_count
+      description: Patients scored at ward censuses, without entries entered in error; set against inpatients present
+        to measure census completeness.
+      type: simple
+      measure: census_entry_count
+      filter: observation_status != 'ENTERED_IN_ERROR'
+      owner: hc-workforce-supply
+    - name: total_required_care_hours
+      description: Nursing care hours required by measured acuity, by census date and tool; the need side of the
+        safe staffing comparison in DP381.
+      type: simple
+      measure: required_care_hours_total
+      filter: observation_status != 'ENTERED_IN_ERROR'
+      owner: hc-workforce-supply
+    - name: enhanced_observation_entry_count
+      description: Census entries of patients needing one-to-one or cohort observation, the main driver of extra
+        shift requests beyond the acuity requirement.
+      type: simple
+      measure: census_entry_count
+      filter: observation_status != 'ENTERED_IN_ERROR' AND enhanced_observation_flag = true
+      owner: hc-workforce-supply
+    - name: enhanced_observation_share
+      description: Share of scored patients needing enhanced observation, by month; a rising share signals staffing
+        demand the acuity levels alone do not show.
+      type: ratio
+      numerator: enhanced_observation_entry_count
+      denominator: valid_census_entry_count
+      owner: hc-workforce-supply
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per inpatient scored at one ward acuity census (usually once or twice a local calendar day),
+        from the validated acuity and dependency tool, merged to its latest status.
+      ai-instructions: 'One row per patient scored at a ward census, latest status; drop ENTERED_IN_ERROR. Sum required_care_hours
+        across patients, rounds and days (each covers its census period); compare levels only within one acuity_tool_code.
+        Patient, level, hours, observation need and assessor are personal data: give counts and totals by census
+        date, tool and ward, never per patient; suppress counts below 10.'
+      ai-example-questions: How many patients were scored at acuity censuses on each ward each day in the week to
+        22 November 2026? | What were the total nursing care hours required by measured acuity each day in November
+        2026, by acuity tool? | What share of scored patients needed enhanced observation in October 2026?
+      ai-synonyms: Acuity Census; Patient Dependency Scores; Nursing Workload Census; Safe Care Census; Acuity and
+        Dependency Record
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp367_patient_acuity_and_dependency_census.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-patient-acuity-and-dependency-census
+  description: Continuously lands health.acuity.census-entry.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table hc_bronze.workforce.patient_acuity_and_dependency_census on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - patient_acuity_and_dependency_census
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.acuity.census-entry.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/workforce/dlq/patient_acuity_and_dependency_census
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.acuity.census-entry.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-patient-acuity-and-dependency-census-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_workforce.ward_safe_staffing_shift_summary_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Acuity and dependency tool of the e-rostering and safe-care system (census entries over Redpanda,
+      merged on the entry id)
+    taxonomy-lineage: Acuity and dependency tool -> DP367 -> DP381
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-workforce-supply
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp367_patient_acuity_and_dependency_census.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp367_patient_acuity_and_dependency_census.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-nursing-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-workforce-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-rostering-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-quality-and-safety-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-workforce-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: patient_acuity_and_dependency_census
+    rules:
+    - id: acuity_census_ward_completeness
+      type: anomaly_detection
+      selector: ward_location_id,census_at,encounter_id
+      severity: warn
+      description: 'Flags a ward census whose valid entries fall below 90% of the inpatient and short-stay encounters
+        on that ward at census_at (DP033 ADT Event Stream): unscored patients understate need and the shift looks
+        safer than it is.'
+      notRunBecause: an anomaly check over a column list (a sequence per key)

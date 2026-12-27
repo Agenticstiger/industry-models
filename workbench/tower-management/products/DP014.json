@@ -1,0 +1,268 @@
+{
+ "ref": "DP014",
+ "name": "Uptime SLAs",
+ "layer": "gold",
+ "schema_name": "ops",
+ "table": "uptime_slas",
+ "domain": "Operations and AI Uptime",
+ "domain_code": "ops",
+ "subdomain": "SLA Assurance",
+ "capability": "Availability measurement against MNO penalty clauses",
+ "value_stream": "AI-Powered Uptime",
+ "owner_team": "tm-network-operations",
+ "grain": "One row per site, tenant and reporting month, holding measured availability against the contracted SLA.",
+ "description": "Availability ledger per site, tenant and month: downtime minutes from the alarm stream net of contractual exclusions, measured availability against the MLA target, breach state and computed penalty exposure, maintained continuously on Databricks from Site Alarms, Maintenance Tickets, MLA terms and Active Tenancy. This is the 99.9 percent promise made auditable: the same product the NOC steers by and the tenant settlement is computed from.",
+ "business_value": "Availability penalties are settled in cash against anchor tenants; a product both sides trust turns month-end disputes into a query.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "noc-operators",
+  "commercial-analysts",
+  "finance-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "ITU-T E.800 availability",
+  "TowerCo MLA SLA schedules"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, continuous)",
+ "taxonomy_lineage": "DP004, DP005, DP012, DP013 -> DP014 -> DP018, DP019",
+ "derived": true,
+ "build_sql": "INSERT INTO towerco_gold.ops.uptime_slas\nSELECT uptime.* FROM STREAM(towerco_bronze.iot.site_alarms) AS a\n  JOIN towerco_silver.commercial.active_tenancy t ON t.site_id = a.site_id AND t.tenancy_status = 'ACTIVE'\n  JOIN towerco_bronze.commercial.master_lease_agreements m ON m.mla_id = t.mla_id\n  LEFT JOIN towerco_silver.ops.maintenance_tickets w ON w.alarm_event_id = a.alarm_event_id,\n  LATERAL compute_availability(a.site_id, t.tenant_operator, m.sla_availability_target_pct,\n                               m.sla_penalty_rate_pct, window(a.alarm_ts, '1 month')) AS uptime",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks that windows outage-class alarms per site and tenant, nets out contractual exclusions (planned work, force majeure, grid failures where excluded), measures availability against the governing MLA target and computes penalty exposure in near real time.",
+ "consumes": [
+  [
+   "DP004",
+   "Availability targets, penalty rates and exclusion clauses per tenant contract."
+  ],
+  [
+   "DP005",
+   "Which tenants are on which site, so downtime is attributed per tenancy."
+  ],
+  [
+   "DP012",
+   "Outage-class alarms that downtime minutes are derived from."
+  ],
+  [
+   "DP013",
+   "Maintenance windows and resolution evidence that classify downtime as excluded or chargeable."
+  ],
+  [
+   "DP088",
+   "Correlated outages with root cause, tenants hit and exclusion evidence, so the SLA ledger settles on outage-level evidence."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "uptime_record_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of the site-tenant-month availability record",
+   "example": "UP-00042-ANCHOR_A-202610",
+   "syn": "sla record id",
+   "semanticType": "identifier",
+   "bd": "Settlement reference for one site, tenant and month: commercial and finance teams cite it when agreeing or disputing a penalty, so both sides work from the same record."
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site the availability is measured for",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier",
+   "bd": "Enterprise site key from the Site Master (DP001); ranks availability tower by tower to find chronic offenders and links each breach to its alarms and repair tickets."
+  },
+  {
+   "name": "mla_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP004.mla_id",
+   "sens": "internal",
+   "desc": "Master lease agreement whose SLA schedule governs the measurement",
+   "example": "MLA-ANCHOR_A-IE-2024-01",
+   "syn": "contract id",
+   "semanticType": "identifier",
+   "bd": "Points to the contract in Master Lease Agreements (DP004) that sets the target, penalty rate and exclusions, so any penalty can be traced to the terms that produced it."
+  },
+  {
+   "name": "tenant_operator",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "ANCHOR_A",
+    "ANCHOR_B",
+    "OTHER_MNO",
+    "ISP",
+    "GOVERNMENT",
+    "BROADCASTER"
+   ],
+   "desc": "Tenant the availability is owed to",
+   "example": "ANCHOR_A",
+   "syn": "tenant; MNO",
+   "bd": "Each tenant on a site holds its own SLA, so downtime and penalties are judged per tenant; portfolio figures across tenants are weighted by tenancy, never a plain average."
+  },
+  {
+   "name": "reporting_month",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "desc": "First day of the reporting month; running month-to-date until close",
+   "example": "2026-10-01",
+   "syn": "period",
+   "bd": "Settlement period for availability and penalties; the open month refreshes hourly until close, so in-month figures are an early warning and only closed months are settled."
+  },
+  {
+   "name": "downtime_minutes",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "desc": "Raw outage minutes attributed to the site-tenant in the month",
+   "example": "43.50",
+   "syn": "outage minutes",
+   "bd": "Starting point for every penalty calculation and dispute: all outage time on the tenancy before contract exclusions, read by the NOC as the real service impact."
+  },
+  {
+   "name": "excluded_downtime_minutes",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "desc": "Outage minutes excluded under the MLA (planned work, force majeure, excluded grid failure)",
+   "example": "12.00",
+   "syn": "excluded minutes",
+   "bd": "Minutes the TowerCo is not penalised for, backed by planned-work windows and outage evidence from Maintenance Tickets (DP013); the contract basis is named whenever a tenant disputes them."
+  },
+  {
+   "name": "availability_pct",
+   "type": "DECIMAL(7,4)",
+   "req": true,
+   "desc": "Measured availability in percent after exclusions",
+   "example": "99.9294",
+   "syn": "uptime %",
+   "bd": "The number tested against the contracted target to decide breach and penalty; averaged, never summed, and weighted by tenancy when tenants are combined."
+  },
+  {
+   "name": "sla_target_pct",
+   "type": "DECIMAL(6,3)",
+   "req": true,
+   "desc": "Contracted availability target from the MLA",
+   "example": "99.900",
+   "syn": "SLA target",
+   "bd": "Bar set by the tenant's MLA, carried from DP004 so each breach test can be reproduced; targets differ by tenant and contract, so one site can pass for one tenant and fail for another."
+  },
+  {
+   "name": "sla_met_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when measured availability meets or exceeds the target",
+   "example": "true",
+   "syn": "SLA pass",
+   "bd": "Pass or fail for the site-tenant-month: false rows form the breach list and carry penalty exposure, and three or more in the last six months make the site chronic."
+  },
+  {
+   "name": "penalty_amount",
+   "type": "DECIMAL(12,2)",
+   "sens": "confidential",
+   "desc": "Penalty exposure in contract currency where the SLA is breached",
+   "example": "0.00",
+   "syn": "penalty exposure; service credit",
+   "bd": "Cash service credit due to the tenant, priced from the MLA penalty rate and rent; held in each MLA's currency, so converted before agreements in different currencies are added, and quoted only to finance and commercial."
+  },
+  {
+   "name": "worst_outage_cause",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "MAINS_FAILURE",
+    "GENERATOR_FAIL",
+    "HIGH_TEMPERATURE",
+    "DOOR_OPEN",
+    "INTRUSION",
+    "FUEL_LEVEL_LOW",
+    "BATTERY_LOW",
+    "RECTIFIER_FAULT",
+    "AVIATION_LIGHT_FAIL",
+    "COMMS_LOSS",
+    "OPTICAL_LOSS",
+    "UPS_FAULT",
+    "COOLING_FAULT",
+    "SMOKE_FIRE"
+   ],
+   "desc": "Alarm type that caused the longest chargeable outage in the month",
+   "example": "MAINS_FAILURE",
+   "syn": "dominant cause",
+   "bd": "Points remediation at the root cause: MAINS_FAILURE suggests backup power or hybrid upgrades, while GENERATOR_FAIL and FUEL_LEVEL_LOW point to maintenance and refuelling."
+  },
+  {
+   "name": "chronic_site_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when the site has breached its SLA in three or more of the last six months",
+   "example": "false",
+   "syn": "repeat offender",
+   "bd": "Puts the site on the remediation priority list: repeat offenders get root-cause review and power-resilience investment first, since every repeat breach costs penalties and tenant trust."
+  }
+ ],
+ "measures": [
+  {
+   "name": "availability_pct",
+   "agg": "avg",
+   "expr": "availability_pct",
+   "desc": "Average measured availability in percent across the selected site-tenant-months."
+  },
+  {
+   "name": "penalty_amount",
+   "agg": "sum",
+   "expr": "penalty_amount",
+   "desc": "Total penalty exposure across the selected site-tenant-months."
+  },
+  {
+   "name": "record_count",
+   "agg": "count_distinct",
+   "expr": "uptime_record_id",
+   "desc": "Count of site-tenant-month availability records."
+  },
+  {
+   "name": "site_count",
+   "agg": "count_distinct",
+   "expr": "site_id",
+   "desc": "Count of distinct sites in the selected records."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "portfolio_availability_pct",
+   "measure": "availability_pct",
+   "desc": "Average availability across the portfolio; the figure behind the 99.9 percent uptime promise."
+  },
+  {
+   "name": "sla_penalty_exposure_total",
+   "measure": "penalty_amount",
+   "desc": "Total SLA penalty exposure; the cash number availability performance converts into."
+  },
+  {
+   "name": "sla_breach_count",
+   "measure": "record_count",
+   "filter": "sla_met_flag = false",
+   "desc": "Site-tenant-months in SLA breach."
+  },
+  {
+   "name": "chronic_site_count",
+   "measure": "site_count",
+   "filter": "chronic_site_flag = true",
+   "desc": "Sites breaching their SLA in three or more of the last six months; the remediation priority list."
+  }
+ ],
+ "ai_instructions": "Grain is site, tenant and month: average availability_pct, never sum it, and never average across tenants without weighting by tenancy. The current month is running month-to-date until close. Penalty amounts are settlement-sensitive: quote them only to tm-finance and tm-commercial principals, and name the exclusion basis when disputing a figure.",
+ "ai_questions": "Which sites are below their SLA target month-to-date and what is the penalty exposure? | What is portfolio availability by tenant and region? | Which chronic sites share MAINS_FAILURE as the dominant outage cause?",
+ "ai_synonyms": "Availability Ledger; Uptime Register; SLA Compliance; Penalty Exposure"
+}

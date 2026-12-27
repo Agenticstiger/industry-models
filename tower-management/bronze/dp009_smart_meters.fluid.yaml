@@ -1,0 +1,750 @@
+# FLUID data product contract - Tower Management industry accelerator (schema v0.7.6)
+# Taxonomy  : DP009 | Energy and Fuel Logistics
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic towerco.iot.smart-meters.v1 -> Databricks Unity Catalog towerco_bronze.iot.smart_meters (Delta)
+# Lineage   : IoT meters -> DP009 -> DP010, DP011, DP015, DP016
+# Grain     : One row per meter reading interval per site, as emitted by the site energy controller.
+# Standards : IEC 62056 (DLMS/COSEM) metering; MQTT/Sparkplug B telemetry; GSMA IoT device management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.iot.smart_meters_v1
+name: Smart Meters
+description: 'Raw energy telemetry streaming from every site over Redpanda: grid kWh drawn, diesel generator output
+  and litres consumed, solar yield, battery discharge and total site load per metering interval, with grid-outage
+  and reading-quality flags. It is the source of truth for energy pass-through billing, fuel-theft analytics, carbon
+  accounting and the energy features behind predictive maintenance.'
+domain: Energy and Fuel Logistics
+tags:
+- tower-management
+- bronze
+- source-aligned
+- iot
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp009
+  taxonomy-domain: energy
+  industry: tower-management
+  layer: bronze
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P3Y
+  owner-team: tm-energy-operations
+  business-value: Every unmetered kilowatt-hour is either unbilled pass-through revenue or unexplained OPEX; this
+    stream is the meter of record for both.
+  grain: One row per meter reading interval per site, as emitted by the site energy controller.
+  consumers: energy-managers, noc-operators, finance-analysts, esg-reporting, ai-agents
+  generated-by: industry-models
+  standards: IEC 62056 (DLMS/COSEM) metering; MQTT/Sparkplug B telemetry; GSMA IoT device management
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tm-energy-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tm-energy-operations'
+    oncall: tm-energy-operations-oncall
+  createdAt: '2026-12-24T09:00:00Z'
+  businessContext:
+    domain: Energy and Fuel Logistics
+    subdomain: Site Energy Telemetry
+    businessCapability: Real-time site energy metering
+    valueStream: Energy Cost Optimisation
+exposes:
+- exposeId: smart_meters
+  title: Smart Meters
+  description: 'Every unmetered kilowatt-hour is either unbilled pass-through revenue or unexplained OPEX; this
+    stream is the meter of record for both. Grain: One row per meter reading interval per site, as emitted by the
+    site energy controller.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - tower-management
+  - bronze
+  - source-aligned
+  - iot
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P3Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: towerco_bronze
+      schema: iot
+      table: smart_meters
+      region: eu-west-1
+      partitionBy: &id001
+      - reading_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: towerco_bronze
+  contract:
+    schema:
+    - name: meter_reading_id
+      type: STRING
+      required: true
+      description: Unique identifier of the meter reading event
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Meter Reading ID
+      businessDefinition: Evidence reference for one metered interval, cited in tenant billing disputes, utility
+        reconciliations and fuel-theft cases to prove which reading a figure came from.
+      tags:
+      - primary-key
+      labels:
+        example: MR-00042-20261101-0915
+        synonyms: reading id; telemetry id
+    - name: site_id
+      type: STRING
+      required: true
+      description: Tower site the reading was taken on
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Site ID
+      businessDefinition: Mastered tower site from Site Master, stable across portfolio acquisitions; rolls energy
+        up to the site for pass-through billing, carbon accounting and fuel-theft analytics.
+      tags:
+      - foreign-key
+      labels:
+        example: TWR-IE-00042
+        synonyms: site code
+        references: bronze.asset.site_master_v1.site_id
+    - name: meter_id
+      type: STRING
+      required: true
+      description: Identifier of the physical meter or controller channel that produced the reading
+      sensitivity: none
+      businessName: Meter ID
+      businessDefinition: Points to the device behind a figure, so field teams know which meter or channel to inspect,
+        recalibrate or replace when its readings turn suspect or go missing.
+      tags:
+      - foreign-key
+      labels:
+        example: MTR-00042-MAIN
+        synonyms: device id; channel id
+        references: bronze.energy.energy_metering_points_v1.meter_id
+    - name: reading_ts
+      type: TIMESTAMP
+      required: true
+      description: End timestamp (UTC) of the metering interval
+      sensitivity: none
+      businessName: Reading Ts
+      businessDefinition: Lines a reading up with outages, alarms and fuel events; it marks the end of the interval,
+        so the energy belongs to the minutes before it, which matters when splitting days or billing periods.
+      labels:
+        example: '2026-11-01T09:15:00Z'
+        synonyms: interval end; event time
+    - name: reading_date
+      type: DATE
+      required: true
+      description: Calendar date of the metering interval; the streaming partition key
+      sensitivity: none
+      businessName: Reading Date
+      businessDefinition: Business date for daily energy totals, billing periods and carbon months; every query
+        should bound it, both to answer for an explicit window and to read only the partitions it needs.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-01'
+        synonyms: as of date
+    - name: interval_minutes
+      type: INTEGER
+      required: true
+      description: Length of the metering interval in minutes
+      sensitivity: none
+      businessName: Interval Minutes
+      businessDefinition: 'Needed to turn interval energy into average power and to check completeness: a 15-minute
+        meter owes 96 readings a day, so gaps show up as missing intervals before billing.'
+      labels:
+        example: '15'
+        synonyms: granularity
+    - name: grid_kwh
+      type: DECIMAL(12,3)
+      required: false
+      description: Energy drawn from the utility grid during the interval in kWh
+      sensitivity: none
+      businessName: Grid kWh
+      businessDefinition: Grid energy the utility invoices and pass-through tenants are recharged for; summed over
+        a billing period it is reconciled against the utility bill. An interval total, not a register read.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be zero or positive
+      labels:
+        example: '0.355'
+        synonyms: mains energy; utility kWh
+    - name: generator_kwh
+      type: DECIMAL(12,3)
+      required: false
+      description: Energy produced by the diesel generator during the interval in kWh
+      sensitivity: none
+      businessName: Generator kWh
+      businessDefinition: Energy bought with diesel; against litres burned it gives generator efficiency, and it
+        is the metered input from which fuel reconciliation computes the diesel that should have been burned.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be zero or positive
+      labels:
+        example: '0.000'
+        synonyms: genset output
+    - name: diesel_consumed_litres
+      type: DECIMAL(10,3)
+      required: false
+      description: Diesel consumed by the generator during the interval in litres, from the flow meter
+      sensitivity: none
+      businessName: Diesel Consumed Litres
+      businessDefinition: Fuel burn of record for reconciliation and Scope 1 carbon accounting; litres logged while
+        the generator is off are not consumption but evidence for the fuel-theft workflow.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be zero or positive
+      labels:
+        example: '0.000'
+        synonyms: fuel burn; diesel usage
+    - name: solar_kwh
+      type: DECIMAL(12,3)
+      required: false
+      description: Energy yielded by the solar array during the interval in kWh
+      sensitivity: none
+      businessName: Solar kWh
+      businessDefinition: Renewable energy that displaces diesel and grid draw; it is the numerator of the renewable
+        share in ESG reporting and the evidence that a hybrid-solar upgrade is paying back.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be zero or positive
+      labels:
+        example: '0.120'
+        synonyms: PV yield; solar generation
+    - name: battery_discharge_kwh
+      type: DECIMAL(12,3)
+      required: false
+      description: Energy discharged from the battery bank during the interval in kWh
+      sensitivity: none
+      businessName: Battery Discharge kWh
+      businessDefinition: Shows how hard the batteries carry the site through outages and feeds battery failure
+        prediction; it is stored energy, so it is not added to the energy mix as a separate source.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be zero or positive
+      labels:
+        example: '0.000'
+        synonyms: battery draw
+    - name: site_load_kw
+      type: DECIMAL(8,3)
+      required: false
+      description: Average total site load during the interval in kW across all tenants
+      sensitivity: none
+      businessName: Site Load Kw
+      businessDefinition: Demand the power system must carry, used to size generators and batteries and to spot
+        load growth from new tenant equipment. A rate in kW, so it is averaged or taken at peak, never summed over
+        time.
+      labels:
+        example: '1.900'
+        synonyms: site demand; load
+    - name: grid_outage_flag
+      type: BOOLEAN
+      required: true
+      description: True when the grid was down for any part of the interval
+      sensitivity: none
+      businessName: Grid Outage Flag
+      businessDefinition: Marks intervals the site leaned on generator, battery or solar instead of mains; counted
+        over time it shows how reliable each site's grid really is and explains why diesel was burned.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: mains failure flag
+    - name: generator_running_flag
+      type: BOOLEAN
+      required: true
+      description: True when the generator was logged as running during the interval
+      sensitivity: none
+      businessName: Generator Running Flag
+      businessDefinition: 'The flag the fuel-theft agent cross-references: diesel drawdown with this flag false
+        is unexplained loss.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: genset on
+    - name: reading_quality
+      type: STRING
+      required: true
+      description: Quality grade of the reading assigned by the collection layer
+      sensitivity: none
+      businessName: Reading Quality
+      businessDefinition: 'Decides what a reading can be trusted for: SUSPECT and MISSING grades are kept out of
+        billing-grade answers, and a rising share of them at a site points to a failing meter or link.'
+      validationRules:
+      - type: enum
+        constraint: GOOD,ESTIMATED,SUSPECT,MISSING
+        message: 'Value must be one of: GOOD, ESTIMATED, SUSPECT, MISSING'
+      tags:
+      - dimension
+      labels:
+        example: GOOD
+        synonyms: data quality flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: smart_meters_key_unique
+        type: uniqueness
+        selector: meter_reading_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (meter_reading_id) must be unique per record.
+      - id: smart_meters_required_complete
+        type: completeness
+        selector: site_id,meter_id,reading_ts,reading_date,interval_minutes,grid_outage_flag,generator_running_flag,reading_quality
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: smart_meters_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: smart_meters_reading_quality_valid
+        type: valid_values
+        selector: reading_quality
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: GOOD, ESTIMATED, SUSPECT, MISSING.'
+      - id: smart_meters_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: smart_meters_site_id_ref
+        type: valid_values
+        selector: site_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null site_id must exist in Site Master (DP001).
+      - id: smart_meters_meter_id_ref
+        type: valid_values
+        selector: meter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null meter_id must exist in Energy Supply and Metering Points (DP061).
+      - id: smart_meters_nonnegative_energy
+        type: valid_values
+        selector: grid_kwh,generator_kwh,diesel_consumed_litres,solar_kwh,battery_discharge_kwh
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Energy and fuel quantities must be zero or positive; negative readings are meter faults and
+          land in the DLQ.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tm-energy-operations
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tm-energy-managers
+      - group:tm-noc-operators
+      - group:tm-finance-analysts
+      - group:tm-esg-reporting
+      - group:tm-ai-agents
+      - group:tm-data-stewards
+      - group:tm-ai-agent-gateway
+      writers:
+      - group:tm-bronze-iot-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Real-time site energy metering within the Energy and Fuel Logistics domain only; outputs
+        must respect the product's classification and sovereignty policy, and no customer-facing generation, model
+        training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: smart_meters_semantic_model
+    description: 'Business semantics of Smart Meters (DP009) for analysts, BI tools and AI agents. Grain: One row
+      per meter reading interval per site, as emitted by the site energy controller. Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: reading_date
+    entities:
+    - name: meter_reading_id
+      type: primary
+      expr: meter_reading_id
+      description: Primary key. One row per meter reading interval per site, as emitted by the site energy controller.
+    - name: site_id
+      type: foreign
+      expr: site_id
+      description: References Site Master (DP001); joins to its primary entity of the same name. Tower site the
+        reading was taken on
+    - name: meter_id
+      type: foreign
+      expr: meter_id
+      description: References Energy Supply and Metering Points (DP061); joins to its primary entity of the same
+        name. Identifier of the physical meter or controller channel that produced the reading
+    dimensions:
+    - name: reading_date
+      type: time
+      expr: reading_date
+      description: Calendar date of the metering interval; the streaming partition key
+      typeParams:
+        timeGranularity: day
+    - name: grid_outage_flag
+      type: categorical
+      expr: grid_outage_flag
+      description: True when the grid was down for any part of the interval
+    - name: generator_running_flag
+      type: categorical
+      expr: generator_running_flag
+      description: True when the generator was logged as running during the interval
+    - name: reading_quality
+      type: categorical
+      expr: reading_quality
+      description: Quality grade of the reading assigned by the collection layer
+    measures:
+    - name: grid_kwh
+      description: Total grid energy drawn in kWh over the selected intervals.
+      agg: sum
+      expr: grid_kwh
+      createMetric: false
+      aggTimeDimension: reading_date
+    - name: generator_kwh
+      description: Total diesel generator output in kWh over the selected intervals.
+      agg: sum
+      expr: generator_kwh
+      createMetric: false
+      aggTimeDimension: reading_date
+    - name: diesel_consumed_litres
+      description: Total diesel consumed in litres over the selected intervals.
+      agg: sum
+      expr: diesel_consumed_litres
+      createMetric: false
+      aggTimeDimension: reading_date
+    - name: solar_kwh
+      description: Total solar yield in kWh over the selected intervals.
+      agg: sum
+      expr: solar_kwh
+      createMetric: false
+      aggTimeDimension: reading_date
+    metrics:
+    - name: total_grid_energy_kwh
+      description: Total metered grid energy in kWh; the basis of utility reconciliation and pass-through billing.
+      type: simple
+      measure: grid_kwh
+      owner: tm-energy-operations
+    - name: total_diesel_consumed_litres
+      description: Total metered diesel burn in litres; the basis of fuel reconciliation and Scope 1 carbon accounting.
+      type: simple
+      measure: diesel_consumed_litres
+      owner: tm-energy-operations
+    - name: total_solar_yield_kwh
+      description: Total solar energy yielded in kWh; the renewable numerator of the energy mix.
+      type: simple
+      measure: solar_kwh
+      owner: tm-energy-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per meter reading interval per site, as emitted by the site energy controller.
+      ai-instructions: 'Event stream at metering-interval grain: always aggregate over an explicit time window and
+        site set, and exclude reading_quality in (''SUSPECT'', ''MISSING'') from billing-grade answers. Energy quantities
+        are interval totals, not cumulative register reads. Diesel drawdown without generator_running_flag is evidence
+        for the theft workflow in DP010, not a consumption fact.'
+      ai-example-questions: How many kWh of grid energy did site TWR-IE-00042 draw yesterday? | Which sites consumed
+        diesel while the generator was logged off in the last hour? | What share of portfolio energy came from solar
+        this month?
+      ai-synonyms: Energy Telemetry; Meter Stream; Site Power Readings; Energy Meter Data
+  lifecycle:
+    state: preview
+    retention: P3Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/dp009_smart_meters.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/README.md
+builds:
+- id: ingest-smart-meters
+  description: Continuously lands towerco.iot.smart-meters.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table towerco_bronze.iot.smart_meters on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - smart_meters
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - towerco.iot.smart-meters.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/towerco_bronze/iot/dlq/smart_meters
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: towerco.iot.smart-meters.v1
+    kafka-cluster: towerco-redpanda-events
+    consumer-group: forge-tm-smart-meters-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.energy.fuel_logistics_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.esg.carbon_footprint_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.ops.predictive_maintenance_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.finance.tenant_billing_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.energy.generator_run_sessions_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.energy.grid_outage_episodes_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.energy.battery_health_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.energy.site_energy_daily_balance_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.energy.tenant_energy_allocation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.energy.utility_bill_audit_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.ops.site_outage_incidents_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.connectivity.edge_capacity_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Site energy controllers and smart meters (telemetry over Redpanda)
+    taxonomy-lineage: IoT meters -> DP009 -> DP010, DP011, DP015, DP016
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tm-energy-operations
+    - tm-data-governance-council
+lifecycle:
+  state: preview
+  retention: P3Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/dp009_smart_meters.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/tower-management/bronze/dp009_smart_meters.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-west-1
+  - eu-central-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications,gdpr
+accessPolicy:
+  grants:
+  - principal: group:tm-energy-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-noc-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-finance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-esg-reporting
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tm-bronze-iot-pipeline
+    permissions:
+    - write
+    - insert
+    - update

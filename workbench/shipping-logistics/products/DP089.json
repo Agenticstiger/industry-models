@@ -1,0 +1,330 @@
+{
+ "ref": "DP089",
+ "name": "Stowage Plan Snapshot",
+ "layer": "bronze",
+ "schema_name": "liner_network",
+ "table": "stowage_plan_snapshot",
+ "domain": "Liner Network, Booking and Equipment",
+ "domain_code": "liner_network",
+ "subdomain": "Bookings and Cargo Acceptance",
+ "capability": "where every container sits on board, plan version by plan version",
+ "value_stream": "Commercial",
+ "owner_team": "sl-liner",
+ "grain": "One row per container position (bay, row and tier) in one version of one stowage plan type for one port call; natural key port_call_id, plan_type_code, plan_version, bay_row_tier",
+ "description": "The stowage plans of the container ships the group's line operates, one row per occupied position per plan version: the line's pre-stow, the terminal's final load plan and the as-loaded departure plan for each port call, as BAPLIE messages carry them (field names only). Each row holds bay, row and tier, the box, its operator and size-type, empty or laden, discharge port, gross mass and whether it is verified, and the dangerous-goods, out-of-gauge and reefer setting. VGM, weight and crane checks rest on it.",
+ "business_value": "Without the plan versions the line cannot see, before loading, which laden boxes still lack a verified gross mass, cannot prove what sailed where, and plans crane splits and reefer plugs on stale positions.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "terminal-planners",
+  "liner-network-planners",
+  "maritime-safety-officers",
+  "dangerous-goods-specialists",
+  "ai-agents"
+ ],
+ "standards": [
+  "SMDG BAPLIE (field names only)",
+  "SOLAS VI/2 VGM (MSC.380(94))",
+  "ISO 6346 (field names only)",
+  "IMDG Code Amendment 42-24"
+ ],
+ "topic": "sl.stowage-planning.bayplan-position.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Line stowage planning system and terminal operating systems: pre-stow, final and departure bayplans (BAPLIE messages over Redpanda), one batch per plan version, merged on the natural key and keyed to the Port Call Register and the Equipment Type Code List",
+ "taxonomy_lineage": "Line stowage planning and terminal bayplans, DP126, DP398, DP400 -> DP089 -> DP101 (stowage mass of each box), DP125 and the VGM and stowage checks",
+ "sectors": [
+  "liner-shipping",
+  "ports-terminals"
+ ],
+ "wide_reason": "Exchange record of one BAPLIE position: S3 adds the container operator (fk DP398), which the slot utilisation view (DP125) needs to split group and partner load; every other column is the position, the box or the data VGM, weight, DG, OOG and reefer checks need.",
+ "partition_by": [
+  "plan_issued_at"
+ ],
+ "unique": [
+  "stowage_position_id",
+  "port_call_id",
+  "plan_type_code",
+  "plan_version",
+  "bay_row_tier"
+ ],
+ "columns": [
+  {
+   "name": "stowage_position_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^STW-[0-9]{4}-[0-9]{12}$",
+   "desc": "Group surrogate of one position in one plan version (STW-, year of receipt, 12-digit sequence), minted when the plan is landed; never reused",
+   "bd": "Points a VGM or weight query at one box in one plan version, so a reviewer sees exactly which plan a check or a crane split was run on.",
+   "example": "STW-2026-000041277101",
+   "syn": "stowage position id; bayplan row id"
+  },
+  {
+   "name": "port_call_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP126.port_call_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PC-[0-9]{4}-[0-9]{7}$",
+   "desc": "Port Call Register (DP126) key of the call the plan is for: the ship's condition on departure from that call; the call carries the vessel and voyage",
+   "bd": "Ties each plan to one ship at one port, so the terminal's load list, VGM checks and crane work are read for the call being worked.",
+   "example": "PC-2026-0004127",
+   "syn": "port call; ship visit"
+  },
+  {
+   "name": "plan_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRE_STOW",
+    "FINAL",
+    "DEPARTURE"
+   ],
+   "desc": "Kind of stowage plan the row belongs to, set from the sender and the message's purpose",
+   "bd": "PRE_STOW the line's plan before loading; FINAL the terminal's load plan approved for working the ship; DEPARTURE the as-loaded plan sent on to the next ports, the record of what sailed.",
+   "example": "FINAL",
+   "syn": "plan type; bayplan type"
+  },
+  {
+   "name": "plan_version",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Plan versions start at 1",
+   "desc": "Version number of the plan of this type for this call, starting at 1 and rising with each plan re-sent",
+   "bd": "Shows how often a plan was redone before departure; many final-plan versions point to late bookings, rolled cargo or missing VGMs.",
+   "example": "3",
+   "syn": "plan version; revision"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True on the rows of the latest version of each plan type for the call; set false by the merge when a newer version lands",
+   "bd": "Lets checks and counts read only the plan in force, so a box is not counted once per version of the same plan.",
+   "example": "true",
+   "syn": "latest version; current plan"
+  },
+  {
+   "name": "bay_row_tier",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "regex": "^[0-9]{7}$",
+   "desc": "Stowage position on board as the plan codes it: bay (3 digits), row (2 digits) and tier (2 digits)",
+   "bd": "Where the box sits: the bay sets which crane works it, the tier whether it is on deck or in the hold, which governs stack weights, lashing and reefer plugs.",
+   "example": "0420682",
+   "syn": "stowage location; bay position; slot"
+  },
+  {
+   "name": "container_number",
+   "type": "STRING",
+   "sens": "internal",
+   "regex": "^[A-Z]{3}U[0-9]{7}$",
+   "desc": "ISO 6346 number of the container in the position, any line's box (field format only); null on a pre-stow position planned by type before a box is assigned",
+   "bd": "Matches the box to its VGM declaration and gate moves; for the group's own boxes it equals the equipment reference in the Container Equipment Register.",
+   "example": "SLGU1234563",
+   "syn": "container number; box number"
+  },
+  {
+   "name": "container_operator_party_id",
+   "type": "STRING",
+   "sens": "internal",
+   "fk": "DP398.party_id",
+   "semanticType": "identifier",
+   "regex": "^PTY-[0-9]{9}$",
+   "desc": "Party Register (DP398) key of the line operating the box in the position (the plan's container operator), resolved from the carrier code the plan carries; null when it names none",
+   "bd": "Splits each ship's load between the group's line and its VSA partners and slot charterers, so fill and partners' use of the group's ships are read from the plan itself.",
+   "example": "PTY-000418841",
+   "syn": "container operator; box operator; operating carrier"
+  },
+  {
+   "name": "equipment_type_code",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP400.equipment_type_code",
+   "dim": true,
+   "sens": "none",
+   "semanticType": "identifier",
+   "desc": "Equipment Type Code List (DP400) key: the ISO 6346 size-type code of the box in the position, as the plan carries it",
+   "bd": "Gives the length, height and reefer type of the box, so slots, TEU on board and reefer plug needs are counted right.",
+   "example": "45R1",
+   "syn": "size-type code; container type"
+  },
+  {
+   "name": "empty_indicator_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "EMPTY",
+    "LADEN"
+   ],
+   "desc": "Whether the box in the position is EMPTY or LADEN, as the plan states it (DCSA code values)",
+   "bd": "A laden box must carry a verified gross mass before it is loaded; empties count for stack weight with their tare only.",
+   "example": "LADEN",
+   "syn": "empty or laden; laden status"
+  },
+  {
+   "name": "port_of_discharge_unlocode",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "regex": "^[A-Z]{2}[A-Z2-9]{3}$",
+   "desc": "UN/LOCODE of the port where the box is to be discharged, as the plan carries it",
+   "bd": "Boxes for the next port must not be buried under later ones; restows caused by a wrong discharge order cost crane time and show up here.",
+   "example": "DEHAM",
+   "syn": "port of discharge; POD"
+  },
+  {
+   "name": "plan_gross_mass_kg",
+   "type": "DECIMAL(10,1)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Gross mass cannot be negative",
+   "desc": "Gross mass of the box in kilograms as the plan carries it: the verified gross mass where one is declared, otherwise the booked or estimated mass",
+   "bd": "Drives stack weights, stability and lashing; set against the declared VGM it shows mismatches the terminal must resolve before loading.",
+   "example": "24350.0",
+   "syn": "plan mass; stowage weight"
+  },
+  {
+   "name": "verified_mass_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when plan_gross_mass_kg is a verified gross mass declared under SOLAS VI/2, as the plan marks it; false for a booked or estimated mass",
+   "bd": "A laden box on the final plan with no verified mass may not be loaded; on the departure plan it means a box sailed without one.",
+   "example": "true",
+   "syn": "VGM present; verified mass"
+  },
+  {
+   "name": "dangerous_goods_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the plan shows IMDG dangerous goods in the box; the substance detail is held in the Dangerous Goods Declaration Register, not here",
+   "bd": "Positions carrying dangerous goods need segregation and the master's approval; the safety team checks them before the final plan is released.",
+   "example": "false",
+   "syn": "DG flag; hazardous cargo"
+  },
+  {
+   "name": "out_of_gauge_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the cargo in the position exceeds the box's dimensions (open top or flat rack load), as the plan's over-dimension data shows",
+   "bd": "Out-of-gauge cargo blocks neighbouring slots and needs special lifting, so these positions shape the crane plan and the slots lost.",
+   "example": "false",
+   "syn": "OOG; over-dimensional"
+  },
+  {
+   "name": "temperature_setpoint_c",
+   "type": "DECIMAL(5,1)",
+   "sens": "internal",
+   "range": ">= -70 AND <= 40",
+   "range_msg": "Temperature setpoint must be between -70 and 40 degrees Celsius",
+   "desc": "Reefer temperature setting the plan carries for the box, in degrees Celsius; null for dry boxes and non-operating reefers",
+   "bd": "Marks the positions that need a reefer plug and the setting the terminal and ship must apply, checked against the booking line's request.",
+   "example": "-18.0",
+   "syn": "setpoint; set temperature"
+  },
+  {
+   "name": "plan_issued_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Time (UTC) the plan version was issued by the line's planners or the terminal, as the message states it",
+   "bd": "Orders the versions and shows whether the final plan was ready before the VGM and loading cut-offs or chased the ship's arrival.",
+   "example": "2026-12-04T11:20:00Z",
+   "syn": "plan time; issued at"
+  }
+ ],
+ "measures": [
+  {
+   "name": "position_count",
+   "agg": "count_distinct",
+   "expr": "stowage_position_id",
+   "desc": "Count of distinct plan positions in the selection; filter current_version_flag and plan type to count each box once."
+  },
+  {
+   "name": "planned_container_count",
+   "agg": "count_distinct",
+   "expr": "container_number",
+   "desc": "Count of distinct container numbers in the selection."
+  },
+  {
+   "name": "plan_mass_kg_total",
+   "agg": "sum",
+   "expr": "plan_gross_mass_kg",
+   "desc": "Gross mass on the selected positions in kilograms; read one current plan version of one call at a time."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "final_plan_laden_count",
+   "type": "simple",
+   "measure": "position_count",
+   "filter": "current_version_flag = true AND plan_type_code = 'FINAL' AND empty_indicator_code = 'LADEN'",
+   "desc": "Laden boxes on the final load plan in force, the boxes that must each carry a verified gross mass before loading."
+  },
+  {
+   "name": "final_plan_without_vgm_count",
+   "type": "simple",
+   "measure": "position_count",
+   "filter": "current_version_flag = true AND plan_type_code = 'FINAL' AND empty_indicator_code = 'LADEN' AND verified_mass_flag = false",
+   "desc": "Laden boxes on the final load plan in force with no verified gross mass, which the line must chase or hold before the ship is loaded."
+  },
+  {
+   "name": "final_plan_without_vgm_share",
+   "type": "ratio",
+   "numerator": "final_plan_without_vgm_count",
+   "denominator": "final_plan_laden_count",
+   "desc": "Share of laden boxes on the final load plan still without a verified gross mass; tracked per call and terminal to move VGM checks ahead of the cut-off."
+  },
+  {
+   "name": "departed_without_vgm_count",
+   "type": "simple",
+   "measure": "position_count",
+   "filter": "current_version_flag = true AND plan_type_code = 'DEPARTURE' AND empty_indicator_code = 'LADEN' AND verified_mass_flag = false",
+   "desc": "Laden boxes on the as-loaded departure plan without a verified gross mass: boxes that sailed without one, each a SOLAS VI/2 case to investigate."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "stowage_position_one_box_per_slot",
+   "type": "uniqueness",
+   "selector": "port_call_id,plan_type_code,plan_version,bay_row_tier",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "One row per position per plan version: two boxes in one bay, row and tier of the same plan is a plan or mapping error."
+  },
+  {
+   "id": "stowage_position_box_number_on_loaded_plans",
+   "type": "completeness",
+   "selector": "plan_type_code,container_number",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "container_number is set on every FINAL and DEPARTURE position; only PRE_STOW positions may be planned by type with no box assigned."
+  }
+ ],
+ "ai_instructions": "One row per position per plan version. Read current_version_flag = true and one plan type, or a box is counted once per version and per type. DEPARTURE is what sailed, FINAL what is planned. Join to VGM declarations and moves on container_number and port_call_id. Never sum masses across calls or versions. Dangerous goods show as a flag only; never infer the substance.",
+ "ai_questions": "How many laden boxes on the final load plan for port call PC-2026-0004127 still have no verified gross mass? | How many laden boxes sailed without a verified gross mass on departure plans issued in November 2026? | Which bay, row and tier is container SLGU1234563 planned in on the current final plan for port call PC-2026-0004127?",
+ "ai_synonyms": "Bayplan; Stowage Plan; Container Stowage Positions; Load Plan"
+}

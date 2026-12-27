@@ -1,0 +1,361 @@
+{
+ "ref": "DP045",
+ "name": "Daily Ward Census",
+ "layer": "silver",
+ "schema_name": "access",
+ "table": "daily_ward_census",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Bed Management and Discharge",
+ "capability": "one bed and bed-day count per ward and day, the denominator of rates and costs",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per physical ward and census date (DP001 WARD rows, virtual wards excluded): beds available, closed, opened for escalation and occupied at the daily census time (23:59 by default), with the day's admissions, transfers in and out, discharges, outlier patients and occupied bed days.",
+ "description": "The health system's single ward-day count of beds and patients. For each ward and census date it holds the beds available, closed and opened for escalation and the beds occupied at the midnight census, with the day's admissions, transfers, discharges, outlier patients and time-weighted occupied bed days, built from ward stays, bed events and inpatient stays. Infection and harm rates, safe-staffing returns, antimicrobial use per bed day, bed-day costing and occupancy returns all divide by it.",
+ "business_value": "Without one ward-day denominator, infection rates, nurse hours per patient day and bed-day costs are each divided by a different bed count, so wards cannot be compared and the occupancy reported to the ministry never matches the costing.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "bed-managers",
+  "infection-prevention-teams",
+  "workforce-planners",
+  "costing-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Location",
+  "HL7 v2 ADT",
+  "OECD, Eurostat and WHO Joint Questionnaire on Non-Monetary Health Care Statistics"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived) from ward stays, bed management events and inpatient stays of the hospital PAS, ADT feed and bed management platform",
+ "taxonomy_lineage": "DP001, DP006, DP008, DP037, DP047, DP054 -> DP045 -> DP058, DP067, DP164, DP229, DP233, DP380, DP381; also read by DP060, DP093",
+ "derived": true,
+ "build_schedule": "30 1 * * *",
+ "build_desc": "Daily dbt model on Databricks run after the daily census, over DP001 WARD rows whose bed_category is not VIRTUAL_WARD (virtual ward places and patients stay in DP051 and DP067): counts each ward's occupied beds and outliers at the census time (23:59 local by default) from open ward stay segments (DP054), beds available, closed and opened for escalation from each active bed's latest status (DP037 over DP001 beds), time on the ward from segment hours, and admissions, transfers and discharges from the first, middle and last segments of inpatient stays (DP047); it sets census_complete_flag from the feeds' freshness checks; the last seven census dates are rebuilt each run for late ADT entries.",
+ "consumes": [
+  [
+   "DP054",
+   "Ward stay segments, read for the patients on each ward at the census time, their hours on the ward during the day, transfers in and out and outlier patients."
+  ],
+  [
+   "DP037",
+   "Bed status and allocation events, read for the beds available, closed and opened for escalation at the census time."
+  ],
+  [
+   "DP047",
+   "Inpatient stays, read to tell an admission to hospital from a ward transfer and a discharge from a ward move, and to leave cancelled stays out."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "mental-health"
+ ],
+ "partition_by": [
+  "census_date"
+ ],
+ "unique": [
+  "ward_census_id",
+  "location_id",
+  "census_date"
+ ],
+ "columns": [
+  {
+   "name": "ward_census_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WC-[0-9]{7}-[0-9]{8}$",
+   "desc": "Key of one ward's census on one date: WC-, the seven digits of location_id and the census date as yyyymmdd, derived from the natural key",
+   "bd": "Lets infection, staffing and costing products cite the exact ward-day denominator they divided by, and lets a restated day replace its own row.",
+   "example": "WC-0021450-20261123",
+   "syn": "ward census key; ward day id"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the ward or unit counted (location_type WARD), critical care and assessment units included, virtual wards excluded",
+   "bd": "The census unit for staffing, infection surveillance and bed-day costing; beds and bays roll up to it through their DP001 parent locations.",
+   "example": "LOC-0021450",
+   "syn": "ward; unit; ward location"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital the ward belonged to on the census date, from the ward's DP001 version in force",
+   "bd": "Rolls ward-days up to the hospital for occupancy returns and the morning bed position; a ward moved to another hospital counts there from its change date.",
+   "example": "ORG-000147",
+   "syn": "hospital; provider organisation"
+  },
+  {
+   "name": "specialty_id",
+   "type": "STRING",
+   "fk": "DP008.specialty_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty the ward was designated for on the census date (DP001 version); null for mixed wards",
+   "bd": "The specialty outlier patients are counted against and a cut for specialty bed pools; the bed category (general and acute, critical care, maternity, mental health) is DP001 bed_category by location_id.",
+   "example": "SPC-0110",
+   "syn": "ward specialty; designated specialty"
+  },
+  {
+   "name": "census_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date counted; beds and patients are taken at the census time at the end of this date (23:59 local time by default, a national parameter); the partition key",
+   "bd": "The day every flow and exposure figure belongs to; summed over a run of dates, the census counts become the bed days of that period.",
+   "example": "2026-11-23",
+   "syn": "census day; as of date; bed day date"
+  },
+  {
+   "name": "beds_available",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A bed count cannot be negative.",
+   "desc": "Beds of the ward open for patients at the census time, occupied or vacant, escalation beds included and closed beds excluded (DP037 bed status)",
+   "bd": "The capacity the ward could use that night; summed over dates it gives available bed days, the denominator of bed occupancy.",
+   "example": "28",
+   "syn": "open beds; available beds"
+  },
+  {
+   "name": "beds_closed",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A bed count cannot be negative.",
+   "desc": "Beds of the ward's active bed base (DP001 BED locations) closed or blocked at the census time for staffing, infection control, maintenance or estates work",
+   "bd": "Capacity lost to closures: an outbreak or a staffing gap shows here first, and closed bed days are what a ward manager has to account for.",
+   "example": "2",
+   "syn": "closed beds; blocked beds"
+  },
+  {
+   "name": "escalation_beds_open",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A bed count cannot be negative.",
+   "desc": "Beds open at the census time above the ward's baseline bed base (surge or escalation beds), counted inside beds_available",
+   "bd": "Shows how much of the night's capacity came from extra beds opened under pressure, which staffing and safety reviews treat as a warning sign.",
+   "example": "1",
+   "syn": "surge beds; escalation beds"
+  },
+  {
+   "name": "beds_occupied",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A bed count cannot be negative.",
+   "desc": "Beds with a patient at the census time: ward segments (DP054) open then, inpatient, day-case and observation patients and beds held during leave included",
+   "bd": "The midnight occupancy that bed returns and nurse hours per patient day use; summed over dates it is occupied bed days by the midnight method.",
+   "example": "27",
+   "syn": "occupied beds; midnight census; patients at census"
+  },
+  {
+   "name": "occupied_bed_days",
+   "type": "DECIMAL(7,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Occupied bed days cannot be negative.",
+   "desc": "Patient time on the ward during the census date in days: hours each ward segment (DP054) was open between 00:00 and 24:00 local time, summed and divided by 24",
+   "bd": "Exposure denominator that also counts day cases and patients who left before midnight; infection and harm rates per 1,000 bed days use it, midnight returns use beds_occupied.",
+   "example": "27.85",
+   "syn": "patient days; exposure days; time-weighted bed days"
+  },
+  {
+   "name": "admissions_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative.",
+   "desc": "Inpatient stays (DP047) whose first ward segment began on this ward on the census date: patients admitted to hospital directly onto the ward",
+   "bd": "Admission demand by ward and day; summed over a hospital's wards it equals the hospital's admissions, because each stay starts on exactly one ward.",
+   "example": "6",
+   "syn": "admissions; new admissions"
+  },
+  {
+   "name": "transfers_in_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative.",
+   "desc": "Ward segments (DP054) that began on this ward on the census date after a segment of the same stay on another ward",
+   "bd": "Internal moves into the ward; heavy transfer traffic points to outlier placement and adds the falls, infection and handover risks of each move.",
+   "example": "3",
+   "syn": "transfers in; ward moves in"
+  },
+  {
+   "name": "transfers_out_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative.",
+   "desc": "Ward segments (DP054) on this ward that ended on the census date with the patient moving to another ward of the same stay",
+   "bd": "Moves out that free beds without a discharge; read with transfers in, it shows whether a ward is a staging post, such as an assessment unit, or a destination.",
+   "example": "4",
+   "syn": "transfers out; ward moves out"
+  },
+  {
+   "name": "discharges_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative.",
+   "desc": "Inpatient stays (DP047) whose last ward segment ended on this ward on the census date with the patient leaving hospital, deaths included",
+   "bd": "Discharge flow by ward and day; summed over a hospital's wards it equals the hospital's discharges, which flow teams track against admissions every day.",
+   "example": "5",
+   "syn": "discharges; departures"
+  },
+  {
+   "name": "outlier_patients_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative.",
+   "desc": "Patients counted in beds_occupied whose responsible specialty differs from the ward's specialty_id (the DP054 outlier flag at the census time)",
+   "bd": "Patients boarded on another specialty's ward; outliers stay longer and move more, so a rising count is an early sign the bed pools are out of balance.",
+   "example": "3",
+   "syn": "outliers; boarders; off-specialty patients"
+  },
+  {
+   "name": "census_complete_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when every ADT and bed event feed for the ward flowed for the whole census date; false after a PAS or bed system outage until back-entry is rebuilt",
+   "bd": "Keeps ward-days built from incomplete events out of infection and staffing rates until late entries arrive and the day is restated.",
+   "example": "true",
+   "syn": "complete census flag; full feed flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "ward_day_count",
+   "agg": "count_distinct",
+   "expr": "ward_census_id",
+   "desc": "Count of distinct ward-days in the selection."
+  },
+  {
+   "name": "available_bed_days",
+   "agg": "sum",
+   "expr": "beds_available",
+   "desc": "Beds available at the census, summed over wards and dates: available bed days by the midnight method."
+  },
+  {
+   "name": "midnight_occupied_bed_days",
+   "agg": "sum",
+   "expr": "beds_occupied",
+   "desc": "Beds occupied at the census, summed over wards and dates: occupied bed days by the midnight method."
+  },
+  {
+   "name": "closed_bed_days",
+   "agg": "sum",
+   "expr": "beds_closed",
+   "desc": "Beds closed at the census, summed over wards and dates: bed days of capacity lost to closures."
+  },
+  {
+   "name": "escalation_bed_days",
+   "agg": "sum",
+   "expr": "escalation_beds_open",
+   "desc": "Escalation beds open at the census, summed over wards and dates."
+  },
+  {
+   "name": "time_weighted_bed_days",
+   "agg": "sum",
+   "expr": "occupied_bed_days",
+   "desc": "Patient time on the wards in days over the selection: the exposure denominator for rates per 1,000 bed days."
+  },
+  {
+   "name": "admission_total",
+   "agg": "sum",
+   "expr": "admissions_count",
+   "desc": "Patients admitted to hospital onto the selected wards over the selected dates."
+  },
+  {
+   "name": "discharge_total",
+   "agg": "sum",
+   "expr": "discharges_count",
+   "desc": "Patients who left hospital from the selected wards over the selected dates, deaths included."
+  },
+  {
+   "name": "outlier_bed_days",
+   "agg": "sum",
+   "expr": "outlier_patients_count",
+   "desc": "Outlier patients at the census, summed over wards and dates: bed days spent on another specialty's ward."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "bed_occupancy_rate",
+   "type": "ratio",
+   "numerator": "midnight_occupied_bed_days",
+   "denominator": "available_bed_days",
+   "desc": "Occupied beds at the midnight census as a share of available beds over the wards and dates selected; the occupancy hospitals report and plan against."
+  },
+  {
+   "name": "escalation_bed_share",
+   "type": "ratio",
+   "numerator": "escalation_bed_days",
+   "denominator": "available_bed_days",
+   "desc": "Share of available bed days that came from escalation beds; a persistent share shows the bed base no longer covers routine demand."
+  },
+  {
+   "name": "outlier_bed_day_share",
+   "type": "ratio",
+   "numerator": "outlier_bed_days",
+   "denominator": "midnight_occupied_bed_days",
+   "desc": "Share of occupied bed days spent by patients on another specialty's ward; the measure of how well bed pools match demand."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "daily_ward_census_key_derivation",
+   "type": "accuracy",
+   "selector": "ward_census_id,location_id,census_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "ward_census_id equals WC-, the digits of location_id, a hyphen and census_date as yyyymmdd, so each ward has one row per census date and a rebuilt day replaces its row."
+  },
+  {
+   "id": "daily_ward_census_bed_balance",
+   "type": "accuracy",
+   "selector": "beds_available,beds_occupied,escalation_beds_open,outlier_patients_count",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "beds_occupied and escalation_beds_open do not exceed beds_available, and outlier_patients_count does not exceed beds_occupied; more patients than open beds means a bed status or ward segment is wrong."
+  }
+ ],
+ "ai_instructions": "One row per ward per census date. beds_* are counts at the midnight census: read one date for a position; summed over dates they are bed days. Build rates from summed bed days over the same wards and dates, never by averaging daily percentages. Leave census_complete_flag = false rows out of infection and staffing rates. Counts describe wards: never pair them with patient details.",
+ "ai_questions": "What was bed occupancy at each hospital over the last seven census dates? | How many escalation beds were open across all wards of each hospital on 23 November 2026? | Which wards had the most closed bed days in October 2026?",
+ "ai_synonyms": "Midnight Bed Census; Ward Occupancy Census; Bed Day Register; Daily Bed State"
+}

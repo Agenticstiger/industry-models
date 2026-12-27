@@ -1,0 +1,290 @@
+{
+ "ref": "DP447",
+ "name": "Stock on Hand Daily",
+ "layer": "silver",
+ "schema_name": "devices_logistics",
+ "table": "stock_on_hand_daily",
+ "domain": "Devices, Supply Chain and Customer Equipment",
+ "domain_code": "devices_logistics",
+ "subdomain": "Stock and Serialised Equipment",
+ "capability": "hold one governed daily stock position per location, model and condition",
+ "value_stream": "Resource",
+ "owner_team": "tc-devices",
+ "grain": "One row per stock location, device model, stock status and condition grade per snapshot_date",
+ "description": "One row per stock location, device model, stock status and condition grade per snapshot date: how many units are held, how many are on order, what they are worth at moving average cost, how old they are, how many days of cover they give, and whether the model has passed its end of sale. It is built each morning by rolling the stock movement ledger forward from the serialised unit records, so the position on any past day can be rebuilt and a shortfall traced to its location.",
+ "business_value": "Without a governed daily stock position, shops and planners order from different counts, a stock-out is found at the till, and obsolete handsets are found only at year end, when their write-off is larger.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "supply-chain-managers",
+  "finance-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum SID Physical Resource",
+  "TM Forum TMF639 Resource Inventory Management"
+ ],
+ "upstream_systems": "Derived from the stock movement ledger, the serialised equipment register and open purchase order lines (Databricks lakehouse, derived)",
+ "taxonomy_lineage": "DP436, DP434, DP431, DP422, DP435 -> DP447 -> DP446, DP450, DP453; also read by DP451",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business",
+  "cross-industry"
+ ],
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that closes each stock location's position for the day: rolls the movement ledger forward from the opening position, counts serialised units by status and grade, adds the open quantity of purchase lines (ordered less received) as on order, and computes age, days of cover and end-of-sale from the model catalogue.",
+ "consumes": [
+  [
+   "DP436",
+   "Stock movement events that roll each location's position forward day by day, and the receipts posted against each purchase order line."
+  ],
+  [
+   "DP434",
+   "Serialised units held, for their age, condition grade and lifecycle status."
+  ],
+  [
+   "DP431",
+   "Open purchase order lines (ordered quantity and delivery location) that set the quantity on order due to each location."
+  ]
+ ],
+ "partition_by": [
+  "snapshot_date"
+ ],
+ "unique": [
+  "stock_position_id",
+  "stock_location_id",
+  "device_model_id",
+  "stock_status_code",
+  "condition_grade_code",
+  "snapshot_date"
+ ],
+ "columns": [
+  {
+   "name": "stock_position_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^[0-9a-f]{32}$",
+   "desc": "Surrogate key of one stock position: a hash of location, model, status, grade and snapshot date, so a restated day replaces its own rows",
+   "bd": "One key per position per day stops a restated stock count from adding a second line for the same location, model and grade.",
+   "example": "9f3c2a71d4e84b1a8c6e0d52f7b19a3e",
+   "syn": "position key; stock line key"
+  },
+  {
+   "name": "snapshot_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Business day the position was closed at end of day",
+   "bd": "Fixes which day's stock the figures describe, so planning, finance and the provision all use one consistent date.",
+   "example": "2026-11-18",
+   "syn": "as-of date; stock date"
+  },
+  {
+   "name": "stock_location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP435.stock_location_id",
+   "desc": "Stock location holding the units, from the Stock Location Register (DP435): a warehouse, depot, store or van",
+   "bd": "Places the stock where it sits, so a shortfall is chased at the store or van that is short, not lost in the national total.",
+   "example": "SL-ES-00412",
+   "syn": "location; stock location"
+  },
+  {
+   "name": "device_model_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP422.device_model_id",
+   "regex": "^DM-[0-9]{7}$",
+   "desc": "Device model held, from the Device Model Catalogue (DP422)",
+   "bd": "Shows whether a model is short, over-stocked or ageing, which is the basis for replenishment and end-of-range decisions.",
+   "example": "DM-0004127",
+   "syn": "model id; handset model"
+  },
+  {
+   "name": "stock_status_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "AVAILABLE",
+    "RESERVED",
+    "QUARANTINE",
+    "IN_TRANSIT"
+   ],
+   "desc": "Status of the units: AVAILABLE for sale or install, RESERVED for an order, QUARANTINE on hold, IN_TRANSIT between locations; derived from the lifecycle status in DP434",
+   "bd": "Only AVAILABLE units can be sold or fitted, so this decides what counts toward a stock-out.",
+   "example": "AVAILABLE",
+   "syn": "stock status; availability"
+  },
+  {
+   "name": "condition_grade_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "enum": [
+    "NEW",
+    "GRADE_A",
+    "GRADE_B",
+    "GRADE_C",
+    "FAULTY"
+   ],
+   "desc": "Condition grade of the units, using the grades of the Serialised Equipment Register (DP434): NEW, GRADE_A, GRADE_B, GRADE_C or FAULTY",
+   "bd": "Separates new stock from refurbished grades, which are sold at different prices and to different customers.",
+   "example": "GRADE_A",
+   "syn": "condition grade; stock grade"
+  },
+  {
+   "name": "quantity_on_hand",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Units physically held in this status, location, model and grade at the end of the snapshot date, from the movement ledger (DP436) and the serialised units (DP434)",
+   "bd": "The stock the operator can count, the figure planners compare with demand each day.",
+   "example": "128",
+   "syn": "units on hand; stock held"
+  },
+  {
+   "name": "quantity_on_order",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Units still open on purchase order lines (DP431) due to this location by the snapshot date: ordered quantity less the receipts posted against each line in DP436",
+   "bd": "Shows stock already on its way, so a planner does not reorder what is already due.",
+   "example": "40",
+   "syn": "units on order; inbound units"
+  },
+  {
+   "name": "inventory_value_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Value of the units held at moving average cost, in euro",
+   "bd": "The stock figure finance books, the basis of the inventory provision and of write-off exposure.",
+   "example": "18304.00",
+   "syn": "stock value; inventory value"
+  },
+  {
+   "name": "average_age_days",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Average days since receipt of the units held in this position; null when no units are held",
+   "bd": "Shows how old the stock is, an early signal of obsolescence before it is written off.",
+   "example": "96",
+   "syn": "stock age; average age"
+  },
+  {
+   "name": "aged_over_180_days_quantity",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Units held more than 180 days since receipt",
+   "bd": "The stock most at risk of obsolescence, the figure the provision and the scrap decision are set on.",
+   "example": "12",
+   "syn": "aged stock; units over 180 days"
+  },
+  {
+   "name": "days_of_cover",
+   "type": "DECIMAL(9,2)",
+   "sens": "internal",
+   "desc": "Units on hand divided by the trailing 28-day average daily issues; null where there were no issues",
+   "bd": "Shows how many days the position lasts at the current rate of use, so a store about to run out is seen before it does.",
+   "example": "21.50",
+   "syn": "cover days; weeks of cover"
+  },
+  {
+   "name": "end_of_range_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "dim": true,
+   "desc": "True when the model's end-of-sale date in the Device Model Catalogue (DP422) has passed on the snapshot date",
+   "bd": "Flags stock of a model the operator no longer sells, which should be cleared, returned or scrapped rather than sold at full price.",
+   "example": "false",
+   "syn": "end of range; end of sale flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "units_on_hand",
+   "agg": "sum",
+   "expr": "quantity_on_hand",
+   "non_additive": true,
+   "desc": "Units held across the selected positions on one snapshot date. A stock, so it is never summed across dates."
+  },
+  {
+   "name": "units_on_order",
+   "agg": "sum",
+   "expr": "quantity_on_order",
+   "non_additive": true,
+   "desc": "Units on open purchase order lines across the selected positions on one snapshot date. Not stock, so never added to units on hand."
+  },
+  {
+   "name": "inventory_value_eur",
+   "agg": "sum",
+   "expr": "inventory_value_eur",
+   "non_additive": true,
+   "desc": "Inventory value at moving average cost across the selected positions on one snapshot date, in euro."
+  },
+  {
+   "name": "aged_over_180_days_units",
+   "agg": "sum",
+   "expr": "aged_over_180_days_quantity",
+   "non_additive": true,
+   "desc": "Units older than 180 days across the selected positions on one snapshot date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "available_unit_count",
+   "type": "simple",
+   "measure": "units_on_hand",
+   "filter": "stock_status_code = 'AVAILABLE'",
+   "desc": "Units that can be sold or fitted today, across all grades."
+  },
+  {
+   "name": "available_refurbished_unit_count",
+   "type": "simple",
+   "measure": "units_on_hand",
+   "filter": "stock_status_code = 'AVAILABLE' AND condition_grade_code IN ('GRADE_A', 'GRADE_B', 'GRADE_C')",
+   "desc": "Sellable refurbished units across the grades A, B and C."
+  },
+  {
+   "name": "end_of_range_unit_count",
+   "type": "simple",
+   "measure": "units_on_hand",
+   "filter": "end_of_range_flag = true",
+   "desc": "Units of models past their end of sale, the stock to clear, return or scrap."
+  },
+  {
+   "name": "aged_stock_share",
+   "type": "ratio",
+   "numerator": "aged_over_180_days_units",
+   "denominator": "units_on_hand",
+   "desc": "Share of units on hand that are older than 180 days."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "stock_on_hand_non_negative",
+   "type": "accuracy",
+   "selector": "quantity_on_hand",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "quantity_on_hand is zero or more on every row; a negative count means a movement was posted twice or not at all."
+  }
+ ],
+ "ai_instructions": "One row per location, model, status and grade per snapshot_date: read one date at a time and never sum units across dates, because stock is a balance. Only AVAILABLE units count as sellable or fittable. quantity_on_order is not stock and is never added to units on hand. Value is at moving average cost; do not re-price it.",
+ "ai_questions": "How many AVAILABLE refurbished handsets does each stock location hold on the latest snapshot date? | How many units of model DM-0004127 are AVAILABLE across all locations today? | What share of units on hand is older than 180 days, by model?",
+ "ai_synonyms": "Stock Position; Stock on Hand; Inventory Position; Daily Stock Snapshot"
+}

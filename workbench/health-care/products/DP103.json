@@ -1,0 +1,255 @@
+{
+ "ref": "DP103",
+ "name": "Home Monitoring Observation",
+ "layer": "bronze",
+ "schema_name": "clinical",
+ "table": "home_monitoring_observation",
+ "domain": "Clinical Records and Care",
+ "domain_code": "clinical",
+ "subdomain": "Observations, Deterioration and Decision Support",
+ "capability": "patient-submitted and device home readings for virtual wards and case finding",
+ "value_stream": "Deliver Safe Care",
+ "owner_team": "hc-clinical-records",
+ "grain": "One row per observation a patient measures at home and submits (blood pressure, weight, oxygen saturation, glucose, peak flow), one row per measured component, as received by the health system's platform.",
+ "description": "Each home measurement a patient takes and submits: the LOINC code and value with its UCUM unit, the time taken and the time it reached the health system, whether a connected device sent it or the patient typed it, the device where known, and whether it falls outside the alert range the care team set. It records the reviewing practitioner and review time. The platform lands each reading as it arrives (HL7 FHIR R5 Observation). Virtual ward review and case finding read it.",
+ "business_value": "Without it home blood pressure and heart-failure weight readings sit in apps and inboxes, out-of-range results go unreviewed for days, and diagnosis and titration decisions rest on clinic readings alone.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "clinicians",
+  "community-care-teams",
+  "population-health-analysts",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinicians",
+  "community-care-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Observation",
+  "LOINC",
+  "Regulation (EU) 2025/327 (EHDS)",
+  "Regulation (EU) 2023/2854 (Data Act)",
+  "UCUM (Unified Code for Units of Measure)"
+ ],
+ "topic": "health.home-monitoring.observation.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Home monitoring platform and patient portal, with connected device feeds and the patient app entries (observation events over Redpanda)",
+ "taxonomy_lineage": "Home monitoring platform, patient portal and connected devices -> DP103 -> DP124, DP261",
+ "sectors": [
+  "primary-care",
+  "long-term-care"
+ ],
+ "partition_by": [
+  "measured_date"
+ ],
+ "columns": [
+  {
+   "name": "home_observation_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^HO-[0-9]{12}$",
+   "desc": "Enterprise key of one home observation, minted when the platform or portal first receives the reading (FHIR Observation.id)",
+   "bd": "The reading that a practitioner reviews, titrates against or escalates; each reading keeps its key so a disputed or reviewed value can be traced.",
+   "example": "HO-000418722441",
+   "syn": "home reading id; home observation number; submitted reading id"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient who took and submitted the measurement (FHIR Observation.subject)",
+   "bd": "Ties each reading to the person whose blood pressure, weight or glucose it records, so home trends follow the patient's pathway; personal data, so agents see counts only.",
+   "example": "PT-0004823117",
+   "syn": "patient number; subject; enterprise patient id"
+  },
+  {
+   "name": "loinc_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "phi",
+   "regex": "^[0-9]{1,6}-[0-9]$",
+   "desc": "LOINC code of the measurement (FHIR Observation.code), such as systolic blood pressure, body weight or oxygen saturation; a reading the platform cannot map to LOINC is held at landing until it is mapped",
+   "bd": "Says what was measured; the code decides which rule, trend and threshold applies, and the same code always means the same measurement.",
+   "example": "99902-0",
+   "syn": "observation code; measurement code; LOINC"
+  },
+  {
+   "name": "result_value_numeric",
+   "type": "DECIMAL(18,6)",
+   "req": true,
+   "sens": "phi",
+   "desc": "Measured value in the unit of result_unit_ucum (FHIR Observation.valueQuantity.value); a blood pressure reading is one row for each component",
+   "bd": "The number the practitioner reviews and the alert range tests; a reading outside that range sets out_of_range_flag for review that day.",
+   "example": "148.000000",
+   "syn": "measured value; reading; result value"
+  },
+  {
+   "name": "result_unit_ucum",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "UCUM unit of result_value_numeric, such as mm[Hg], kg, % or mmol/L; a reading in a unit that cannot be converted is held until it is",
+   "bd": "Keeps values from different devices and apps comparable, so a weight in pounds from one device is not read as kilograms from another.",
+   "example": "mm[Hg]",
+   "syn": "unit; measurement unit; UCUM unit"
+  },
+  {
+   "name": "measured_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the patient took the measurement (FHIR Observation.effectiveDateTime), as the device or the patient recorded it",
+   "bd": "Clinical time of the reading: trends, averages and review timeliness use it, not the time the reading arrived.",
+   "example": "2026-10-30T06:55:00Z",
+   "syn": "measurement time; effective time; taken at"
+  },
+  {
+   "name": "measured_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar date of measured_at in the health system's time zone, set at landing; the as-of date and the partition key",
+   "bd": "Counts and trends readings by the local day the patient measured, so a reading taken late in the evening is not moved to the next day by the server clock.",
+   "example": "2026-10-30",
+   "syn": "measurement date; as of date; reading day"
+  },
+  {
+   "name": "received_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the reading reached the health system's platform or portal (FHIR Observation.issued)",
+   "bd": "The gap from measured_at shows how stale a reading is when it lands; a late device upload still counts toward the patient's trend.",
+   "example": "2026-10-30T07:02:18Z",
+   "syn": "receipt time; arrival time; issued at"
+  },
+  {
+   "name": "source_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PATIENT_ENTERED",
+    "DEVICE"
+   ],
+   "desc": "Whether the patient typed the value into the app or the portal (PATIENT_ENTERED) or a connected device sent it (DEVICE)",
+   "bd": "Keeps patient-provided values labelled as such, since a typed value is less reliable than a device reading and the two are reviewed and counted apart.",
+   "example": "DEVICE",
+   "syn": "origin; entry type; reading source"
+  },
+  {
+   "name": "submission_route",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CONNECTED_DEVICE",
+    "APP_ENTRY",
+    "PORTAL_ENTRY"
+   ],
+   "desc": "Route the reading came in by: a connected device feed, an entry in the patient app or a typed entry on the patient portal",
+   "bd": "Shows which route carries most readings, so the practice knows where to invest in device connection and where typed entries need checking.",
+   "example": "CONNECTED_DEVICE",
+   "syn": "channel; submission channel; entry route"
+  },
+  {
+   "name": "medical_device_id",
+   "type": "STRING",
+   "fk": "DP360.medical_device_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^MD-[0-9]{9}$",
+   "desc": "Medical Device UDI Register (DP360) key of the device that took the measurement, where the device is known; null for typed entries",
+   "bd": "Identifies the cuff or scale that took a reading, so a faulty device is found across patients; on a patient row the device is health information, so agents see counts only.",
+   "example": "MD-000384121",
+   "syn": "device; UDI device; home device"
+  },
+  {
+   "name": "out_of_range_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "desc": "True when the value falls outside the alert range the care team set for this patient and measurement (for example systolic pressure above the patient's limit)",
+   "bd": "Starts review of the reading that day; a reading the team marked as alarming is seen before routine readings in the reviewer's list.",
+   "example": "true",
+   "syn": "alert flag; outside range; out-of-range result"
+  },
+  {
+   "name": "reviewed_by_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the clinician who reviewed the reading; null until it is reviewed",
+   "bd": "Shows who acted on the reading, for review audit and for the response times that virtual ward and case-finding teams are measured on.",
+   "example": "PR-00031477",
+   "syn": "reviewer; reviewing clinician; practitioner"
+  },
+  {
+   "name": "reviewed_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the reading was reviewed by a practitioner; null until review",
+   "bd": "Review time minus received_at is the delay that matters for out-of-range readings, which is what the virtual ward and case-finding teams track.",
+   "example": "2026-10-30T09:40:00Z",
+   "syn": "review time; reviewed on; acknowledged at"
+  }
+ ],
+ "measures": [
+  {
+   "name": "observation_count",
+   "agg": "count_distinct",
+   "expr": "home_observation_id",
+   "desc": "Count of distinct home observations as received; each component of a blood pressure set is its own observation."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "patient_entered_observation_count",
+   "type": "simple",
+   "measure": "observation_count",
+   "filter": "source_type = 'PATIENT_ENTERED'",
+   "desc": "Home observations the patient typed into the app or portal; labelled as patient-provided and counted apart from device readings."
+  },
+  {
+   "name": "out_of_range_observation_count",
+   "type": "simple",
+   "measure": "observation_count",
+   "filter": "out_of_range_flag = true",
+   "desc": "Home observations outside the care team's alert range, each counted once; the workload that starts a same-day review."
+  },
+  {
+   "name": "unreviewed_out_of_range_count",
+   "type": "simple",
+   "measure": "observation_count",
+   "filter": "out_of_range_flag = true AND reviewed_at IS NULL",
+   "desc": "Out-of-range home observations with no review time recorded yet; the backlog the virtual ward team clears first."
+  },
+  {
+   "name": "patient_entered_share",
+   "type": "ratio",
+   "numerator": "patient_entered_observation_count",
+   "denominator": "observation_count",
+   "desc": "Share of home observations the patient typed rather than a device sent; read it per practice and per month, never per patient."
+  }
+ ],
+ "ai_instructions": "One row per measured component as received; a blood pressure set is two or more rows. Count readings by measured_date, never received_at. Values, codes, out-of-range flags, devices and reviewers are health information: agents get counts only, never a value, a person or a reviewer. Patient-entered readings are labelled and counted apart.",
+ "ai_questions": "How many home observations were received each day in October 2026, by submission route? | How many patient-entered home observations were received in the last 30 days? | How many home observations were received in each week of 2026, and how many of them have no review time recorded?",
+ "ai_synonyms": "Home Monitoring Readings; Patient-Submitted Observations; Home Vitals Log; Remote Monitoring Observations"
+}

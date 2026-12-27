@@ -1,0 +1,295 @@
+{
+ "ref": "DP123",
+ "name": "Usage Completeness Balance Daily",
+ "layer": "silver",
+ "schema_name": "usage_charging",
+ "table": "usage_completeness_balance_daily",
+ "domain": "Usage, Mediation and Charging",
+ "domain_code": "usage_charging",
+ "subdomain": "Mediation and Usage Control",
+ "capability": "proving every usage record mediation loaded is rated, routed, held or written off each day",
+ "value_stream": "Revenue",
+ "owner_team": "tc-charging",
+ "grain": "One row per source node, record type and usage date, with the records mediation loaded and where each one went: non-chargeable, routed to wholesale, rated, in suspense, written off, or unaccounted for.",
+ "description": "A daily balance per source network node, record type and usage date showing where every usage record mediation loaded went: filtered as non-chargeable, routed to wholesale settlement, rated, held in suspense, written off, or unaccounted for. Built each morning from the mediated record stream, rated usage and the suspense ledger. Revenue assurance reads it as the completeness control between mediation and billing; a difference above zero means usage was lost or not yet placed.",
+ "business_value": "Without a per-stage balance the group finds lost usage only when a bill is short or a customer complains, and cannot show an auditor that every chargeable record reached rating, wholesale settlement or a suspense queue.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-assurance-analysts",
+  "billing-operations",
+  "noc-engineers",
+  "ai-agents"
+ ],
+ "standards": [
+  "3GPP TS 32.297 CDR file format and transfer",
+  "TM Forum TMF635 Usage Management"
+ ],
+ "upstream_systems": "Derived in the lakehouse from the mediated record stream, the rated usage events, the CDR file register and the usage suspense ledger",
+ "taxonomy_lineage": "Mediation (DP103), rating (DP097), file register (DP101), suspense (DP124) and Network Resource Register (DP231) -> DP123 -> revenue assurance completeness control; also read by DP193",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business",
+  "wholesale",
+  "iot"
+ ],
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that rebuilds the day before and the three days before it for late records. It counts the records mediation loaded per source node, record type and usage date: records emitted to the mediated stream plus mediation-stage rejects. It then counts non-chargeable records (by route or by suspense resolution), records routed to wholesale settlement, records whose rated usage event is priced, open and written-off rows of the suspense ledger, and sets unexplained_difference as the remainder. A reject that later emits is counted once, as emitted. Nodes come from the file register.",
+ "consumes": [
+  [
+   "DP097",
+   "Rated usage events, priced for the records mediation emitted, read through mediated_record_id to count records rated."
+  ],
+  [
+   "DP101",
+   "File register, read for the producing node of each mediated record and suspense row."
+  ],
+  [
+   "DP103",
+   "Mediated records, counted per node, record type and usage date, with their route_code."
+  ],
+  [
+   "DP124",
+   "Suspense rows, counted as open or written off per node, record type and usage date."
+  ]
+ ],
+ "partition_by": [
+  "usage_date"
+ ],
+ "unique": [
+  "completeness_balance_id",
+  "source_resource_id",
+  "record_type_code",
+  "usage_date"
+ ],
+ "columns": [
+  {
+   "name": "completeness_balance_id",
+   "type": "STRING",
+   "pk": true,
+   "req": true,
+   "regex": "^CBD-[0-9]{8}-[0-9]{6}$",
+   "sens": "internal",
+   "desc": "Surrogate key of one balance row: CBD-, the usage date as YYYYMMDD and a six-digit sequence from the build's key map, stable across reruns of the same node, record type and day.",
+   "bd": "The one key a balance row carries into the revenue assurance break log, so a difference is raised once and followed to closure.",
+   "example": "CBD-20261201-000412",
+   "syn": "completeness balance id; balance row key"
+  },
+  {
+   "name": "source_resource_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP231.resource_id",
+   "regex": "^RES-[0-9]{10}$",
+   "sens": "internal",
+   "desc": "Network function or node that produced the usage file, held in DP231 Network Resource Register; the node the balance is measured at.",
+   "bd": "Shows which node a gap came from, so an engineer fixes one network function rather than reloading the whole feed.",
+   "example": "RES-0004412871",
+   "syn": "producing node; network function resource"
+  },
+  {
+   "name": "record_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "VOICE",
+    "SMS",
+    "DATA_SESSION",
+    "IMS",
+    "IOT_NIDD",
+    "INTERCONNECT",
+    "ROAMING_INBOUND_PARTNER"
+   ],
+   "sens": "internal",
+   "desc": "Kind of usage record counted: VOICE, SMS, DATA_SESSION, IMS, IOT_NIDD, INTERCONNECT or ROAMING_INBOUND_PARTNER, as DP103 classifies it.",
+   "bd": "Groups the balance by service, since a voice gap and a data gap have different causes and different owners.",
+   "example": "DATA_SESSION",
+   "syn": "record type; usage record class"
+  },
+  {
+   "name": "usage_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of the records counted, in the home network's local time: the event_date of the mediated record (DP103), or the record date of a mediation reject; the time dimension and partition key.",
+   "bd": "The day the balance covers, so a day's usage is tested for completeness before the bill run closes that cycle.",
+   "example": "2026-12-01",
+   "syn": "usage day; event date; completeness date"
+  },
+  {
+   "name": "records_loaded",
+   "type": "BIGINT",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "a record count is zero or more",
+   "sens": "internal",
+   "desc": "Records mediation decoded for this node, record type and day: the records it emitted to DP103 plus the records it rejected at mediation (DP124 stage MEDIATION).",
+   "bd": "The starting count every other stage must account for; a loaded record that reaches no outcome is the leak this balance exists to find.",
+   "example": "18417",
+   "syn": "records decoded; records loaded; mediation intake"
+  },
+  {
+   "name": "non_chargeable_filtered",
+   "type": "BIGINT",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "a record count is zero or more",
+   "sens": "internal",
+   "desc": "Records routed NON_CHARGEABLE in DP103, or resolved NON_CHARGEABLE in DP124, for this node, record type and day: emergency, test and free records.",
+   "bd": "Usage that is not billed on purpose, which auditors check against policy; the count shows it was filtered deliberately rather than lost.",
+   "example": "412",
+   "syn": "non-chargeable records; free records filtered"
+  },
+  {
+   "name": "routed_wholesale",
+   "type": "BIGINT",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "a record count is zero or more",
+   "sens": "internal",
+   "desc": "Records routed to wholesale settlement in DP103 (ROAMING_WHOLESALE, INTERCONNECT_BILLING or MVNO_SETTLEMENT) for this node, record type and day; they are billed through wholesale settlement, not rated here.",
+   "bd": "Proves wholesale usage left the retail chain on purpose, so roaming and interconnect settlement can be reconciled to what mediation sent them.",
+   "example": "3921",
+   "syn": "wholesale routed records; settlement records"
+  },
+  {
+   "name": "rated",
+   "type": "BIGINT",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "a record count is zero or more",
+   "sens": "internal",
+   "desc": "Retail records whose linked usage event DP097 holds as RATED, RERATED or BILLED, counted once per mediated record for this node, record type and day.",
+   "bd": "The records that reached a charge or an allowance draw, which is the part of usage that becomes revenue.",
+   "example": "13870",
+   "syn": "priced records; rated records; charged usage records"
+  },
+  {
+   "name": "in_suspense",
+   "type": "BIGINT",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "a record count is zero or more",
+   "sens": "internal",
+   "desc": "Suspense rows in DP124 with suspense_resolution_code OPEN for this node, record type and day, counted once per row.",
+   "bd": "Usage still held in error and not yet billed; it is revenue at risk until it is recycled, corrected or written off.",
+   "example": "92",
+   "syn": "open suspense records; held records"
+  },
+  {
+   "name": "written_off",
+   "type": "BIGINT",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "a record count is zero or more",
+   "sens": "internal",
+   "desc": "Suspense rows in DP124 with suspense_resolution_code WRITTEN_OFF for this node, record type and day.",
+   "bd": "Usage the operator has given up charging for; each write-off needs a reason and an approver before it can count as lost revenue.",
+   "example": "4",
+   "syn": "abandoned records; written-off records"
+  },
+  {
+   "name": "unexplained_difference",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "desc": "Records loaded less non_chargeable_filtered, routed_wholesale, rated, in_suspense and written_off; zero when every loaded record is accounted for, and negative when a record is counted in two stages.",
+   "bd": "The leak measure: a positive value is usage lost or not yet placed, so revenue assurance investigates it before the bill run.",
+   "example": "0",
+   "syn": "unaccounted records; completeness gap"
+  }
+ ],
+ "measures": [
+  {
+   "name": "loaded_record_total",
+   "agg": "sum",
+   "expr": "records_loaded",
+   "desc": "Records mediation loaded on the days and nodes selected; the base every stage is set against."
+  },
+  {
+   "name": "non_chargeable_record_total",
+   "agg": "sum",
+   "expr": "non_chargeable_filtered",
+   "desc": "Non-chargeable records filtered on purpose, summed across nodes and days."
+  },
+  {
+   "name": "routed_wholesale_record_total",
+   "agg": "sum",
+   "expr": "routed_wholesale",
+   "desc": "Records routed to wholesale settlement, summed across nodes and days."
+  },
+  {
+   "name": "rated_record_total",
+   "agg": "sum",
+   "expr": "rated",
+   "desc": "Retail records priced by the rating function, summed across nodes and days."
+  },
+  {
+   "name": "in_suspense_record_total",
+   "agg": "sum",
+   "expr": "in_suspense",
+   "desc": "Records still held open in suspense, summed across nodes and days."
+  },
+  {
+   "name": "written_off_record_total",
+   "agg": "sum",
+   "expr": "written_off",
+   "desc": "Records written off from suspense, summed across nodes and days."
+  },
+  {
+   "name": "unexplained_record_total",
+   "agg": "sum",
+   "expr": "unexplained_difference",
+   "desc": "Unaccounted records, summed across nodes and days; a positive total is usage lost or not yet placed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unexplained_record_count",
+   "type": "simple",
+   "measure": "unexplained_record_total",
+   "desc": "Records loaded but not accounted for on the days and nodes selected, the headline completeness break for revenue assurance."
+  },
+  {
+   "name": "unaccounted_record_share",
+   "type": "ratio",
+   "numerator": "unexplained_record_count",
+   "denominator": "loaded_record_total",
+   "desc": "Share of loaded records with no recorded outcome; recompute it from totals, never average it across nodes."
+  },
+  {
+   "name": "in_suspense_record_count",
+   "type": "simple",
+   "measure": "in_suspense_record_total",
+   "desc": "Records still open in suspense, the revenue at risk before recovery."
+  },
+  {
+   "name": "written_off_record_count",
+   "type": "simple",
+   "measure": "written_off_record_total",
+   "desc": "Records written off from suspense on the days selected."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "completeness_stages_reconcile",
+   "type": "accuracy",
+   "selector": "records_loaded,non_chargeable_filtered,routed_wholesale,rated,in_suspense,written_off,unexplained_difference",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "unexplained_difference equals records_loaded less the five accounted stages on every row, so the balance adds up; a mismatch means the build dropped or double counted a stage."
+  }
+ ],
+ "ai_instructions": "One row per node, record type and usage day: counts add across rows, so sum them, but never add unaccounted_record_share, which is a ratio recomputed from totals. A non-zero unexplained_difference is usage lost or not yet placed: report it for its day and never net it against another day. Rows hold network counts with no subscriber key, so they carry no personal data.",
+ "ai_questions": "How many usage records loaded on 30 November 2026 are unaccounted for, by record type? | Which source nodes had an unexplained difference on 30 November 2026? | How many records were still open in suspense on 30 November 2026, by record type?",
+ "ai_synonyms": "Usage Completeness Balance; Mediation Completeness Balance; Usage Leakage Check; Daily Usage Completeness"
+}

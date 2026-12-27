@@ -1,0 +1,244 @@
+{
+ "ref": "DP015",
+ "name": "Predictive Maintenance",
+ "layer": "gold",
+ "schema_name": "ops",
+ "table": "predictive_maintenance",
+ "domain": "Operations and AI Uptime",
+ "domain_code": "ops",
+ "subdomain": "Predictive Operations",
+ "capability": "AI failure prediction for site power assets",
+ "value_stream": "AI-Powered Uptime",
+ "owner_team": "tm-network-operations",
+ "grain": "One row per site, power asset and prediction run, holding the scored failure risk and recommended action.",
+ "description": "AI-flagged failure risk for every critical power asset: battery degradation, generator and rectifier failure, fuel-sensor drift and cooling failure, scored daily on Databricks from smart-meter telemetry, alarm history, maintenance history and asset condition, with a predicted failure window, estimated downtime and a recommended preventive action. It turns the maintenance regime from calendar-based to condition-based before a site goes dark.",
+ "business_value": "A predicted battery or generator failure fixed in a planned visit costs a truck roll; the same failure at 2 a.m. costs an outage, a penalty and an emergency callout.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "noc-operators",
+  "field-service-managers",
+  "energy-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "ISO 13374 condition monitoring",
+  "ISO 55000 asset management"
+ ],
+ "upstream_systems": "Databricks lakehouse (ML, derived)",
+ "taxonomy_lineage": "DP003, DP009, DP012, DP013 -> DP015 -> DP019",
+ "derived": true,
+ "build_schedule": "0 2 * * *",
+ "build_desc": "Daily dbt-orchestrated scoring run on Databricks: feature views over telemetry (DP009), alarm history (DP012), maintenance history (DP013) and asset condition (DP003) are scored by the registered failure models (MLflow), and predictions above threshold are emitted with a recommended action and auto-created work orders where enabled.",
+ "consumes": [
+  [
+   "DP003",
+   "Asset identity, age and condition features for every scored asset."
+  ],
+  [
+   "DP009",
+   "Energy and runtime telemetry features (load, burn curves, charge cycles)."
+  ],
+  [
+   "DP012",
+   "Alarm precursors (battery-low, rectifier faults, temperature) feeding the models."
+  ],
+  [
+   "DP013",
+   "Maintenance history and resolution outcomes used as training labels and features."
+  ],
+  [
+   "DP080",
+   "Battery, rectifier and generator health readings, the features the failure model scores."
+  ],
+  [
+   "DP081",
+   "Shelter temperature, humidity and salt exposure readings that accelerate power and cooling wear."
+  ],
+  [
+   "DP091",
+   "Confirmed functional failures, the labels the model is trained and back-tested on."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "prediction_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of the prediction",
+   "example": "PR-00042-GEN1-20261101",
+   "syn": "score id",
+   "semanticType": "identifier",
+   "bd": "Audit handle for one scored risk on one asset and run, so a single prediction can be quoted, reviewed or challenged with its score, failure window and model release."
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site the prediction concerns",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier",
+   "bd": "Enterprise site key from the Site Master (DP001); groups asset risks by tower so preventive visits are batched and multi-tenant sites with high SLA exposure are seen first."
+  },
+  {
+   "name": "power_asset_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP003.power_asset_id",
+   "sens": "internal",
+   "desc": "Power asset the failure risk is scored for",
+   "example": "PA-IE-00042-GEN1",
+   "syn": "asset id",
+   "semanticType": "identifier",
+   "bd": "Asset key from Power Inventory (DP003) tying the score to one generator, battery bank, rectifier or other power unit, so the crew knows which unit to service and can check its condition."
+  },
+  {
+   "name": "prediction_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "desc": "Date of the scoring run; the as-of date of the prediction",
+   "example": "2026-11-01",
+   "syn": "run date",
+   "bd": "Run date that separates the live view from history: only the latest run per asset is current, while earlier runs show how risk built up ahead of a failure."
+  },
+  {
+   "name": "failure_mode",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "BATTERY_DEGRADATION",
+    "GENERATOR_FAILURE",
+    "RECTIFIER_FAULT",
+    "FUEL_SENSOR_DRIFT",
+    "COOLING_FAILURE"
+   ],
+   "desc": "Failure mode the registered MLflow failure model scored for this asset in the daily Databricks run; one of five classes.",
+   "example": "GENERATOR_FAILURE",
+   "syn": "failure class",
+   "bd": "Tells the crew what is likely to break and so which skills and spares to bring; FUEL_SENSOR_DRIFT also matters to fuel-theft analytics, since a drifting sensor distorts tank levels."
+  },
+  {
+   "name": "failure_probability_30d",
+   "type": "DECIMAL(5,4)",
+   "req": true,
+   "desc": "Model probability the asset fails in this mode within 30 days (0 to 1)",
+   "example": "0.7400",
+   "syn": "risk score",
+   "bd": "Model output, not a certainty, that ranks assets for preventive visits; quoted with its failure window and model release, and averaged as a fleet-health trend, never summed."
+  },
+  {
+   "name": "risk_tier",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "LOW",
+    "MEDIUM",
+    "HIGH",
+    "CRITICAL"
+   ],
+   "desc": "Operational risk tier derived from probability and site impact (tenancy count, SLA exposure)",
+   "example": "HIGH",
+   "syn": "priority tier",
+   "bd": "The dispatch trigger: HIGH and CRITICAL make the preventive visit list, and because site impact counts, a failure on a busy multi-tenant site can outrank a likelier one elsewhere."
+  },
+  {
+   "name": "predicted_failure_window_start",
+   "type": "DATE",
+   "desc": "Start of the most likely failure window",
+   "example": "2026-11-12",
+   "syn": "failure window",
+   "bd": "The date to beat: planners schedule the fix before it, ideally on an already planned preventive visit, so the failure is avoided without an extra truck roll."
+  },
+  {
+   "name": "estimated_downtime_hours",
+   "type": "DECIMAL(8,2)",
+   "desc": "Expected site downtime in hours if the failure occurs unplanned",
+   "example": "6.50",
+   "syn": "impact hours",
+   "bd": "Prices the cost of waiting: outage hours that could count against tenant SLAs, weighed with the probability to justify a planned visit over an emergency callout."
+  },
+  {
+   "name": "recommended_action",
+   "type": "STRING",
+   "req": true,
+   "desc": "Model-recommended preventive action for the field team",
+   "example": "Replace starter battery and fuel filter within 10 days; schedule with next PM visit on 2026-11-10",
+   "syn": "next best action",
+   "bd": "Instruction carried into the preventive work order as written: agents and planners never alter it, and the work goes through Maintenance Tickets (DP013) rather than being dispatched from here."
+  },
+  {
+   "name": "work_order_created_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when a preventive work order has been auto-created in the FSM from this prediction",
+   "example": "true",
+   "syn": "actioned flag",
+   "bd": "Shows whether a risk has been acted on: high-risk rows still false are the open gap, and the share already true is the prediction-to-action rate for the programme."
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Registered model version that produced the score, for audit and rollback",
+   "example": "pm-generator-xgb:3.2.1",
+   "syn": "model id",
+   "bd": "Quoted with every probability so a score traces to the exact model release; if a release misfires, all its predictions are found with one filter and set aside."
+  }
+ ],
+ "measures": [
+  {
+   "name": "failure_probability_30d",
+   "agg": "avg",
+   "expr": "failure_probability_30d",
+   "desc": "Average 30-day failure probability across the selected predictions.",
+   "non_additive": true
+  },
+  {
+   "name": "prediction_count",
+   "agg": "count_distinct",
+   "expr": "prediction_id",
+   "desc": "Count of distinct predictions in the selected run."
+  },
+  {
+   "name": "site_count",
+   "agg": "count_distinct",
+   "expr": "site_id",
+   "desc": "Count of distinct sites carrying the selected predictions."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "high_risk_site_count",
+   "measure": "site_count",
+   "filter": "risk_tier IN ('HIGH', 'CRITICAL')",
+   "desc": "Distinct sites carrying a HIGH or CRITICAL failure prediction; the preventive dispatch list."
+  },
+  {
+   "name": "avg_failure_probability_30d",
+   "measure": "failure_probability_30d",
+   "desc": "Average 30-day failure probability across scored assets; the fleet health trend."
+  },
+  {
+   "name": "actioned_prediction_count",
+   "measure": "prediction_count",
+   "filter": "work_order_created_flag = true",
+   "desc": "Predictions already converted into preventive work orders; the prediction-to-action rate numerator."
+  }
+ ],
+ "ai_instructions": "Always filter to the latest prediction_date per asset; earlier runs are history. Probabilities are model outputs, not certainties: present them with the failure window and model_version, and never alter the recommended action. Preventive dispatches go through DP013 work orders, never directly from this product.",
+ "ai_questions": "Which multi-tenant sites carry a critical generator-failure prediction with no work order yet? | What share of high-risk predictions were actioned within 7 days? | Which failure modes dominate at remote sites with standby generators?",
+ "ai_synonyms": "Failure Predictions; Asset Health Scores; Condition-Based Maintenance; PdM"
+}

@@ -1,0 +1,269 @@
+{
+ "ref": "DP226",
+ "name": "Carrier Accrual Ledger",
+ "layer": "silver",
+ "schema_name": "forwarding_commercial",
+ "table": "carrier_accrual_ledger",
+ "domain": "Forwarding, Pricing and Commercial",
+ "domain_code": "forwarding_commercial",
+ "subdomain": "Freight Audit and Payables",
+ "capability": "month-end accrual of carrier cost not yet invoiced, reversed on invoice match",
+ "value_stream": "Commercial",
+ "owner_team": "sl-commercial",
+ "grain": "One row per buy job charge line per month-end period, holding carrier cost that is unbilled at that period end",
+ "description": "One row per buy charge line of a forwarding job that is still unbilled at a month-end: the expected carrier cost held in the Job Charge Register, accrued into the period in which the work was done, with its EUR value and its basis (contract, tariff or spot). When the carrier's invoice line matches the job, the accrual is reversed and the settling line recorded. The month-end close and the margin ledger both read it, so carrier cost lands in the right month even when the bill arrives late.",
+ "business_value": "Without accruals, a month-end close omits carrier cost for jobs whose invoices have not arrived, so margin is overstated in the period and the late bills distort the next one.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "finance-controllers",
+  "freight-auditors",
+  "forwarding-operators",
+  "ai-agents"
+ ],
+ "standards": [
+  "ISO 4217 (currency codes)",
+  "EN 16931 (UBL and CII syntaxes)"
+ ],
+ "derived": true,
+ "build_schedule": "30 1 1 * *",
+ "build_desc": "Monthly dbt model: takes each buy job charge line of DP232 still at charge_status ESTIMATED or ACCRUED at the period end, converts its expected amount to EUR at the ECB reference rate of DP407, and writes one accrual per line per period. Accruals whose line has a matched invoice in DP231 are marked reversed and the settling invoice line is recorded.",
+ "consumes": [
+  [
+   "DP232",
+   "Buy job charge lines still unbilled at each period end; the expected amount accrued."
+  ],
+  [
+   "DP231",
+   "Matched carrier invoice lines that reverse an accrual and record the settling line."
+  ]
+ ],
+ "upstream_systems": "Derived monthly in dbt from the Job Charge Register (DP232) and the Freight Invoice Register (DP231)",
+ "taxonomy_lineage": "Forwarding TMS, DP179, DP232, DP231, DP407 -> DP226 -> DP235",
+ "sectors": [
+  "forwarding-customs"
+ ],
+ "partition_by": [
+  "accrual_period_end_date"
+ ],
+ "unique": [
+  "accrual_id",
+  "job_charge_id",
+  "accrual_period_end_date"
+ ],
+ "columns": [
+  {
+   "name": "accrual_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ACR-[0-9]{4}-[0-9]{8}$",
+   "desc": "Group surrogate of one carrier cost accrual (ACR-, year of the period, 8-digit sequence), assigned when the accrual is first booked",
+   "bd": "Keeps each accrual on its own record, so a reversal can be traced to the accrual it cancels and to the invoice line that settled it.",
+   "example": "ACR-2026-00412771",
+   "syn": "accrual id; accrual reference; accrual key"
+  },
+  {
+   "name": "job_charge_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP232.job_charge_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Buy job charge line of the Job Charge Register that this accrual estimates, one per forwarding job charge",
+   "bd": "Ties the accrued cost to the buy price the job was quoted on, so the close and the margin use the same expected figure.",
+   "example": "JCH-0004127710",
+   "syn": "job charge id; expected buy line"
+  },
+  {
+   "name": "carrier_party_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP398.party_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Party Register (DP398) key of the carrier or agent expected to invoice the cost for the job charge line",
+   "bd": "Names who the group expects to be billed by, so each accrual can be matched to that carrier's invoices and to its open balance at close.",
+   "example": "PTY-000418830",
+   "syn": "carrier; accrual counterparty; supplier"
+  },
+  {
+   "name": "accrued_cost_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Expected carrier cost not yet invoiced, in currency_code, taken from the expected buy amount of the job charge line at the period end",
+   "bd": "The cost the group books in this period for work done but not yet billed; it is the figure that makes month-end margin complete.",
+   "example": "1850.00",
+   "syn": "accrued amount; estimated carrier cost"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of accrued_cost_amount, as the buy price of the job charge line was set",
+   "bd": "Accruals stay in the currency of the buy price, so the carrier's bill can be checked like for like before the EUR conversion.",
+   "example": "USD",
+   "syn": "accrual currency; currency"
+  },
+  {
+   "name": "fx_rate_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP407.fx_rate_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Exchange rate row of the Currency and Exchange Rate Reference used to convert the accrual to EUR at the period end",
+   "bd": "Shows which rate turned the foreign-currency accrual into EUR, so the close can be re-performed and the rate challenged.",
+   "example": "FXR-2026-00041277",
+   "syn": "rate id; conversion rate"
+  },
+  {
+   "name": "accrued_cost_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "accrued_cost_amount converted to EUR at the rate on fx_rate_id; negative for a credit accrual",
+   "bd": "The EUR cost the group's accounts carry for the period; EUR is the reporting currency, so this is the figure summed across jobs and carriers.",
+   "example": "1712.04",
+   "syn": "accrued cost EUR; EUR accrual; accrual amount EUR"
+  },
+  {
+   "name": "accrual_basis_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CONTRACT",
+    "TARIFF",
+    "SPOT"
+   ],
+   "desc": "Source of the expected cost: the carrier contract rate, a published tariff or a spot quote",
+   "bd": "A contract or tariff accrual is the most reliable estimate; a spot accrual is the least certain, so it is reviewed first at close.",
+   "example": "CONTRACT",
+   "syn": "accrual basis; price basis"
+  },
+  {
+   "name": "reversed_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when a matched carrier invoice line has reversed this accrual, so it no longer counts as cost awaiting an invoice",
+   "bd": "Separates open accruals from settled ones, so the close carries only cost that is still waiting for a bill.",
+   "example": "false",
+   "syn": "reversal flag; settled flag"
+  },
+  {
+   "name": "settling_invoice_line_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP231.carrier_invoice_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Carrier invoice line of the Freight Invoice Register that reversed the accrual; null while the accrual is open",
+   "bd": "Shows which carrier bill cleared the accrual, so every reversal traces to the invoice that caused it.",
+   "example": "CIL-2026-00412771",
+   "syn": "settling invoice line; matching invoice line"
+  },
+  {
+   "name": "accrual_period_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last calendar day of the month the cost is accrued into; the as-of date and the partition key",
+   "bd": "Places the cost in the accounting period in which the work was done, which is the period the month-end close reports against.",
+   "example": "2026-11-30",
+   "syn": "period end; accrual date; month end"
+  },
+  {
+   "name": "estimated_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the accrual amount was estimated at the period end",
+   "bd": "Dates the estimate, so a later re-estimate of the same job cost shows as a new accrual rather than silently overwriting the old one.",
+   "example": "2026-11-30T23:00:00Z",
+   "syn": "estimate time; estimated timestamp"
+  },
+  {
+   "name": "approved_by_role",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Role of the person who approved the accrual at close; a role name, never a personal name",
+   "bd": "Shows who signed off the cost in the close, which internal audit samples when it tests accrual controls.",
+   "example": "Finance controller",
+   "syn": "approver role; accrual approver"
+  }
+ ],
+ "measures": [
+  {
+   "name": "accrual_count",
+   "agg": "count_distinct",
+   "expr": "accrual_id",
+   "desc": "Count of distinct carrier cost accruals booked in the selected periods, open and reversed alike."
+  },
+  {
+   "name": "accrued_cost_eur_total",
+   "agg": "sum",
+   "expr": "accrued_cost_eur",
+   "desc": "EUR carrier cost accrued at one period end across the selected accruals; a balance at the period end, so never add it across period ends (an unbilled line is accrued again each month).",
+   "non_additive": true
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_accrual_count",
+   "desc": "Accruals still waiting for a carrier invoice, the open workload of the freight audit team at close.",
+   "type": "simple",
+   "measure": "accrual_count",
+   "filter": "reversed_flag = false"
+  },
+  {
+   "name": "open_accrued_cost_eur",
+   "desc": "EUR carrier cost still accrued and awaiting an invoice at a period end, the figure the month-end close books.",
+   "type": "simple",
+   "measure": "accrued_cost_eur_total",
+   "filter": "reversed_flag = false"
+  },
+  {
+   "name": "reversed_accrual_count",
+   "desc": "Accruals reversed by a matched carrier invoice line, the accruals the bills have confirmed.",
+   "type": "simple",
+   "measure": "accrual_count",
+   "filter": "reversed_flag = true"
+  },
+  {
+   "name": "accrual_reversal_ratio",
+   "desc": "Share of accruals settled by a matched invoice; a low share means bills are not arriving or are not being matched.",
+   "type": "ratio",
+   "numerator": "reversed_accrual_count",
+   "denominator": "accrual_count"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "carrier_accrual_reversal_consistent",
+   "type": "accuracy",
+   "selector": "reversed_flag,settling_invoice_line_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "An accrual is reversed (reversed_flag true) only when settling_invoice_line_id is set, and open accruals carry no settling line; otherwise open cost is hidden from the close."
+  }
+ ],
+ "ai_instructions": "One row per buy charge line per period end; an unbilled line reappears at each month end until invoiced. Read amounts at one accrual_period_end_date, never summed across period ends. reversed_flag false is cost still awaiting an invoice. Sum accrued_cost_eur, never accrued_cost_amount across currencies. Accruals are estimates, not billed cost: invoices are in DP231.",
+ "ai_questions": "How much carrier cost is still accrued and unreversed at 30 November 2026? | Which carriers hold the largest open accruals from periods before the last two month-ends? | How many accruals were settled by a matched invoice line in the third quarter of 2026?",
+ "ai_synonyms": "Carrier Accruals; Unbilled Carrier Cost; Freight Accrual Ledger; Month-End Carrier Accrual"
+}

@@ -1,0 +1,378 @@
+{
+ "ref": "DP088",
+ "name": "Ambulance Response Performance Daily",
+ "layer": "gold",
+ "schema_name": "emergency",
+ "table": "ambulance_response_performance_daily",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Calls, Dispatch and Transport",
+ "capability": "daily response, call answer, outcome and lost hours by area and category",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per dispatch area per response category per local calendar day (report_date) of the first call, for EMERGENCY incidents that received a category; natural key dispatch_area_code, response_category and report_date",
+ "description": "The ambulance service's daily performance against its public response standards, per dispatch area and response category: incidents, those reached, summed response seconds and the count within the category's threshold, first-call answer waits, hear and treat, see and treat and conveyance, and hours lost at hospital doors beyond the handover standard. Rebuilt nightly from incidents, calls, assignments and handovers; counts below small_cell_threshold (default 10) are suppressed in any release outside the service.",
+ "business_value": "Without one daily calculation, response times run from different clocks and categories, call-answer delays and hours lost at hospital doors are argued over, and the board and the regulator cannot see which areas miss which standard on which days.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "ambulance-control",
+  "emergency-planners",
+  "regulatory-reporting",
+  "quality-and-safety-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 MeasureReport"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP068, DP074, DP070, DP082 -> DP088 -> ambulance performance dashboards and the regulator's response-time return",
+ "derived": true,
+ "build_schedule": "30 3 * * *",
+ "build_desc": "Nightly dbt model on Databricks that takes current EMERGENCY incidents from DP068 by the local day of first_call_connect_ts, groups them by dispatch area and final category, measures response from clock_start_ts to first_arrival_ts against each category's threshold parameter, adds the first call's answer wait from DP074 and the lost handover minutes of its conveyances (DP082 through DP070), and restates the last 8 days as outcomes close.",
+ "consumes": [
+  [
+   "DP068",
+   "Current EMERGENCY incidents with their area, final category, clock start, first arrival, first call connect and outcome."
+  ],
+  [
+   "DP074",
+   "The first answered call of each incident on the emergency channels, whose answer wait in seconds is summed per row."
+  ],
+  [
+   "DP070",
+   "Conveying unit assignments, which map each handover's ems_dispatch_id back to its incident's area and category."
+  ],
+  [
+   "DP082",
+   "Handover minutes beyond the receiving unit's handover standard, summed as hours lost at hospital per row."
+  ]
+ ],
+ "unique": [
+  "ambulance_performance_day_id",
+  "dispatch_area_code",
+  "response_category",
+  "report_date"
+ ],
+ "sectors": [
+  "emergency"
+ ],
+ "partition_by": [
+  "report_date"
+ ],
+ "columns": [
+  {
+   "name": "ambulance_performance_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Surrogate key of one area, category and day, built from the natural key: ARP-, report_date as yyyymmdd, dispatch_area_code and response_category; owned by this product",
+   "bd": "Lets a nightly restatement replace its own row rather than add a second one, so a day's performance is never counted twice in a monthly return.",
+   "example": "ARP-20261118-DA-07-C2",
+   "syn": "performance row id; area category day key"
+  },
+  {
+   "name": "report_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day of the incidents' first call connect (DP068 first_call_connect_ts), the day response returns count an incident in",
+   "bd": "Fixes which day an incident belongs to, so a call at 23:58 answered after midnight is counted once, on the day the caller rang.",
+   "example": "2026-11-18",
+   "syn": "report date; incident date; as of date"
+  },
+  {
+   "name": "dispatch_area_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Dispatch area or station catchment of the incidents, as DP068 assigns it from the incident position",
+   "bd": "The area cover, standby points and rosters are planned for; a category missed in one area every evening points at too few units or too far away, not at the whole service.",
+   "example": "DA-07",
+   "syn": "dispatch area; station catchment; response area"
+  },
+  {
+   "name": "response_category",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "National priority category the incidents ended in (DP068 response_category on the current version), the category each is measured against",
+   "bd": "Each category has its own standard and fleet response, so performance is only ever read within one category; mixing categories hides a missed life-threatening standard behind fast lower ones.",
+   "example": "C2",
+   "syn": "priority category; response priority; call category"
+  },
+  {
+   "name": "incident_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "EMERGENCY incidents in the area and category whose first call connected on report_date, each counted once in its final category",
+   "bd": "The demand the standard is measured on and the base of the hear-and-treat and conveyance shares; incidents, not calls or vehicles, so duplicate calls never inflate it.",
+   "example": "64",
+   "syn": "incidents; demand; jobs"
+  },
+  {
+   "name": "responded_incident_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of incident_count, incidents with a qualifying first arrival on scene (DP068 first_arrival_ts set), the incidents a response time exists for",
+   "bd": "The denominator of the mean response and of the within-threshold share; hear-and-treat and cancelled incidents have no response time and stay out of it.",
+   "example": "51",
+   "syn": "responded incidents; incidents reached"
+  },
+  {
+   "name": "total_response_seconds",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Response seconds cannot be negative",
+   "desc": "Sum over responded incidents of first_arrival_ts minus clock_start_ts (DP068), in seconds",
+   "bd": "Held as a sum so the mean response for any week, month or group of areas is this total over responded_incident_count, never an average of daily means.",
+   "example": "50388",
+   "syn": "response seconds total; summed response time"
+  },
+  {
+   "name": "response_threshold_seconds",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "none",
+   "range": "> 0",
+   "range_msg": "A threshold must be positive",
+   "desc": "Response time threshold in seconds the build applied to this category on this day: the time within which the national standard expects a stated share of responses, a parameter per category",
+   "bd": "Shows the standard each row was judged against, so a change of national rule or a category redefinition is visible in the data rather than hidden in a shifted share.",
+   "example": "2400",
+   "syn": "response standard; target time; threshold"
+  },
+  {
+   "name": "within_threshold_incident_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of responded_incident_count, incidents whose response was no longer than response_threshold_seconds",
+   "bd": "Turns a centile standard into an additive count: where the threshold is the 90th-centile target, a share of 90 percent or more means the centile standard was met.",
+   "example": "47",
+   "syn": "responses within standard; within target"
+  },
+  {
+   "name": "answered_first_call_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Incidents whose first call came on an emergency channel and was answered at the dispatch centre (DP074 call_answer_ts set); excludes incidents opened without a call",
+   "bd": "The denominator of the mean first-call answer wait, so incidents raised by a crew flagged down in the street do not dilute how long callers wait to be answered.",
+   "example": "60",
+   "syn": "answered calls; first calls answered"
+  },
+  {
+   "name": "total_first_call_answer_seconds",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Answer seconds cannot be negative",
+   "desc": "Sum of DP074 answer_wait_seconds (T0 to T1) over the first answered call of each incident counted in answered_first_call_count",
+   "bd": "Seconds before anyone spoke to the caller, the delay a response clock that starts later never shows; summed so the mean answer wait aggregates correctly over days and areas.",
+   "example": "462",
+   "syn": "call answer seconds; answer wait total"
+  },
+  {
+   "name": "hear_and_treat_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of incident_count, incidents closed by telephone advice or referral without a vehicle (DP068 incident_outcome HEAR_AND_TREAT)",
+   "bd": "Demand met without sending a vehicle, which frees units for the most urgent categories; read beside reattendance before anyone sets a higher target.",
+   "example": "6",
+   "syn": "hear and treat; telephone resolution"
+  },
+  {
+   "name": "see_and_treat_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of incident_count, incidents attended and closed without conveyance (DP068 incident_outcome SEE_AND_TREAT)",
+   "bd": "Patients treated or referred at the scene instead of taken to hospital; with hear and treat it is the non-conveyance the safe non-conveyance programme follows up.",
+   "example": "17",
+   "syn": "see and treat; treated at scene"
+  },
+  {
+   "name": "conveyed_to_ed_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of incident_count, incidents with a patient conveyed to an emergency department (DP068 incident_outcome CONVEYED_TO_ED)",
+   "bd": "The flow that queues at hospital doors; a rising share by area shows where alternatives to the emergency department are missing.",
+   "example": "33",
+   "syn": "see and convey to ED; conveyances to ED"
+  },
+  {
+   "name": "conveyed_elsewhere_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of incident_count, incidents with a patient conveyed to a destination other than an emergency department (DP068 incident_outcome CONVEYED_ELSEWHERE)",
+   "bd": "Conveyances to urgent care, assessment, specialist or mental health units that bypass the emergency department, the alternative pathways commissioners pay for.",
+   "example": "4",
+   "syn": "see and convey elsewhere; non-ED conveyances"
+  },
+  {
+   "name": "handover_hours_lost",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Hours lost cannot be negative",
+   "desc": "Hours beyond the receiving unit's handover standard (DP082 minutes_beyond_standard divided by 60) for patients conveyed on this row's incidents",
+   "bd": "Ambulance time held at hospital doors instead of answering the next call; it shows how much of a missed response standard in an area is lost after the patient has arrived.",
+   "example": "7.25",
+   "syn": "hours lost at hospital; handover delay hours"
+  }
+ ],
+ "measures": [
+  {
+   "name": "incident_total",
+   "agg": "sum",
+   "expr": "incident_count",
+   "desc": "EMERGENCY incidents with a category, summed over the selected areas, categories and days."
+  },
+  {
+   "name": "responded_incident_total",
+   "agg": "sum",
+   "expr": "responded_incident_count",
+   "desc": "Incidents with a qualifying first arrival, summed; the base of mean response and within-threshold shares."
+  },
+  {
+   "name": "response_seconds_total",
+   "agg": "sum",
+   "expr": "total_response_seconds",
+   "desc": "Clock start to first arrival seconds over responded incidents, summed."
+  },
+  {
+   "name": "within_threshold_total",
+   "agg": "sum",
+   "expr": "within_threshold_incident_count",
+   "desc": "Responses within the category's threshold, summed; add only within one category."
+  },
+  {
+   "name": "answered_first_call_total",
+   "agg": "sum",
+   "expr": "answered_first_call_count",
+   "desc": "Incidents whose first emergency call was answered at the dispatch centre, summed."
+  },
+  {
+   "name": "first_call_answer_seconds_total",
+   "agg": "sum",
+   "expr": "total_first_call_answer_seconds",
+   "desc": "Seconds from connect to answer over the first answered call of each incident, summed."
+  },
+  {
+   "name": "hear_and_treat_total",
+   "agg": "sum",
+   "expr": "hear_and_treat_count",
+   "desc": "Incidents closed by telephone advice or referral without a vehicle, summed."
+  },
+  {
+   "name": "see_and_treat_total",
+   "agg": "sum",
+   "expr": "see_and_treat_count",
+   "desc": "Incidents attended and closed without conveyance, summed."
+  },
+  {
+   "name": "conveyed_to_ed_total",
+   "agg": "sum",
+   "expr": "conveyed_to_ed_count",
+   "desc": "Incidents with a patient conveyed to an emergency department, summed."
+  },
+  {
+   "name": "conveyed_elsewhere_total",
+   "agg": "sum",
+   "expr": "conveyed_elsewhere_count",
+   "desc": "Incidents with a patient conveyed to a non-ED destination, summed."
+  },
+  {
+   "name": "handover_hours_lost_total",
+   "agg": "sum",
+   "expr": "handover_hours_lost",
+   "desc": "Ambulance hours lost beyond the handover standard at hospital, summed over the selected rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "mean_response_seconds",
+   "type": "ratio",
+   "numerator": "response_seconds_total",
+   "denominator": "responded_incident_total",
+   "desc": "Mean seconds from clock start to first arrival for one category, over any period or group of areas; the mean standard most services publish."
+  },
+  {
+   "name": "within_threshold_share",
+   "type": "ratio",
+   "numerator": "within_threshold_total",
+   "denominator": "responded_incident_total",
+   "desc": "Share of responses within the category's threshold, read for one category; at least 90 percent meets a 90th-centile standard."
+  },
+  {
+   "name": "mean_first_call_answer_seconds",
+   "type": "ratio",
+   "numerator": "first_call_answer_seconds_total",
+   "denominator": "answered_first_call_total",
+   "desc": "Mean seconds callers waited to be answered on the first call of an incident, by area, category or day."
+  },
+  {
+   "name": "hours_lost_at_hospital",
+   "type": "simple",
+   "measure": "handover_hours_lost_total",
+   "desc": "Ambulance hours lost beyond the handover standard, by area and day; the capacity that handover delay reduction aims to win back."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "ambulance_response_performance_daily_reconciles_to_incidents",
+   "type": "accuracy",
+   "selector": "report_date,incident_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "For each report_date, the sum of incident_count equals DP068's current EMERGENCY incidents with a response category whose first call fell on that local day; a gap means incidents lost between dispatch and the return."
+  },
+  {
+   "id": "ambulance_response_performance_daily_part_counts",
+   "type": "accuracy",
+   "selector": "incident_count,responded_incident_count,within_threshold_incident_count,answered_first_call_count,hear_and_treat_count,see_and_treat_count,conveyed_to_ed_count,conveyed_elsewhere_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On every row the within-threshold count is no more than the responded count, responded and answered counts are no more than incident_count, and the four outcome counts together do not exceed it."
+  }
+ ],
+ "ai_instructions": "One row per dispatch area, category and local day, restated for 8 days as outcomes close. Add counts, seconds and hours across rows; take means and shares as ratios of the summed measures, never by averaging rows, and read performance within one response_category against its threshold. Counts below small_cell_threshold (default 10) are suppressed in anything released outside the service.",
+ "ai_questions": "What was the mean response time and the share within threshold for category C1 in each dispatch area in October 2026? | Which dispatch areas lost the most ambulance hours at hospital handover last week? | How did the mean first-call answer wait change by day over the last 30 days?",
+ "ai_synonyms": "Ambulance Response Times; Response Category Performance; Ambulance Performance Daily; Ambulance Standards Dashboard"
+}

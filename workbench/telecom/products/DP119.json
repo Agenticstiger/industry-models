@@ -1,0 +1,259 @@
+{
+ "ref": "DP119",
+ "name": "Real-time Charging Performance Hourly",
+ "layer": "silver",
+ "schema_name": "usage_charging",
+ "table": "real_time_charging_performance_hourly",
+ "domain": "Usage, Mediation and Charging",
+ "domain_code": "usage_charging",
+ "subdomain": "Online Charging and Balances",
+ "capability": "the hourly health of real-time charging per instance and service: requests, failures, latency and sessions served without charge",
+ "value_stream": "Revenue",
+ "owner_team": "tc-charging",
+ "grain": "One row per charging function instance, service context and hour.",
+ "description": "The hourly performance of each real-time charging function instance for each service context (5G data, 4G data, IMS voice, SMS, IoT control plane and network slices): requests answered, failed or timed out, 95th percentile answer latency, sessions stopped for lack of credit, sessions continued under failure handling and units served without charge. Built hourly from the online charging session events. It counts no line. It is the evidence that real-time charging works or serves service unpaid.",
+ "business_value": "Without an hourly view of the charging function the operator learns of a charging failure from unpaid sessions on the next bill, and 5G and IoT service continues unpaid for hours before anyone acts.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P2Y",
+ "refresh": "hourly",
+ "consumers": [
+  "noc-engineers",
+  "billing-operations",
+  "revenue-assurance-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "3GPP TS 32.240",
+  "3GPP TS 29.594"
+ ],
+ "derived": true,
+ "build_schedule": "5 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that groups the previous hour's online charging session events (DP104) by charging function instance and service context, counts requests, failures and failure-handled sessions, takes the 95th percentile answer latency over answered requests and sums the units reported used under failure handling.",
+ "consumes": [
+  [
+   "DP104",
+   "Online charging session events for the hour, giving each request, its answer latency, result and failure-handling flag."
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "business",
+  "iot"
+ ],
+ "upstream_systems": "Online charging session events (DP104) built in Databricks (derived); charging instance identity from the network resource register (DP231)",
+ "taxonomy_lineage": "Converged charging function -> DP104 -> DP119 -> NOC and charging performance readers",
+ "unique": [
+  "charging_perf_hour_id",
+  "hour_start_ts"
+ ],
+ "partition_by": [
+  "hour_date"
+ ],
+ "columns": [
+  {
+   "name": "charging_perf_hour_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CPH-[0-9]{8}-[0-9A-F]{16}$",
+   "desc": "Key built as a hash of the instance, service context and hour, prefixed CPH- and the date YYYYMMDD; stable across rebuilds of the same hour",
+   "bd": "The one handle a NOC engineer uses for one charging instance in one hour and service; it is a hash.",
+   "example": "CPH-20261201-4B8E0C2D9A17F356",
+   "syn": "charging hour id; charging performance key"
+  },
+  {
+   "name": "charging_function_instance_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP231.resource_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^RES-[0-9]{10}$",
+   "desc": "Network Resource Register (DP231) key of the charging function instance (converged charging or OCS) the requests were answered by",
+   "bd": "Names the instance that is failing or slow, so the fault is fixed at the right node.",
+   "example": "RES-0004412871",
+   "syn": "charging instance; CHF instance; OCS instance"
+  },
+  {
+   "name": "service_context_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "DATA_5G",
+    "DATA_4G",
+    "VOICE_IMS",
+    "SMS",
+    "IOT_CP",
+    "SLICE"
+   ],
+   "desc": "Service context of the requests counted: 5G data, 4G data, IMS voice, SMS, control-plane IoT data or a network slice; the same list as DP104",
+   "bd": "Measures each service apart, so a 5G data failure is not hidden by healthy SMS and voice traffic.",
+   "example": "DATA_5G",
+   "syn": "service context; charging service; service type"
+  },
+  {
+   "name": "hour_start_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "hour",
+   "sens": "internal",
+   "desc": "Start in UTC of the hour the counts cover, from the event times of DP104",
+   "bd": "The hour the failure or latency happened, the point from which outage duration and unpaid service are measured.",
+   "example": "2026-12-01T08:00:00Z",
+   "syn": "hour start; performance hour; hourly bucket"
+  },
+  {
+   "name": "hour_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Calendar date of hour_start_ts in the home network's local time; the partition key of the table",
+   "bd": "The day the hourly figures roll up to for daily charging reports.",
+   "example": "2026-12-01",
+   "syn": "hour day; performance day; charging day"
+  },
+  {
+   "name": "requests_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count is zero or more",
+   "desc": "Charging requests received by the instance in the service context during the hour, from DP104 events",
+   "bd": "The load on the charging function, the base every failure rate is taken against.",
+   "example": "248310",
+   "syn": "requests; charging requests; request volume"
+  },
+  {
+   "name": "failed_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count is zero or more",
+   "desc": "Requests in the hour that errored or timed out with no usable answer, from DP104 events with an error or no answer",
+   "bd": "Each failed request is a session that either stopped or was served without a decision; the failure rate is the main charging health signal.",
+   "example": "37",
+   "syn": "errors; timeouts; failed requests"
+  },
+  {
+   "name": "latency_p95_ms",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a latency is zero or more milliseconds",
+   "desc": "95th percentile of response_latency_ms in DP104 for the instance and service in the hour; null where no answer was received",
+   "bd": "The slow tail of answers: when it rises, sessions wait and time out before the charging function fails outright.",
+   "example": "118",
+   "syn": "p95 latency; tail latency; 95th percentile answer time"
+  },
+  {
+   "name": "credit_limit_reached_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count is zero or more",
+   "desc": "Sessions stopped in the hour because the charging answer found no credit, from DP104 answers with the credit-limit-reached result",
+   "bd": "Customers cut off for lack of credit; a sudden rise points to a faulty tariff or a runaway device rather than normal use.",
+   "example": "412",
+   "syn": "credit cut-offs; no-credit stops; credit limit stops"
+  },
+  {
+   "name": "failure_handling_sessions",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count is zero or more",
+   "desc": "Sessions in the hour continued without a charging decision under credit-control failure handling, from DP104 events with failure_handling_applied_flag true",
+   "bd": "Sessions served unpaid while charging was unavailable: the exposure the operator recovers later from the failure window.",
+   "example": "23",
+   "syn": "failure handling count; unpaid sessions; sessions served unpaid"
+  },
+  {
+   "name": "units_served_unaccounted",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count of units is zero or more",
+   "desc": "Units the network functions reported used under failure handling in the hour, in the units of the service context (bytes, seconds or events): DP104 used_units on failure-handled events",
+   "bd": "The amount of service given away unpaid, which sizes the loss from a charging outage in one unit per service.",
+   "example": "1073741824",
+   "syn": "unpaid units; unaccounted quota; units served under failure handling"
+  }
+ ],
+ "measures": [
+  {
+   "name": "charging_perf_hour_count",
+   "agg": "count_distinct",
+   "expr": "charging_perf_hour_id",
+   "desc": "Count of distinct instance, service and hour rows selected."
+  },
+  {
+   "name": "requests_sum",
+   "agg": "sum",
+   "expr": "requests_count",
+   "desc": "Total charging requests across the rows selected."
+  },
+  {
+   "name": "failed_sum",
+   "agg": "sum",
+   "expr": "failed_count",
+   "desc": "Total failed requests across the rows selected."
+  },
+  {
+   "name": "latency_p95_median_ms",
+   "agg": "median",
+   "expr": "latency_p95_ms",
+   "desc": "Median of the hourly 95th percentile latencies; a percentile is never summed or averaged across hours."
+  },
+  {
+   "name": "failure_handling_sessions_sum",
+   "agg": "sum",
+   "expr": "failure_handling_sessions",
+   "desc": "Sessions continued under credit-control failure handling across the rows selected; a flow that adds across hours and instances."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "failed_request_share",
+   "type": "ratio",
+   "numerator": "failed_sum",
+   "denominator": "requests_sum",
+   "desc": "Share of charging requests that failed, errors and timeouts over all requests; the charging health rate."
+  },
+  {
+   "name": "failure_handling_hour_count",
+   "type": "simple",
+   "measure": "charging_perf_hour_count",
+   "filter": "failure_handling_sessions > 0",
+   "desc": "Instance, service and hours in which sessions were served under failure handling; the count of unpaid-service hours."
+  },
+  {
+   "name": "data_5g_failed_requests",
+   "type": "simple",
+   "measure": "failed_sum",
+   "filter": "service_context_code = 'DATA_5G'",
+   "desc": "Failed charging requests for 5G data on the hours selected; the 5G charging failure count."
+  },
+  {
+   "name": "failure_handling_session_count",
+   "desc": "Sessions served without a charging decision under failure handling on the hours selected, by service context or instance; the unpaid-service volume of an outage.",
+   "type": "simple",
+   "measure": "failure_handling_sessions_sum"
+  }
+ ],
+ "ai_instructions": "One row per instance, service context and hour: read the hours asked and never add latency_p95_ms across hours (take the median or read each hour). Sum units_served_unaccounted only within one service_context_code, because units differ by service. The table counts no line and no subscriber, so it can answer network and charging questions for any reader, but it does not show which customers were served unpaid.",
+ "ai_questions": "In which hours of 30 November 2026 did 5G data charging requests fail at a rate above one per cent, by instance? | What was the median of the hourly 95th percentile charging latency for IoT control-plane requests in November 2026? | How many sessions were served under failure handling in the hours of 30 November 2026, by service context?",
+ "ai_synonyms": "Charging Performance Hourly; OCS Hourly Health; Real-time Charging KPIs"
+}

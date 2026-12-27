@@ -1,0 +1,986 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP302 | Clinical Coding, Costing and Revenue
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic health.billing.denial-case.v1 -> Databricks Unity Catalog hc_silver.revenue.claim_denial_and_rework_register (Delta)
+# Lineage   : Denial management module, DP314, DP300, DP299, DP358 -> DP302 -> DP317; also read by DP308, DP321
+# Grain     : One row per denial: a payer's rejection, or full or partial denial, of a submitted claim or of one claim line, received in a claim response or as a short payment on a remittance line, from receipt to the close of its rework; updated in place, and a resubmission denied again is a new row.
+# Standards : HL7 FHIR R5 ClaimResponse; HL7 FHIR R5 PaymentReconciliation
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_revenue.claim_denial_and_rework_register_v1
+name: Claim Denial and Rework Register
+description: 'Every denial or rejection the health system receives on a claim or claim line, from a payer''s claim
+  response (DP314) or a short-paid remittance line (DP300), to the close of its rework: payer reason code mapped
+  to a denial category, root-cause stage, euro value at risk, deadline to correct or appeal, owner, action, amounts
+  recovered and written off, and the coverage check behind eligibility denials (DP299). Revenue cycle teams work
+  it, and the coding and billing worklist (DP317) reads it (FHIR ClaimResponse).'
+domain: Clinical Coding, Costing and Revenue
+tags:
+- health-care
+- silver
+- domain-aggregated
+- revenue
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp302
+  taxonomy-domain: revenue
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-revenue-cycle
+  business-value: Without one register, denials are reworked one by one with no record of the stage that caused
+    them, so the same registration, entitlement, documentation and coding errors recur, correction and appeal deadlines
+    lapse unseen, and denied income is written...
+  grain: 'One row per denial: a payer''s rejection, or full or partial denial, of a submitted claim or of one claim
+    line, received in a claim response or as a short payment on a remittance line, from receipt to the close of
+    its rework;'
+  consumers: revenue-cycle-teams, clinical-coders, patient-administration, finance-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 ClaimResponse; HL7 FHIR R5 PaymentReconciliation
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-revenue-cycle
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-revenue-cycle'
+    oncall: hc-revenue-cycle-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Coding, Costing and Revenue
+    subdomain: Charging, Billing and Claims
+    businessCapability: root-causing and reworking claim denials before their deadlines
+    valueStream: Episode to Payment
+exposes:
+- exposeId: claim_denial_and_rework_register
+  title: Claim Denial and Rework Register
+  description: 'Without one register, denials are reworked one by one with no record of the stage that caused them,
+    so the same registration, entitlement, documentation and coding errors recur, correction and appeal deadlines
+    lapse unseen, and denied income is written off without anyone deciding to. Grain: One row per denial: a payer''s
+    rejection, or full or partial denial, of a submitted claim or of one claim line, received in a claim response
+    or as a short payment on a remittance line, from receipt to the close of its rework; updated in place, and a
+    resubmission denied again is a new row.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - revenue
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: revenue
+      table: claim_denial_and_rework_register
+      region: eu-central-1
+      partitionBy: &id001
+      - denial_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: denial_id
+      type: STRING
+      required: true
+      description: Identifier of one denial, assigned by the denial management module when the rejection, denial
+        or short payment is received
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Denial ID
+      businessDefinition: Keeps each denial on its own record from receipt to closure, so its root cause, rework
+        and recovered money are traced and a repeat denial is never merged into the first.
+      validationRules:
+      - type: regex
+        constraint: ^DEN-[0-9]{10}$
+        message: Value must match pattern ^DEN-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: DEN-0000418772
+        synonyms: denial number; denial case id; rejection id
+    - name: claim_submission_id
+      type: STRING
+      required: false
+      description: Payer Claim Submission and Response Register (DP314) key of the submission denied; null only
+        while a short payment is still unmatched to a submission
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Claim Submission ID
+      businessDefinition: Joins the denial to the invoice, coded episode, payer and claimed amount behind it, which
+        is where the coding, documentation or registration error is corrected before resubmission.
+      validationRules:
+      - type: regex
+        constraint: ^CLS-[0-9]{10}$
+        message: Value must match pattern ^CLS-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: CLS-0000418772
+        synonyms: claim submission; submission id; claim sent
+        references: silver.hc_revenue.payer_claim_submission_and_response_register_v1.claim_submission_id
+    - name: remittance_line_id
+      type: STRING
+      required: false
+      description: Payer Remittance Advice Feed (DP300) key of the remittance line that paid short or carried the
+        denial; null when the denial came only in a claim response
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Remittance Line ID
+      businessDefinition: Ties the denial to the cash actually withheld, so receivables count a short payment once
+        (here, not again in the remittance) and finance can see which denials have already hit the bank.
+      validationRules:
+      - type: regex
+        constraint: ^RAL-[0-9]{12}$
+        message: Value must match pattern ^RAL-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: RAL-000041877231
+        synonyms: remittance line; payment advice line
+        references: bronze.hc_revenue.payer_remittance_advice_feed_v1.remittance_line_id
+    - name: coverage_check_id
+      type: STRING
+      required: false
+      description: Patient Coverage Verification Event (DP299) key of the latest coverage check before the service
+        date, set on ELIGIBILITY denials; null when no check was recorded or for other categories
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Coverage Check ID
+      businessDefinition: An eligibility denial with no check is a registration failure to prevent; one where the
+        funder had confirmed cover is evidence for an appeal (PAYER_ERROR).
+      validationRules:
+      - type: regex
+        constraint: ^CVC-[0-9]{11}$
+        message: Value must match pattern ^CVC-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: CVC-00041877215
+        synonyms: eligibility check; coverage verification
+        references: bronze.hc_revenue.patient_coverage_verification_event_v1.coverage_check_id
+    - name: denial_date
+      type: DATE
+      required: true
+      description: Local calendar date the denial was received (claim response or remittance advice); the time dimension
+        and the partition key
+      sensitivity: internal
+      businessName: Denial Date
+      businessDefinition: Dates denials for monthly denial rates and ages open ones; correction and appeal deadlines
+        usually run from this date.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-05'
+        synonyms: denied date; date received; rejection date
+    - name: repeat_denial_flag
+      type: BOOLEAN
+      required: true
+      description: True when the denied submission is a correction or resubmission of a claim already denied once
+        (DP314 submission type), so this is not the claim's first denial
+      sensitivity: internal
+      businessName: Repeat Denial Flag
+      businessDefinition: 'Initial denial rates count each claim''s first denial only: value at risk is summed where
+        this is false, or a claim denied twice is counted twice.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: repeat denial; re-denial; second denial
+    - name: payer_reason_code
+      type: STRING
+      required: true
+      description: The payer's coded reason for the rejection or denial, in the payer's or the national exchange's
+        code list as received, as DP300 names it
+      sensitivity: internal
+      businessName: Payer Reason Code
+      businessDefinition: 'The evidence behind the category: appeals quote it, and recurring codes per payer show
+        which rule the health system keeps breaking or which payer applies a rule wrongly.'
+      labels:
+        example: RC-114
+        synonyms: denial reason code; rejection code; adjustment reason code
+    - name: denial_category
+      type: STRING
+      required: true
+      description: What the payer objected to, mapped from payer_reason_code by the denial module's per-payer mapping
+        table; this product owns the list, and prevention work is planned by it
+      sensitivity: internal
+      businessName: Denial Category
+      businessDefinition: ELIGIBILITY no cover; AUTHORISATION approval missing; CODING codes or DRG; MEDICAL_NECESSITY
+        admission or stay; DOCUMENTATION evidence; TIMELY_FILING late; DUPLICATE already billed; PRICING tariff;
+        TECHNICAL format.
+      validationRules:
+      - type: enum
+        constraint: ELIGIBILITY,AUTHORISATION,CODING,MEDICAL_NECESSITY,DOCUMENTATION,TIMELY_FILING,DUPLICATE,PRICING,TECHNICAL
+        message: 'Value must be one of: ELIGIBILITY, AUTHORISATION, CODING, MEDICAL_NECESSITY, DOCUMENTATION, TIMELY_FILING,
+          DUPLICATE, PRICING, TECHNICAL'
+      tags:
+      - dimension
+      labels:
+        example: CODING
+        synonyms: denial type; denial reason group
+    - name: root_cause_stage
+      type: STRING
+      required: false
+      description: Stage of the health system's process where the error arose, set by the rework owner after review;
+        null until root-caused
+      sensitivity: internal
+      businessName: Root Cause Stage
+      businessDefinition: 'Funds prevention: REGISTRATION details, ENTITLEMENT cover or approval, DOCUMENTATION,
+        CODING, CHARGE_CAPTURE, CONTRACT tariff, SUBMISSION of the claim; PAYER_ERROR means no provider fault.'
+      validationRules:
+      - type: enum
+        constraint: REGISTRATION,ENTITLEMENT,DOCUMENTATION,CODING,CHARGE_CAPTURE,CONTRACT,SUBMISSION,PAYER_ERROR
+        message: 'Value must be one of: REGISTRATION, ENTITLEMENT, DOCUMENTATION, CODING, CHARGE_CAPTURE, CONTRACT,
+          SUBMISSION, PAYER_ERROR'
+      tags:
+      - dimension
+      labels:
+        example: DOCUMENTATION
+        synonyms: root cause; origin stage; failure point
+    - name: denied_amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Amount the payer denied or withheld on the claim or line, in euro, converted at the posting rate
+        where the claim was in another currency
+      sensitivity: confidential
+      businessName: Denied Amount Eur
+      businessDefinition: 'The income at risk: denials are prioritised by it against their deadline, and first-denied
+        value over claimed value is the initial denial rate by value.'
+      labels:
+        example: '332.20'
+        synonyms: denied value; amount at risk; withheld amount
+    - name: appeal_deadline_date
+      type: DATE
+      required: false
+      description: Last date to correct, resubmit or appeal the denial under the contract, the payer's rules or
+        national law, set by the denial module from the payer and category
+      sensitivity: internal
+      businessName: Appeal Deadline Date
+      businessDefinition: Past this date the denial can no longer be contested and the money is lost, so open denials
+        near it are worked first.
+      labels:
+        example: '2026-12-05'
+        synonyms: appeal deadline; correction deadline; objection deadline
+    - name: rework_owner_employee_id
+      type: STRING
+      required: false
+      description: Employee Register (DP358) key of the revenue cycle staff member who owns the rework; null while
+        unassigned
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Rework Owner Employee ID
+      businessDefinition: Gives every denial one owner so none lapses unworked; unassigned denials near their deadline
+        are escalated, and workload is reported by team rather than by person.
+      validationRules:
+      - type: regex
+        constraint: ^EMP-[0-9]{7}$
+        message: Value must match pattern ^EMP-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: EMP-0187342
+        synonyms: rework owner; denial owner; assigned to
+        references: bronze.hc_workforce.employee_register_v1.employee_id
+    - name: rework_action
+      type: STRING
+      required: false
+      description: 'Rework chosen: a corrected claim resubmitted (a new DP314 submission), an appeal or objection
+        to the payer, a rebill to the right funder or the patient, or a write-off; null until decided'
+      sensitivity: internal
+      businessName: Rework Action
+      businessDefinition: 'Shows how denied income is pursued: high WRITE_OFF shares in a category mean rework is
+        not worth it there and prevention must carry the load.'
+      validationRules:
+      - type: enum
+        constraint: CORRECT_AND_RESUBMIT,APPEAL,REBILL_OTHER_DEBTOR,WRITE_OFF
+        message: 'Value must be one of: CORRECT_AND_RESUBMIT, APPEAL, REBILL_OTHER_DEBTOR, WRITE_OFF'
+      tags:
+      - dimension
+      labels:
+        example: CORRECT_AND_RESUBMIT
+        synonyms: rework type; resolution action
+    - name: recovered_amount_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Amount accepted after rework, by the payer on resubmission or appeal or by the right funder on
+        a rebill, in euro; zero until recovered
+      sensitivity: confidential
+      businessName: Recovered Amount Eur
+      businessDefinition: Denied income won back; set against first-denied value it shows which categories and actions
+        repay the rework effort.
+      labels:
+        example: '332.20'
+        synonyms: recovered value; amount recovered
+    - name: written_off_amount_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Amount written off when rework failed, was not worth pursuing or the deadline passed, in euro;
+        zero until written off
+      sensitivity: confidential
+      businessName: Written Off Amount Eur
+      businessDefinition: Income permanently lost to denials, the figure prevention is measured against and the
+        write-off finance posts against receivables.
+      labels:
+        example: '0.00'
+        synonyms: written-off value; write-off amount
+    - name: closed_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the denial was closed as recovered, rebilled, written off or carried into a repeat
+        denial; null while open
+      sensitivity: internal
+      businessName: Closed At
+      businessDefinition: Open denials are the rework backlog; time from denial_date to closure shows how fast each
+        payer and category is worked.
+      labels:
+        example: '2026-11-21T14:08:00Z'
+        synonyms: close time; resolved at
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: claim_denial_and_rework_register_key_unique
+        type: uniqueness
+        selector: denial_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (denial_id) must be unique per record.
+      - id: claim_denial_and_rework_register_required_complete
+        type: completeness
+        selector: denial_date,repeat_denial_flag,payer_reason_code,denial_category,denied_amount_eur
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: claim_denial_and_rework_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: claim_denial_and_rework_register_denial_id_valid
+        type: valid_values
+        selector: denial_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^DEN-[0-9]{10}$.
+      - id: claim_denial_and_rework_register_claim_submission_id_valid
+        type: valid_values
+        selector: claim_submission_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CLS-[0-9]{10}$.
+      - id: claim_denial_and_rework_register_remittance_line_id_valid
+        type: valid_values
+        selector: remittance_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RAL-[0-9]{12}$.
+      - id: claim_denial_and_rework_register_coverage_check_id_valid
+        type: valid_values
+        selector: coverage_check_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CVC-[0-9]{11}$.
+      - id: claim_denial_and_rework_register_denial_category_valid
+        type: valid_values
+        selector: denial_category
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ELIGIBILITY, AUTHORISATION, CODING, MEDICAL_NECESSITY, DOCUMENTATION,
+          TIMELY_FILING, DUPLICATE, PRICING, TECHNICAL.'
+      - id: claim_denial_and_rework_register_root_cause_stage_valid
+        type: valid_values
+        selector: root_cause_stage
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: REGISTRATION, ENTITLEMENT, DOCUMENTATION, CODING, CHARGE_CAPTURE, CONTRACT,
+          SUBMISSION, PAYER_ERROR.'
+      - id: claim_denial_and_rework_register_rework_owner_employee_id_valid
+        type: valid_values
+        selector: rework_owner_employee_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EMP-[0-9]{7}$.
+      - id: claim_denial_and_rework_register_rework_action_valid
+        type: valid_values
+        selector: rework_action
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CORRECT_AND_RESUBMIT, APPEAL, REBILL_OTHER_DEBTOR, WRITE_OFF.'
+      - id: claim_denial_and_rework_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: claim_denial_and_rework_register_claim_submission_id_ref
+        type: valid_values
+        selector: claim_submission_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null claim_submission_id must exist in Payer Claim Submission and Response Register
+          (DP314).
+      - id: claim_denial_and_rework_register_remittance_line_id_ref
+        type: valid_values
+        selector: remittance_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null remittance_line_id must exist in Payer Remittance Advice Feed (DP300).
+      - id: claim_denial_and_rework_register_coverage_check_id_ref
+        type: valid_values
+        selector: coverage_check_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null coverage_check_id must exist in Patient Coverage Verification Event (DP299).
+      - id: claim_denial_and_rework_register_rework_owner_employee_id_ref
+        type: valid_values
+        selector: rework_owner_employee_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null rework_owner_employee_id must exist in Employee Register (DP358).
+      - id: claim_denial_and_rework_register_source_present
+        type: completeness
+        selector: claim_submission_id,remittance_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Every denial names the claim submission it denies or the remittance line that carried it; a
+          denial with neither cannot be matched to an invoice, reworked or root-caused.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-revenue-cycle
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-revenue-cycle-teams
+      - group:hc-clinical-coders
+      - group:hc-patient-administration
+      - group:hc-finance-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-revenue-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - rework_owner_employee_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:hc-clinical-coders
+        columns:
+        - rework_owner_employee_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-patient-administration
+        columns:
+        - rework_owner_employee_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-finance-teams
+        columns:
+        - rework_owner_employee_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - rework_owner_employee_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Root-causing and reworking claim denials before their deadlines within the Clinical Coding,
+        Costing and Revenue domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: claim_denial_and_rework_register_semantic_model
+    description: 'Business semantics of Claim Denial and Rework Register (DP302) for analysts, BI tools and AI agents.
+      Grain: One row per denial: a payer''s rejection, or full or partial denial, of a submitted claim or of one
+      claim line, received in a claim response or as a short payment on a remittance line, from receipt to the close
+      of its rework; updated in place, and a resubmission denied again is a new row. Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: denial_date
+    entities:
+    - name: denial_id
+      type: primary
+      expr: denial_id
+      description: 'Primary key. One row per denial: a payer''s rejection, or full or partial denial, of a submitted
+        claim or of one claim line, received in a claim response or as a short payment on a remittance line, from
+        receipt to the close of its rework; updated in place, and a resubmission denied again is a new row.'
+    - name: claim_submission_id
+      type: foreign
+      expr: claim_submission_id
+      description: References Payer Claim Submission and Response Register (DP314); joins to its primary entity
+        of the same name. Payer Claim Submission and Response Register (DP314) key of the submission denied; null
+        only while a short payment is still unmatched to a submission
+    - name: remittance_line_id
+      type: foreign
+      expr: remittance_line_id
+      description: References Payer Remittance Advice Feed (DP300); joins to its primary entity of the same name.
+        Payer Remittance Advice Feed (DP300) key of the remittance line that paid short or carried the denial; null
+        when the denial came only in a claim response
+    - name: coverage_check_id
+      type: foreign
+      expr: coverage_check_id
+      description: References Patient Coverage Verification Event (DP299); joins to its primary entity of the same
+        name. Patient Coverage Verification Event (DP299) key of the latest coverage check before the service date,
+        set on ELIGIBILITY denials; null when no check was recorded or for other categories
+    - name: rework_owner_employee_id
+      type: foreign
+      expr: rework_owner_employee_id
+      description: References Employee Register (DP358); joins to its primary entity of the same name. Employee
+        Register (DP358) key of the revenue cycle staff member who owns the rework; null while unassigned
+    dimensions:
+    - name: denial_date
+      type: time
+      expr: denial_date
+      description: Local calendar date the denial was received (claim response or remittance advice); the time dimension
+        and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: repeat_denial_flag
+      type: categorical
+      expr: repeat_denial_flag
+      description: True when the denied submission is a correction or resubmission of a claim already denied once
+        (DP314 submission type), so this is not the claim's first denial
+    - name: denial_category
+      type: categorical
+      expr: denial_category
+      description: What the payer objected to, mapped from payer_reason_code by the denial module's per-payer mapping
+        table; this product owns the list, and prevention work is planned by it
+    - name: root_cause_stage
+      type: categorical
+      expr: root_cause_stage
+      description: Stage of the health system's process where the error arose, set by the rework owner after review;
+        null until root-caused
+    - name: rework_action
+      type: categorical
+      expr: rework_action
+      description: 'Rework chosen: a corrected claim resubmitted (a new DP314 submission), an appeal or objection
+        to the payer, a rebill to the right funder or the patient, or a write-off; null until decided'
+    measures:
+    - name: denial_count
+      description: Count of distinct denials in the selection; filter repeat_denial_flag = false for first denials.
+      agg: count_distinct
+      expr: denial_id
+      createMetric: false
+      aggTimeDimension: denial_date
+    - name: denied_amount_total_eur
+      description: Value denied on the selected denials, in euro; sum it over first denials only to avoid counting
+        a re-denied claim twice.
+      agg: sum
+      expr: denied_amount_eur
+      createMetric: false
+      aggTimeDimension: denial_date
+    - name: recovered_amount_total_eur
+      description: Value recovered after rework on the selected denials, in euro; each euro is recorded once along
+        a claim's denial chain.
+      agg: sum
+      expr: recovered_amount_eur
+      createMetric: false
+      aggTimeDimension: denial_date
+    - name: written_off_amount_total_eur
+      description: Value written off on the selected denials, in euro.
+      agg: sum
+      expr: written_off_amount_eur
+      createMetric: false
+      aggTimeDimension: denial_date
+    metrics:
+    - name: initial_denied_amount_eur
+      description: 'Value of first denials received in the period, in euro: the income put at risk, the numerator
+        of the initial denial rate by value.'
+      type: simple
+      measure: denied_amount_total_eur
+      filter: repeat_denial_flag = false
+      owner: hc-revenue-cycle
+    - name: provider_caused_denied_amount_eur
+      description: 'First-denied value root-caused to a stage of the health system''s own process, by stage: the
+        money prevention work can save.'
+      type: simple
+      measure: denied_amount_total_eur
+      filter: repeat_denial_flag = false AND root_cause_stage IS NOT NULL AND root_cause_stage <> 'PAYER_ERROR'
+      owner: hc-revenue-cycle
+    - name: recovered_value_share
+      description: Share of first-denied value recovered so far, for denials received in the period; it matures
+        as rework closes, so compare like-aged months.
+      type: ratio
+      numerator: recovered_amount_total_eur
+      denominator: initial_denied_amount_eur
+      owner: hc-revenue-cycle
+    - name: lapsed_open_denial_count
+      description: 'Open denials past their deadline to correct or appeal: income that can no longer be contested
+        and must be written off or escalated.'
+      type: simple
+      measure: denial_count
+      filter: closed_at IS NULL AND appeal_deadline_date < current_date
+      owner: hc-revenue-cycle
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per denial: a payer''s rejection, or full or partial denial, of a submitted claim or of one
+        claim line, received in a claim response or as a short payment on a remittance line, from receipt to the
+        close of its rework; updated in place, and a resubmission denied again is a new row.'
+      ai-instructions: 'One row per denial, updated in place; open while closed_at is null. Count with count distinct
+        denial_id. A resubmission denied again is a new row with repeat_denial_flag = true: sum denied value at
+        risk where it is false, never both rows. Amounts are euro flows. rework_owner_employee_id is personal data:
+        answer by category, root cause, action and month, never by named staff.'
+      ai-example-questions: Which root-cause stages caused the most first-denied value in October 2026? | How many
+        open denials are past their correction or appeal deadline, by denial category? | How many eligibility denials
+        received this quarter had no coverage check recorded before the service?
+      ai-synonyms: Denials Worklist; Denial Management Register; Claim Rejections Log; Denial and Appeal Tracker
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp302_claim_denial_and_rework_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+builds:
+- id: ingest-claim-denial-and-rework-register
+  description: Continuously lands health.billing.denial-case.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table hc_silver.revenue.claim_denial_and_rework_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - claim_denial_and_rework_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.billing.denial-case.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_silver/revenue/dlq/claim_denial_and_rework_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.billing.denial-case.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-claim-denial-and-rework-register-v1
+consumes:
+- productId: silver.hc_revenue.payer_claim_submission_and_response_register_v1
+  exposeId: payer_claim_submission_and_response_register
+  versionConstraint: ^1.0.0
+  purpose: 'Claim submissions and the payer''s responses: the rejections and denials that open a denial, their reason
+    codes and amounts, and the submission type that sets repeat_denial_flag.'
+  tags:
+  - reference-join
+- productId: bronze.hc_revenue.payer_remittance_advice_feed_v1
+  exposeId: payer_remittance_advice_feed
+  versionConstraint: ^1.0.0
+  purpose: Remittance lines paid short, whose withheld amount and payer reason code open a denial when no claim
+    response carried it.
+  tags:
+  - reference-join
+- productId: bronze.hc_revenue.patient_coverage_verification_event_v1
+  exposeId: patient_coverage_verification_event
+  versionConstraint: ^1.0.0
+  purpose: 'Coverage checks for the billed encounter: the latest before the service date is linked to an eligibility
+    denial as evidence for its root cause or appeal.'
+  tags:
+  - reference-join
+- productId: bronze.hc_workforce.employee_register_v1
+  exposeId: employee_register
+  versionConstraint: ^1.0.0
+  purpose: Column rework_owner_employee_id is a foreign key into DP358, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.hc_revenue.income_accrual_and_receivables_position_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_revenue.coding_and_billing_worklist_agent_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_revenue.payer_audit_and_denial_exposure_mart_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.hc_revenue.payer_claim_submission_and_response_register_v1
+    exposeId: payer_claim_submission_and_response_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_revenue.payer_remittance_advice_feed_v1
+    exposeId: payer_remittance_advice_feed
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_revenue.patient_coverage_verification_event_v1
+    exposeId: patient_coverage_verification_event
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_workforce.employee_register_v1
+    exposeId: employee_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Denial management module of the patient accounting and billing engine (denial case events
+      over Redpanda), merged on the denial key and conformed to claim submissions (DP314), remittance lines (DP300)
+      and coverage checks (DP299)
+    taxonomy-lineage: Denial management module, DP314, DP300, DP299, DP358 -> DP302 -> DP317; also read by DP308,
+      DP321
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-revenue-cycle
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp302_claim_denial_and_rework_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp302_claim_denial_and_rework_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-clinical-coders
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-patient-administration
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-finance-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: claim_denial_and_rework_register
+    rules:
+    - id: claim_denial_and_rework_register_amounts_reconcile
+      type: accuracy
+      selector: denied_amount_eur,recovered_amount_eur,written_off_amount_eur,rework_action,closed_at
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Recovered plus written-off amounts are not negative and never exceed denied_amount_eur; closed_at
+        is set only with a rework_action, and a WRITE_OFF closure carries a written-off amount; otherwise recovery
+        and write-off figures misstate income.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: rework_action (STRING), closed_at (TIMESTAMP)'

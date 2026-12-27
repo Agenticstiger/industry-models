@@ -1,0 +1,347 @@
+{
+ "ref": "DP103",
+ "name": "Invoice Match and Hold Register",
+ "layer": "silver",
+ "schema_name": "payables",
+ "table": "invoice_match_and_hold_register",
+ "domain": "Accounts Payable and Expenses",
+ "domain_code": "payables",
+ "subdomain": "Supplier Invoices",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "match invoice lines to order, receipt and contract price, and track holds",
+ "value_stream": "Pay Right, On Time",
+ "owner_team": "fin-accounts-payable",
+ "grain": "One row per supplier invoice line and match attempt (the first match, then each re-match after a receipt, correction or credit note), with the attempt's latest hold and dispute state.",
+ "description": "Every attempt the payables match engine makes on a supplier invoice line against its order line, the receipts posted against it and the contract price: match type and result, price and quantity variance, the hold placed and why, any dispute raised with the supplier, how long the hold lasted, who worked and released it and any AI suggestion behind the outcome. Touchless rate, hold ageing, the payment timeliness ledger and discount capture read it.",
+ "business_value": "Without line-level match results and hold reasons, payables cannot say why invoices are paid late or discounts lost, variances let through under tolerance go unseen, touchless rates are guessed, and auditors cannot see that a person released each exception.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "accounts-payable-teams",
+  "procurement-managers",
+  "internal-control-teams",
+  "internal-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "accounts-payable-teams",
+  "internal-control-teams"
+ ],
+ "standards": [
+  "COSO Internal Control - Integrated Framework (2013)",
+  "Directive 2011/7/EU (late payment)",
+  "EN 16931-1 European e-invoice semantic model (field names only)"
+ ],
+ "topic": "fp.erp-ap.invoice-match.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "ERP invoice verification and AP automation match engine: match results, payment blocks and their release per invoice line (merged on the match key over Redpanda), conformed to Supplier Invoice Lines, Purchase Order Lines, Goods and Service Receipt Lines and Contract Term Line",
+ "taxonomy_lineage": "ERP invoice verification and AP automation, DP099, DP126, DP129, DP131 -> DP103 -> DP105, DP144",
+ "consumes": [
+  [
+   "DP129",
+   "UNIT_PRICE term valid on the invoice date, the agreed price a CONTRACT_PRICE attempt's price variance is measured against"
+  ]
+ ],
+ "wide_reason": "17 columns: the attempt key and latest-attempt flag; the invoice, order and receipt lines matched; match type, result and hold reason; price and quantity variance; dispute and touchless flags; hold days and the attempt date; the AI suggestion; and the D6 preparer and approver. Each serves an R1 use case: touchless processing, hold resolution, late payment or AI accountability.",
+ "partition_by": [
+  "match_date"
+ ],
+ "columns": [
+  {
+   "name": "invoice_match_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IMT-SINV-[A-Z0-9]{2,8}-[0-9]{4}-[0-9]{9}-[0-9]{4}-[0-9]{2}$",
+   "desc": "Match attempt key minted at landing: IMT-, the supplier_invoice_line_id of DP099 and a two-digit attempt number, 01 for the first match and the next number for each re-match",
+   "bd": "One key per attempt keeps the history of how a line got through matching, so a re-match after a late receipt never overwrites the first exception and hold ageing stays provable.",
+   "example": "IMT-SINV-DE01-2026-000412735-0002-01",
+   "syn": "match id; match attempt; invoice match key"
+  },
+  {
+   "name": "supplier_invoice_line_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SINV-[A-Z0-9]{2,8}-[0-9]{4}-[0-9]{9}-[0-9]{4}$",
+   "fk": "DP099.supplier_invoice_line_id",
+   "desc": "Supplier invoice line the attempt matched (Supplier Invoice Lines, DP099), which holds the invoiced quantity, unit, net amount, coding and the invoice it belongs to",
+   "bd": "Ties every attempt, hold and release to the line the supplier billed; the invoice stays on hold in DP098 until each of its lines is matched or released.",
+   "example": "SINV-DE01-2026-000412735-0002",
+   "syn": "invoice line; AP line"
+  },
+  {
+   "name": "purchase_order_line_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP126.purchase_order_line_id",
+   "desc": "Purchase order line the attempt matched against (DP126), normally the one the invoice line quotes; null on NONE attempts, which have no order",
+   "bd": "Supplies the ordered price, unit and match rule; a hold resolved by pointing the line at another order line shows as a new attempt with the corrected reference.",
+   "example": "PO-4500041273-00010",
+   "syn": "PO line; order line"
+  },
+  {
+   "name": "goods_receipt_line_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP131.goods_receipt_line_id",
+   "desc": "Receipt or service entry line (DP131) the attempt matched, found by delivery note reference or the oldest unbilled receipt; the latest posted where several are matched; null unless THREE_WAY",
+   "bd": "Evidence that goods or services were received before the invoice was released; a THREE_WAY attempt with no receipt line is held as NO_RECEIPT.",
+   "example": "GR-2026-5000041273-0001",
+   "syn": "receipt line; GR line; service entry"
+  },
+  {
+   "name": "match_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "THREE_WAY",
+    "TWO_WAY",
+    "CONTRACT_PRICE",
+    "NONE"
+   ],
+   "desc": "Match the line needed, a list this product owns: THREE_WAY (order, receipt, invoice), TWO_WAY (order and invoice), CONTRACT_PRICE (contract price term, no order) or NONE",
+   "bd": "THREE_WAY where DP126 receipt_required_flag is true; TWO_WAY for orders paid without a receipt; CONTRACT_PRICE for contract lines billed with no order; NONE for non-PO lines released by approval alone.",
+   "example": "THREE_WAY",
+   "syn": "match type; verification type"
+  },
+  {
+   "name": "match_result_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "MATCHED",
+    "WITHIN_TOLERANCE",
+    "EXCEPTION",
+    "NOT_REQUIRED"
+   ],
+   "desc": "Outcome of the attempt, a list this product owns: MATCHED (no variance), WITHIN_TOLERANCE (inside the group's tolerances), EXCEPTION (outside them, or a document missing) or NOT_REQUIRED",
+   "bd": "MATCHED and WITHIN_TOLERANCE lines flow to payment; EXCEPTION lines are held; NOT_REQUIRED marks NONE lines policy lets through on approval. Variance let through on tolerance is still leakage.",
+   "example": "EXCEPTION",
+   "syn": "match result; match status"
+  },
+  {
+   "name": "hold_reason_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SUPPLIER_BLOCKED",
+    "DUPLICATE_SUSPECT",
+    "NO_PURCHASE_ORDER",
+    "NO_RECEIPT",
+    "NO_USAGE_RECORDED",
+    "ACCEPTANCE_PENDING",
+    "QUANTITY_VARIANCE",
+    "PRICE_VARIANCE",
+    "MANUAL"
+   ],
+   "desc": "Payment hold the attempt placed, a list this product owns; where several apply, the first in the list's order; null when the attempt placed no hold",
+   "bd": "SUPPLIER_BLOCKED; DUPLICATE_SUSPECT; NO_PURCHASE_ORDER where policy needs one; NO_RECEIPT; NO_USAGE_RECORDED, a consigned unit billed with no recorded use (DP132); ACCEPTANCE_PENDING; QUANTITY_ or PRICE_VARIANCE; MANUAL.",
+   "example": "PRICE_VARIANCE",
+   "syn": "hold reason; payment block reason; blocking reason"
+  },
+  {
+   "name": "price_variance_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "desc": "Invoiced net unit price less the agreed one (order line, or DP129 contract term on CONTRACT_PRICE), times invoiced quantity, in euro; positive when billed above the agreed price; null on NONE",
+   "bd": "The overcharge or undercharge per attempt: held when outside tolerance, paid when inside; summed on latest attempts by supplier it is the price leakage to claim back.",
+   "example": "126.00",
+   "syn": "price variance; price difference"
+  },
+  {
+   "name": "quantity_variance",
+   "type": "DECIMAL(18,3)",
+   "sens": "internal",
+   "desc": "Invoiced quantity less the quantity still billable on the order line (THREE_WAY: receipts net of returns and reversals; TWO_WAY: ordered) less quantity already invoiced, in the order unit; null on NONE",
+   "bd": "Billing for more than was received is the classic overpayment; a positive value holds the line until a receipt, an acceptance or a credit note closes the gap.",
+   "example": "0.000",
+   "syn": "quantity variance; quantity difference"
+  },
+  {
+   "name": "dispute_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True while a dispute about this attempt's variance or a non-conformity is open with the supplier (credit note request, debit note or query) as payables records it",
+   "bd": "A documented dispute withholds payment for a reason: the payment timeliness ledger (DP105) keeps disputed invoices apart from those simply paid late.",
+   "example": "false",
+   "syn": "disputed; supplier dispute"
+  },
+  {
+   "name": "touchless_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the line passed on attempt 01 as MATCHED or WITHIN_TOLERANCE with no hold, no manual coding (DP099 coding_source_code not MANUAL) and no person or AI suggestion involved",
+   "bd": "The touchless rate business cases are proven on: every line a person must touch costs handling time and often a lost discount.",
+   "example": "true",
+   "syn": "touchless; no-touch; straight-through"
+  },
+  {
+   "name": "ai_suggestion_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP164.ai_suggestion_id",
+   "desc": "AI match or resolution suggestion made for the attempt (DP164, suggestion_type_code INVOICE_MATCH), such as a receipt to match or a variance to accept, whatever the decision; null when none",
+   "bd": "Evidence that a person decided every match suggestion (protection rule D6): DP164 holds who accepted or rejected it and when.",
+   "example": "AIS-20261130-00004127",
+   "syn": "AI suggestion; match suggestion"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^WRK-[0-9A-F]{8}$",
+   "desc": "Worker (hr-workforce worker_id, pseudonymous) who worked the exception: entered a manual match, changed the order reference or requested a credit note; null when no person touched the attempt",
+   "bd": "The clerk who proposed the resolution; segregation tests set it against the approver and the order's buyer, since one person resolving and releasing a variance is a fraud path.",
+   "example": "WRK-7F3A9C21",
+   "syn": "preparer; AP clerk"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^WRK-[0-9A-F]{8}$",
+   "desc": "Worker (hr-workforce worker_id, pseudonymous) who released the hold or accepted the variance within their delegated authority; null while held, with no hold, or when a later attempt matched; never an AI agent",
+   "bd": "The named person accountable for paying a line that did not match; a released hold with neither an approver nor a later matching attempt is a control exception.",
+   "example": "WRK-2B81E4D7",
+   "syn": "approver; hold releaser"
+  },
+  {
+   "name": "match_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date (UTC) the match engine ran the attempt, which is also the date an EXCEPTION placed its hold; the time dimension and the partition key",
+   "bd": "Ages open holds (days from match_date to today) and puts attempts in the week and month they ran, so hold backlogs and touchless rates trend correctly.",
+   "example": "2026-11-18",
+   "syn": "match date; attempt date; hold date"
+  },
+  {
+   "name": "hold_days",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A hold lasts zero or more calendar days",
+   "desc": "Calendar days from match_date to the release of the attempt's hold, by a person or by a later matching attempt; null while the hold is open and when no hold was placed",
+   "bd": "How long an exception blocked payment: long holds are the main cause of late payment and lost discounts, so the average is tracked by hold reason.",
+   "example": "6",
+   "syn": "days on hold; hold duration"
+  },
+  {
+   "name": "latest_attempt_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the newest attempt of each supplier_invoice_line_id; the landing merge sets it false on the earlier attempt when a re-match arrives",
+   "bd": "Filter for each line's current match and hold state; without it a line re-matched twice counts three times in hold backlogs and variances.",
+   "example": "true",
+   "syn": "latest attempt; current attempt"
+  }
+ ],
+ "measures": [
+  {
+   "name": "match_attempt_count",
+   "agg": "count_distinct",
+   "expr": "invoice_match_id",
+   "desc": "Count of distinct match attempts in the selected rows."
+  },
+  {
+   "name": "invoice_line_count",
+   "agg": "count_distinct",
+   "expr": "supplier_invoice_line_id",
+   "desc": "Count of distinct supplier invoice lines with an attempt in the selected rows; each line counts once however often it was re-matched."
+  },
+  {
+   "name": "price_variance_total_eur",
+   "agg": "sum",
+   "expr": "price_variance_eur",
+   "desc": "Price variance in euro summed over the selected attempts; read on latest attempts only, so each line counts once."
+  },
+  {
+   "name": "average_hold_days",
+   "agg": "avg",
+   "expr": "hold_days",
+   "desc": "Average calendar days a released hold blocked payment; an average of attempts, never a sum."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "touchless_line_count",
+   "type": "simple",
+   "measure": "invoice_line_count",
+   "filter": "touchless_flag = true",
+   "desc": "Invoice lines matched on their first attempt with no hold, no manual coding and no person or AI suggestion involved."
+  },
+  {
+   "name": "latest_attempt_line_count",
+   "type": "simple",
+   "measure": "invoice_line_count",
+   "filter": "latest_attempt_flag = true",
+   "desc": "Invoice lines whose latest match attempt falls in the selected period, the base the touchless rate is measured on."
+  },
+  {
+   "name": "touchless_line_share",
+   "type": "ratio",
+   "numerator": "touchless_line_count",
+   "denominator": "latest_attempt_line_count",
+   "desc": "Share of invoice lines processed with no human touch, by match type and period; a ratio of line counts, never an average of shares."
+  },
+  {
+   "name": "open_hold_line_count",
+   "type": "simple",
+   "measure": "invoice_line_count",
+   "filter": "latest_attempt_flag = true AND hold_reason_code IS NOT NULL AND hold_days IS NULL",
+   "desc": "Invoice lines whose latest attempt still holds them from payment, by hold reason; the backlog hold resolution works down."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "invoice_match_preparer_not_approver",
+   "type": "accuracy",
+   "selector": "prepared_by_worker_id,approved_by_worker_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Where both are set, approved_by_worker_id differs from prepared_by_worker_id: nobody both works an exception and releases it for payment (protection rule D6)."
+  },
+  {
+   "id": "invoice_match_touchless_and_latest_consistent",
+   "type": "accuracy",
+   "selector": "supplier_invoice_line_id,latest_attempt_flag,touchless_flag,match_result_code,hold_reason_code,prepared_by_worker_id,approved_by_worker_id,ai_suggestion_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each supplier_invoice_line_id has exactly one latest_attempt_flag = true row; touchless_flag is true only on a line's single attempt, MATCHED or WITHIN_TOLERANCE, with no hold, preparer, approver or AI suggestion."
+  }
+ ],
+ "ai_instructions": "Filter latest_attempt_flag = true for each line's current state; earlier attempts are history, never summed with it. An open hold has hold_reason_code set and hold_days null: age it from match_date. price_variance_eur is positive when billed above the agreed price. Worker ids are personal data the agent never sees. The agent proposes matches (logged in DP164); a named approver releases each hold.",
+ "ai_questions": "How many invoice lines are on hold now by hold reason, and what is the earliest match date among them? | What share of invoice lines whose latest attempt fell in November 2026 went through touchless, by match type? | Which invoice lines let through within tolerance this quarter carried the largest price variance in euro?",
+ "ai_synonyms": "Invoice Match Register; Three-Way Match Results; Invoice Holds; Payment Blocks; Match Exceptions"
+}

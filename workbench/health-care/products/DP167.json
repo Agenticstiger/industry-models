@@ -1,0 +1,281 @@
+{
+  "ref": "DP167",
+  "name": "Medicines Spend and Biosimilar Uptake",
+  "layer": "gold",
+  "schema_name": "medicines",
+  "table": "medicines_spend_and_biosimilar_uptake",
+  "domain": "Medicines and Pharmacy",
+  "domain_code": "medicines",
+  "subdomain": "Antimicrobial Stewardship and Medicines Value",
+  "capability": "monthly medicines cost and biosimilar uptake by organisation and molecule",
+  "value_stream": "Medicines Optimisation",
+  "owner_team": "hc-medicines",
+  "grain": "One row per organisation, molecule (ATC level 5) and calendar month of the health system's local time",
+  "description": "The health system's monthly medicines spend and biosimilar uptake, one row per organisation, WHO ATC level-5 molecule and calendar month. Each row gives the month's issues to wards at ledger value net of returns, the packs and defined daily doses issued, the share of packs on the best-value pack, and the patients still on an originator biologic. Patient counts under ten are suppressed as small cells. Hospital finance, procurement and the biosimilar uptake review read it, rebuilt daily for the open month.",
+  "business_value": "Without monthly spend by molecule, biologics and cancer medicines grow unseen inside one budget line, biosimilar switches cannot be measured against the originator, and the uptake the health system reports to its funder cannot be checked.",
+  "criticality": "medium",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P7Y",
+  "refresh": "daily",
+  "consumers": [
+    "pharmacists",
+    "finance-teams",
+    "procurement-teams",
+    "ai-agents"
+  ],
+  "standards": [
+    "WHO ATC/DDD Index 2026",
+    "EMA and HMA Statement on the scientific rationale supporting interchangeability of biosimilar medicines in the EU (2022)"
+  ],
+  "upstream_systems": "Databricks lakehouse (monthly build from the pharmacy stock ledger, the pack and formulary catalogues, the therapy course list and the DDD index)",
+  "taxonomy_lineage": "DP152, DP143, DP142, DP160, DP002, DP006 -> DP167 -> hospital medicines value reports and biosimilar uptake review",
+  "derived": true,
+  "build_schedule": "45 6 * * *",
+  "build_desc": "Daily dbt model on Databricks that rebuilds the open month and the closed months since the last full rebuild. spend_eur is the ledger value of ISSUE lines less RETURN_TO_STOCK lines (DP152), by organisation and molecule (the pack's DP142 ATC code). packs_issued and best_value_packs use the same lines, the best-value pack being the pack with best_value_flag in DP143. ddd_total applies the WHO DDD per pack for the index version in force (DP002). patients_treated and patients_on_originator count DP160 courses active at the month's last day, by course dates and never by current status; a count under 10 is written as null, and patients_on_originator is also null when patients_treated less it is under 10 (complement rule).",
+  "consumes": [
+    [
+      "DP152",
+      "Pharmacy stock ledger: ISSUE and RETURN_TO_STOCK lines with movement value and quantity by organisation, pack and month; the spend and volume of every molecule."
+    ],
+    [
+      "DP143",
+      "Pack catalogue: the pack's ATC route to its molecule, its best_value_flag and its unit of presentation, for best-value volume and DDD."
+    ],
+    [
+      "DP142",
+      "Medicinal product formulary: the ATC level-5 code and biological_category of each product, and generic_medication_id for patient counts."
+    ],
+    [
+      "DP160",
+      "Therapy courses: active courses at month end by generic medicine, organisation and last supplied brand, for patients treated and patients on an originator."
+    ],
+    [
+      "DP002",
+      "WHO ATC/DDD index versions: the DDD per pack and route for each ATC code, and the index year that the month's DDDs use."
+    ]
+  ],
+  "sectors": [
+    "hospitals",
+    "pharmacy"
+  ],
+  "partition_by": [
+    "period_month"
+  ],
+  "unique": [
+    "medicines_spend_id",
+    "organisation_id",
+    "atc_code",
+    "period_month"
+  ],
+  "columns": [
+    {
+      "name": "medicines_spend_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Surrogate key of one organisation, molecule and month row: a hash of the natural key (organisation_id, atc_code, period_month), so a rebuilt month keeps its key",
+      "bd": "The row key a dashboard or an agent quotes for one organisation's molecule in one month, stable across rebuilds.",
+      "example": "MSP-3F9A1C07B2D44E61",
+      "syn": "medicines spend key; uptake row id",
+      "pk": true,
+      "semanticType": "identifier",
+      "regex": "^MSP-[0-9A-F]{16}$"
+    },
+    {
+      "name": "period_month",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "desc": "First day of the calendar month the row covers, in the health system's local time; the time dimension and partition key",
+      "bd": "Puts spend and uptake on one calendar month, so a biosimilar switch is read against the months before it.",
+      "example": "2026-10-01",
+      "syn": "month; period start",
+      "tdim": true,
+      "granularity": "month"
+    },
+    {
+      "name": "organisation_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Hospital or service that issued the medicines, from the Organisation Register",
+      "bd": "Lets spend and uptake be compared between hospitals that buy the same molecule.",
+      "example": "ORG-000147",
+      "syn": "issuing organisation; hospital",
+      "fk": "DP006.organisation_id",
+      "dim": true,
+      "regex": "^ORG-[0-9]{6}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "atc_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "WHO ATC level-5 code of the molecule: the chemical substance of the medicines in the row, from the Medicinal Product Formulary",
+      "bd": "Groups brands and packs of one molecule so that uptake of a biosimilar is measured against its originator.",
+      "example": "Z04AB02",
+      "syn": "molecule code; ATC level 5",
+      "dim": true,
+      "regex": "^[A-Z][0-9]{2}[A-Z]{2}[0-9]{2}$"
+    },
+    {
+      "name": "biological_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "desc": "True when the molecule's products are biological medicines (BIOLOGICAL, REFERENCE_BIOLOGICAL or BIOSIMILAR in the formulary)",
+      "bd": "Separates the biologic spend, the fastest-growing part of the medicines budget, from the small-molecule spend.",
+      "example": "true",
+      "syn": "biologic flag; biological medicine",
+      "dim": true
+    },
+    {
+      "name": "packs_issued",
+      "type": "DECIMAL(18,4)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Packs issued from pharmacy stock to wards and departments in the month, net of RETURN_TO_STOCK packs, from the stock ledger",
+      "bd": "The volume the hospital buys of the molecule in the pack its wards order. Compare within one molecule only.",
+      "example": "240.0000",
+      "syn": "packs issued; pack volume",
+      "range": ">= 0"
+    },
+    {
+      "name": "best_value_packs",
+      "type": "DECIMAL(18,4)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Packs issued in the month of the best-value pack of the molecule (best_value_flag in the Medicine Pack Catalogue), net of returns",
+      "bd": "The volume on the cheapest equivalent pack, which sets the uptake of biosimilars and generics against the originator.",
+      "example": "180.0000",
+      "syn": "best-value packs; equivalent pack volume",
+      "range": ">= 0"
+    },
+    {
+      "name": "best_value_volume_share_pct",
+      "type": "DECIMAL(5,2)",
+      "req": false,
+      "sens": "internal",
+      "desc": "best_value_packs divided by packs_issued, times 100; null when no packs were issued. A rate: compute it from the two columns, never sum it",
+      "bd": "The share of the month's volume on the best-value pack, the figure a biosimilar switch programme is judged on.",
+      "example": "75.00",
+      "syn": "best-value share; biosimilar uptake percent",
+      "range": ">= 0 AND <= 100",
+      "range_msg": "share must be between 0 and 100"
+    },
+    {
+      "name": "ddd_total",
+      "type": "DECIMAL(18,4)",
+      "req": false,
+      "sens": "internal",
+      "desc": "Defined daily doses issued in the month, from packs issued times the WHO DDD per pack for the index version in force; null where the molecule has no DDD",
+      "bd": "Puts molecules on one volume scale. Biologics without a DDD are measured in packs only, so a total across molecules is read with care.",
+      "example": "1843.5000",
+      "syn": "defined daily doses; DDD volume"
+    },
+    {
+      "name": "atc_ddd_index_version",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "WHO ATC/DDD Index year used for ddd_total, the same index version as DP164 for the month; null when no DDD applies",
+      "bd": "Stops DDD totals from two index years being added together, which would misstate the molecule's volume.",
+      "example": "2026",
+      "syn": "index year; ATC DDD version",
+      "regex": "^[0-9]{4}$"
+    },
+    {
+      "name": "spend_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Cost in euro of the month's issues to wards, net of returns: ISSUE lines less RETURN_TO_STOCK lines at the stock ledger's movement value",
+      "bd": "The medicines spend the hospital reports to finance and to the biosimilar uptake review. A switch saves the difference in this figure.",
+      "example": "41220.75",
+      "syn": "medicines spend; cost of issues"
+    },
+    {
+      "name": "patients_treated",
+      "type": "INTEGER",
+      "req": false,
+      "sens": "internal",
+      "desc": "Patients with an active therapy course for the molecule at the month's last day, from DP160; null when fewer than 10 (small cell)",
+      "bd": "Shows how many people the molecule treats, the base for uptake per patient rather than per pack.",
+      "example": "142",
+      "syn": "patients on molecule; patients treated",
+      "range": ">= 0",
+      "range_msg": "patient count must not be negative"
+    },
+    {
+      "name": "patients_on_originator",
+      "type": "INTEGER",
+      "req": false,
+      "sens": "internal",
+      "desc": "Patients in patients_treated whose last supplied product is a reference biologic (DP142 REFERENCE_BIOLOGICAL); null when it, or patients_treated less it, is under 10",
+      "bd": "The patients still on the originator, the group a biosimilar switch can move. It is the switch target for the programme.",
+      "example": "37",
+      "syn": "patients on originator; reference biologic patients",
+      "range": ">= 0",
+      "range_msg": "patient count must not be negative"
+    }
+  ],
+  "measures": [
+    {
+      "name": "spend_sum",
+      "agg": "sum",
+      "expr": "spend_eur",
+      "desc": "Medicines spend in euro, summed over the selected rows (additive across molecules and organisations)."
+    },
+    {
+      "name": "packs_issued_sum",
+      "agg": "sum",
+      "expr": "packs_issued",
+      "desc": "Packs issued, summed within one molecule (packs are not additive across molecules)."
+    },
+    {
+      "name": "best_value_packs_sum",
+      "agg": "sum",
+      "expr": "best_value_packs",
+      "desc": "Packs issued on the best-value pack, summed within one molecule."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "biological_spend_eur",
+      "type": "simple",
+      "measure": "spend_sum",
+      "filter": "biological_flag = true",
+      "desc": "Spend on biological medicines in euro for the selected months."
+    },
+    {
+      "name": "biological_spend_share",
+      "type": "ratio",
+      "numerator": "biological_spend_eur",
+      "denominator": "spend_sum",
+      "desc": "Share of total medicines spend that is biological, for the selected organisations and months."
+    },
+    {
+      "name": "best_value_pack_share",
+      "type": "ratio",
+      "numerator": "best_value_packs_sum",
+      "denominator": "packs_issued_sum",
+      "desc": "Share of packs issued on the best-value pack for one molecule; group by atc_code before reading it."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "medicines_spend_reconciles_issues",
+      "type": "accuracy",
+      "selector": "period_month,organisation_id,atc_code,spend_eur",
+      "threshold": 0.99,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Per organisation, molecule and month, spend_eur matches within 1% the ledger value of ISSUE less RETURN_TO_STOCK lines of the molecule's packs, so no issue is dropped or counted twice."
+    }
+  ],
+  "ai_instructions": "One row per organisation, molecule and month. Compare within one atc_code. Spend and DDDs add across molecules; packs do not. Never add patient counts across molecules or organisations, and never sum a share. A null patient count is a suppressed small cell: do not infer it. Spend is euro at ledger value, net of returns.",
+  "ai_questions": "What was the spend on biological medicines by organisation over the last three months, in euro? | What share of packs issued of each molecule went to the best-value pack in October 2026? | Which organisations had the largest medicines spend in 2026 so far, by molecule?",
+  "ai_synonyms": "Biosimilar Uptake Report; Medicines Spend by Molecule; Biologics Spend Return; Best-Value Medicines Uptake"
+}

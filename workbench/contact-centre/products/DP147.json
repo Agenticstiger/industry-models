@@ -1,0 +1,356 @@
+{
+ "ref": "DP147",
+ "name": "Driver-Based Contact Volume Forecast",
+ "layer": "gold",
+ "schema_name": "workforce",
+ "table": "driver_based_contact_volume_forecast",
+ "domain": "Workforce Management",
+ "domain_code": "workforce",
+ "subdomain": "Planning",
+ "capability": "driver-based contact volume forecasting with bounds and measured error",
+ "value_stream": "Staff to Demand",
+ "owner_team": "cc-workforce-management",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "grain": "One row per forecast run, queue and 15-minute interval: forecast offered contacts and handling time with P10 and P90 bounds, the driver uplift applied and its main driver, and the actual offered contacts and absolute error once the interval closes",
+ "description": "The service operation's own driver-based forecast of contacts offered and handling time per queue and 15-minute interval, with P10 and P90 bounds. Each run adds to a calendar baseline the uplift of scheduled drivers (bill runs, notice batches, collection days, migrations, planned works) and unscheduled ones (active disruptions, deflecting proactive notices). Trained on interval actuals, it carries the actual offered contacts and error once each interval closes. The platform forecast (DP096) stays the landed copy.",
+ "business_value": "Without drivers in the model, a bill run or an outage arrives as a spike the platform forecast never saw: the rota is short on the day the business knew customers would call, and no one can say whether forecast error or staffing missed the service level.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "workforce-planners",
+  "service-operations-managers",
+  "outsourcing-managers",
+  "data-scientists"
+ ],
+ "standards": [
+  "ISO 18295-1:2017",
+  "ISO 18295-2:2017"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, hourly: forecasting model trained on queue interval actuals and demand drivers)",
+ "taxonomy_lineage": "DP099, DP146, DP121, DP124, DP024, DP034, DP003, DP033, DP128 -> DP147 -> DP150",
+ "sectors": [
+  "cross-industry",
+  "telco",
+  "financial-services",
+  "energy-utilities"
+ ],
+ "derived": true,
+ "build_schedule": "20 * * * *",
+ "build_desc": "Hourly Databricks job and dbt model, twenty minutes past each hour. The 05:00 UTC run forecasts each queue's intervals for the next 42 days; later runs reforecast the rest of the day where a disruption or notice batch has changed. Features: DP003 calendar, DP146 scheduled drivers, DP024 disruptions and DP034 notices, with uplift curves learnt from DP121 and DP124. Each model version is trained on DP099 offered contacts and handle time (the labels); every run fills offered contacts and error for intervals DP099 has closed and resets latest_run_flag.",
+ "consumes": [
+  [
+   "DP099",
+   "Offered contacts and actual handle time per queue and interval: the training labels, and the actuals each row's error is measured against"
+  ],
+  [
+   "DP146",
+   "Scheduled drivers per brand and day (bill runs, notice batches, collection days, migrations, planned works) with customers affected and target queue: the scheduled driver features"
+  ],
+  [
+   "DP121",
+   "Past contacts per driver event type, reason and lag, to learn the uplift and timing each driver type adds to a queue"
+  ],
+  [
+   "DP124",
+   "Contacts per disruption hour from past disruptions, to learn the outage uplift curve applied in disruption reforecasts"
+  ],
+  [
+   "DP024",
+   "Announced and active disruptions with customers affected and estimated restoration, the unscheduled driver of intraday reforecasts; only rows of the deploying brand's own operator role, never NETWORK_OPERATOR rows in a supplier deployment"
+  ],
+  [
+   "DP034",
+   "Proactive notices decided per trigger and hour, to subtract the contacts that delivered notices deflect"
+  ],
+  [
+   "DP003",
+   "Working days, public and school holidays and seasonal events per country and day: the calendar features of the baseline"
+  ]
+ ],
+ "columns": [
+  {
+   "name": "driver_forecast_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Surrogate key of one forecast run, queue and 15-minute interval, built from queue_id, interval_start_at and forecast_run_at; owned by this product",
+   "bd": "The row a planner cites when a forecast is challenged, so the figure a rota was built on can be found again exactly.",
+   "example": "DBF-Q-TEL-BILLING-ES-20261201T1000-R20261130T0500",
+   "syn": "driver forecast id; forecast row key"
+  },
+  {
+   "name": "queue_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP033.queue_id",
+   "desc": "Routing queue the forecast is for, from the Queue Register (DP033)",
+   "bd": "The unit staffing is planned and service levels are audited on, so each forecast lands where the agents are rostered.",
+   "example": "Q-TEL-BILLING-ES",
+   "syn": "queue; queue code"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Forecasting model that produced the run, as registered in the Service AI System Inventory (DP128); the industry comes with queue_id, as in DP096 and DP099",
+   "bd": "Ties every run to the governed predictive model, its owner and its monitoring, so drift and band coverage findings reach the right owner.",
+   "example": "AIS-FORECAST-VOLUMES-V1",
+   "syn": "forecast model; AI system id",
+   "fk": "DP128.ai_system_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "forecast_run_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the run produced the forecast: the scoring time of the model, on the drivers and actuals known then",
+   "bd": "Lets a past staffing decision be replayed on the forecast it was made from, and separates the day-ahead plan from intraday reforecasts.",
+   "example": "2026-11-30T05:00:00Z",
+   "syn": "run time; scoring time"
+  },
+  {
+   "name": "interval_start_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "hour",
+   "sens": "none",
+   "desc": "Start of the 15-minute interval forecast, in UTC; the business time of the row and the partition key",
+   "bd": "Places the forecast in the day, so it meets the rota and the actuals of the same quarter hour.",
+   "example": "2026-12-01T10:00:00Z",
+   "syn": "interval start; interval time"
+  },
+  {
+   "name": "forecast_horizon_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "The horizon cannot be negative",
+   "desc": "Calendar days (UTC) from the run date to the interval date: 0 for same-day reforecasts, 1 for the day-ahead run",
+   "bd": "Accuracy is judged at the horizon a decision is taken, rosters weeks ahead and intraday moves on the day, so error is read per horizon.",
+   "example": "1",
+   "syn": "horizon; lead time days"
+  },
+  {
+   "name": "latest_run_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True on the newest run for the queue and interval; the build sets it false on earlier runs when a new run lands",
+   "bd": "Marks the forecast in force: without it a figure from an old run is read as today's plan.",
+   "example": "true",
+   "syn": "forecast in force; current run"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Version of the forecasting model that produced the run, copied from the inventory at run time; the inventory itself keeps only the current version",
+   "bd": "Ties every forecast and its error to one model version, so a retrained version is judged against the one it replaces.",
+   "example": "dbf-gbm-1.3.0",
+   "syn": "model version; forecast model"
+  },
+  {
+   "name": "forecast_contacts",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Forecast must be zero or more",
+   "desc": "Contacts the model expects to be offered to the queue in the interval: the calendar baseline plus driver_uplift_contacts",
+   "bd": "The volume the staffing requirement is sized on; added across queues within one run, never across runs.",
+   "example": "196.40",
+   "syn": "forecast contacts; expected offered contacts"
+  },
+  {
+   "name": "forecast_contacts_p10",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "The lower bound must be zero or more",
+   "desc": "10th percentile of offered contacts for the interval, from the model's predictive distribution",
+   "bd": "The low case: a planner releasing agents to training or coaching checks that demand is unlikely to fall below it.",
+   "example": "168.00",
+   "syn": "lower bound; P10 contacts"
+  },
+  {
+   "name": "forecast_contacts_p90",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "The upper bound must be zero or more",
+   "desc": "90th percentile of offered contacts for the interval, from the model's predictive distribution",
+   "bd": "The high case a cautious rota, or an outsourcing partner's flexible staffing, is sized on for peak intervals.",
+   "example": "229.50",
+   "syn": "upper bound; P90 contacts"
+  },
+  {
+   "name": "forecast_aht_sec",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Handle time must be zero or more",
+   "desc": "Expected talk, hold and after-contact seconds per handled contact in the interval",
+   "bd": "Turns forecast volume into workload: the same number of contacts needs more agents when a bill run brings longer billing calls.",
+   "example": "305",
+   "syn": "forecast AHT; expected handle time"
+  },
+  {
+   "name": "driver_uplift_contacts",
+   "type": "DECIMAL(12,2)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Contacts all applied drivers add to the calendar baseline in the interval; negative where delivered notices deflect more than the drivers add",
+   "bd": "Shows how much of a peak the business scheduled itself, so a bill run's cost in contacts is visible before the run.",
+   "example": "38.60",
+   "syn": "driver uplift; driver contacts"
+  },
+  {
+   "name": "primary_driver_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NONE",
+    "BILL_RUN",
+    "STATEMENT_RUN",
+    "PRICE_OR_TERMS_NOTICE",
+    "PAYMENT_COLLECTION_DAY",
+    "PRODUCT_MIGRATION",
+    "PLANNED_WORKS",
+    "SERVICE_DISRUPTION",
+    "PROACTIVE_NOTICE",
+    "PUBLIC_HOLIDAY"
+   ],
+   "desc": "Driver with the largest absolute contribution in the interval: a DP146 scheduled type, SERVICE_DISRUPTION (DP024), PROACTIVE_NOTICE (DP034), PUBLIC_HOLIDAY (DP003) or NONE",
+   "bd": "Names the event a peak belongs to, so a wrong peak goes to the bill-run or network owner rather than to the rota.",
+   "example": "BILL_RUN",
+   "syn": "main driver; peak cause"
+  },
+  {
+   "name": "offered_contacts",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Offered must be zero or more",
+   "desc": "Contacts actually offered to the queue in the interval, copied from Queue Interval Plan and Actuals (DP099) once it closes; null before. The training label",
+   "bd": "The outcome every run is judged on and the next model version learns from.",
+   "example": "201",
+   "syn": "actual contacts; offered volume"
+  },
+  {
+   "name": "abs_error_contacts",
+   "type": "DECIMAL(12,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "The absolute error cannot be negative",
+   "desc": "Absolute difference between forecast_contacts and offered_contacts, filled with the actual; null while the interval is open",
+   "bd": "The miss behind a staffing gap: summed and divided by actual contacts it gives the weighted error each model version and horizon is held to.",
+   "example": "4.60",
+   "syn": "absolute error; forecast miss"
+  }
+ ],
+ "partition_by": [
+  "interval_start_at"
+ ],
+ "measures": [
+  {
+   "name": "forecast_contacts_total",
+   "agg": "sum",
+   "expr": "forecast_contacts",
+   "desc": "Forecast contacts summed across queues and intervals within one run or over latest_run_flag rows; never across runs."
+  },
+  {
+   "name": "offered_contacts_total",
+   "agg": "sum",
+   "expr": "offered_contacts",
+   "desc": "Actual offered contacts summed across queues and intervals; each interval repeats on every run, so read one horizon or the latest runs."
+  },
+  {
+   "name": "abs_error_contacts_total",
+   "agg": "sum",
+   "expr": "abs_error_contacts",
+   "desc": "Absolute forecast misses summed across queues and intervals, within one horizon and model version."
+  },
+  {
+   "name": "driver_uplift_contacts_total",
+   "agg": "sum",
+   "expr": "driver_uplift_contacts",
+   "desc": "Contacts added by drivers, summed across queues and intervals within one run or over latest_run_flag rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "latest_forecast_contacts",
+   "type": "simple",
+   "measure": "forecast_contacts_total",
+   "filter": "latest_run_flag = true",
+   "desc": "Contacts expected by the forecast in force for the queues and intervals selected; the volume the rota is sized on."
+  },
+  {
+   "name": "day_ahead_abs_error_contacts",
+   "type": "simple",
+   "measure": "abs_error_contacts_total",
+   "filter": "forecast_horizon_days = 1",
+   "desc": "Absolute misses of the day-ahead run over closed intervals, the numerator of the day-ahead weighted error."
+  },
+  {
+   "name": "day_ahead_offered_contacts",
+   "type": "simple",
+   "measure": "offered_contacts_total",
+   "filter": "forecast_horizon_days = 1 AND abs_error_contacts IS NOT NULL",
+   "desc": "Actual offered contacts of the closed intervals the day-ahead run forecast, the denominator of its weighted error."
+  },
+  {
+   "name": "day_ahead_wape",
+   "type": "ratio",
+   "numerator": "day_ahead_abs_error_contacts",
+   "denominator": "day_ahead_offered_contacts",
+   "desc": "Weighted absolute percentage error of the day-ahead run: summed misses over summed actual contacts, read per queue and model version; the accuracy the intraday plan relies on."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "driver_forecast_bounds_bracket_forecast",
+   "type": "accuracy",
+   "selector": "forecast_contacts_p10,forecast_contacts,forecast_contacts_p90",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "forecast_contacts_p10 never exceeds forecast_contacts and forecast_contacts never exceeds forecast_contacts_p90, so the bounds bracket the point forecast."
+  },
+  {
+   "id": "driver_forecast_one_per_run_queue_interval",
+   "type": "uniqueness",
+   "selector": "queue_id,interval_start_at,forecast_run_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "One forecast per run, queue and interval; a second row means a run was loaded twice and would double the forecast in force."
+  }
+ ],
+ "ai_instructions": "One row per run, queue and 15-minute interval: use latest_run_flag = true for the forecast in force, or one forecast_horizon_days to judge accuracy; never add forecasts or actuals across runs. Judge error per ai_system_id and model_version. offered_contacts and abs_error_contacts stay null until the interval closes; error is summed misses over summed actuals. No personal data.",
+ "ai_questions": "What is the forecast in force for each billing queue tomorrow, with its P10 and P90 bounds? | What was the day-ahead weighted error per queue and model version last month? | How many contacts did bill runs add to the forecast in the first week of December?",
+ "ai_synonyms": "driver-based forecast; contact volume forecast; demand forecast with drivers; interval contact forecast"
+}

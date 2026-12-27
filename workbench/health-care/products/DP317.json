@@ -1,0 +1,397 @@
+{
+ "ref": "DP317",
+ "name": "Coding and Billing Worklist Agent View",
+ "layer": "gold",
+ "schema_name": "revenue",
+ "table": "coding_and_billing_worklist_agent_view",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Clinical Coding and Documentation Integrity",
+ "capability": "daily queue of discharged episodes awaiting coding, a final bill or a rebill",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per discharged billable episode (identified by its index admission) with no valid final invoice yet, or billed and reopened for rebilling after a coding denial or audit change, per daily snapshot date (local calendar).",
+ "description": "The coders' and billers' daily queue of episodes discharged and not final-billed, and of billed episodes reopened for rebilling: hospital, specialty, coding stage, the main hold (discharge summary missing, results pending, open documentation query, pre-bill audit change, no cover confirmed), open queries, pending reports, uncoded problem-list conditions, estimated income and a priority. A daily dbt model builds it from encounters, coding, invoices, denials, coverage checks and clinical reports.",
+ "business_value": "Without one queue coders pick episodes by habit while high-value cases wait on a missing discharge summary or an unanswered query, income is billed weeks late, and the case return and payer audit clocks run on incomplete coding.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "clinical-coders",
+  "revenue-cycle-teams",
+  "finance-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinical-coders",
+  "revenue-cycle-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Task",
+  "HL7 FHIR R5 Encounter",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from encounters, coding abstracts, coded episodes, invoices, claims, denials, coding audits, documentation queries, coverage checks, diagnostic and discharge reports)",
+ "taxonomy_lineage": "DP028, DP295, DP305, DP311, DP314, DP302, DP309, DP303, DP185, DP121, DP047, DP299, DP118, DP022, DP293, DP006, DP008 -> DP317 -> coding and billing teams and the coding assistant agent (no downstream product yet); also read by DP316",
+ "sectors": [
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that takes every billable episode discharged with no valid final invoice, or reopened by a coding denial or audit change, sets its stage and main hold from abstracts, coded versions, invoices, claims, denials, audits, queries, coverage checks and reports, values it and ranks each hospital's queue.",
+ "consumes": [
+  [
+   "DP295",
+   "Coding abstracts in the encoder: an IN_PROGRESS or REOPENED abstract for the index encounter marks coding under way."
+  ],
+  [
+   "DP311",
+   "Invoices and credit notes per coded episode: a valid final CASE invoice takes the episode off the queue, a credit note after a denial or audit puts it back."
+  ],
+  [
+   "DP314",
+   "Claim submissions, linking each open denial to the invoice and coded episode it reopens."
+  ],
+  [
+   "DP309",
+   "Internal coding audit findings awaiting recoding (CHANGE_PENDING): a pre-bill finding holds the episode, a post-bill one reopens it."
+  ],
+  [
+   "DP303",
+   "Documentation queries on the episode, matched on its index encounter_id, counted while UNANSWERED and setting the OPEN_DOCUMENTATION_QUERY hold."
+  ],
+  [
+   "DP185",
+   "Diagnostic reports on the episode's encounters that are not yet final, setting the PENDING_RESULTS hold."
+  ],
+  [
+   "DP121",
+   "Hospital discharge reports: a stay with no FINAL or AMENDED report sets the MISSING_DISCHARGE_SUMMARY hold."
+  ],
+  [
+   "DP047",
+   "Inpatient stays, which tie each discharge report to the index encounter."
+  ],
+  [
+   "DP118",
+   "Active, confirmed problem-list conditions of the patient, compared with the latest coded version."
+  ],
+  [
+   "DP022",
+   "Segment labels in force: conditions recorded only in labelled segments are left out of the uncoded-condition count, with no marker."
+  ],
+  [
+   "DP293",
+   "The hospital's case-based funder contract in force at discharge, whose base rate prices the estimated value."
+  ],
+  [
+   "DP299",
+   "Coverage checks for the index encounter: when the latest answered check reported no cover in force, the item is held as ENTITLEMENT_NOT_VALID until the debtor is resolved."
+  ],
+  [
+   "DP297",
+   "Entitlement documents captured for a foreign-insured patient at the index encounter (encounter_id, document_type, valid_from, valid_to, image_captured_flag): a document missing, not valid on the dates of care or with no copy held sets the ENTITLEMENT_NOT_VALID hold."
+  ]
+ ],
+ "unique": [
+  "worklist_item_id",
+  "encounter_id",
+  "snapshot_date"
+ ],
+ "partition_by": [
+  "snapshot_date"
+ ],
+ "columns": [
+  {
+   "name": "worklist_item_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CBW-[0-9]{8}-[0-9]{11}$",
+   "desc": "Key of one episode's item on one snapshot: CBW-, the snapshot date as yyyymmdd and the 11 digits of encounter_id, derived from the natural key",
+   "bd": "The reference a coder or billing officer records against a query, hold or rebill, so each action traces to the day's queue that asked for it.",
+   "example": "CBW-20261124-20261030417",
+   "syn": "worklist item; queue item id"
+  },
+  {
+   "name": "snapshot_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar date of the daily worklist build the item belongs to; the time dimension and the partition key",
+   "bd": "Each day's queue is one snapshot: backlog size and age are read on one date, and the trend across dates shows whether the backlog is being cleared.",
+   "example": "2026-11-24",
+   "syn": "worklist date; snapshot; as of date"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the index admission the billable episode starts with; readmissions merged into the episode stay on this item",
+   "bd": "The case number coders open in the coding system; one item per billable episode, so merged stays are coded and billed once.",
+   "example": "EN-20261030417",
+   "syn": "index admission; case number; hospital case"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital that discharged the patient and bills the episode (DP028 service_provider_organisation_id)",
+   "bd": "Routes the item to that hospital's coding and billing team and compares backlogs across the six hospitals.",
+   "example": "ORG-000147",
+   "syn": "hospital; billing site"
+  },
+  {
+   "name": "coding_team_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^[A-Z0-9]{4}$",
+   "desc": "Code of the coding team whose queue holds the item in the coding workbench: four characters, A to Z and 0 to 9, as DP305 and DP316 hold it",
+   "bd": "Gives every uncoded episode a team, so the month-end coding backlog in the coding scorecard (DP316) is counted per team.",
+   "example": "CT01",
+   "syn": "coding team; coding queue"
+  },
+  {
+   "name": "specialty_id",
+   "type": "STRING",
+   "fk": "DP008.specialty_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty responsible for the index encounter at discharge (DP028); health data on an episode row",
+   "bd": "Routes the item to coders who know that specialty's rules and documentation; agents never see it per item, only counts by hospital.",
+   "example": "SPC-0110",
+   "syn": "discharging specialty; service line"
+  },
+  {
+   "name": "coded_episode_id",
+   "type": "STRING",
+   "fk": "DP305.coded_episode_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Coded Episode and DRG Register (DP305) key of the episode's latest final coded version; null until the first final coding",
+   "bd": "Shows which coding a bill would carry, or which version a denial or audit reopened, so a rebill is built on the version being corrected.",
+   "example": "CE-0004418721",
+   "syn": "coded episode; coding version",
+   "regex": "^CE-[0-9]{10}$"
+  },
+  {
+   "name": "denial_id",
+   "type": "STRING",
+   "fk": "DP302.denial_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^DEN-[0-9]{10}$",
+   "desc": "Claim Denial and Rework Register (DP302) key of the open coding or documentation denial that reopened the episode; null otherwise",
+   "bd": "Links a reopened episode to the payer's denial and its correction deadline, so coding rework is finished before the appeal window closes.",
+   "example": "DEN-0000418772",
+   "syn": "denial; rejected claim"
+  },
+  {
+   "name": "discharged_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the patient left hospital at the end of the billable episode (DP028 actual_end_at of its last stay)",
+   "bd": "Starts the discharge-to-bill clock: the coding target, the item's age and the date income could first be billed all count from it.",
+   "example": "2026-11-04T11:40:00Z",
+   "syn": "discharge time; discharged at"
+  },
+  {
+   "name": "days_since_discharge",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Days since discharge cannot be negative",
+   "desc": "Local calendar days from the discharge date to the snapshot date",
+   "bd": "The age of the item; the median age and the count past the local coding target (a parameter, such as five days) are the backlog's headline measures.",
+   "example": "20",
+   "syn": "item age; days unbilled; DNFB days"
+  },
+  {
+   "name": "worklist_stage",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NOT_STARTED",
+    "IN_PROGRESS",
+    "CODED_NOT_BILLED",
+    "REBILL_REWORK"
+   ],
+   "desc": "Where the episode stands at the snapshot, from the coding abstract (DP295), final coded versions (DP305), invoices (DP311), denials (DP302) and audits (DP309); a list this product owns",
+   "bd": "NOT_STARTED: no abstract opened; IN_PROGRESS: coding under way; CODED_NOT_BILLED: final coding, no final invoice; REBILL_REWORK: billed, reopened by a coding denial or an audit change.",
+   "example": "IN_PROGRESS",
+   "syn": "coding stage; queue stage"
+  },
+  {
+   "name": "hold_reason",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MISSING_DISCHARGE_SUMMARY",
+    "PENDING_RESULTS",
+    "OPEN_DOCUMENTATION_QUERY",
+    "CODING_AUDIT_PENDING",
+    "ENTITLEMENT_NOT_VALID"
+   ],
+   "desc": "Main block, first that applies in list order; null if none: no final discharge report (DP121), reports not final (DP185), open query (DP303), pre-bill audit change (DP309), no cover in latest check (DP299)",
+   "bd": "Names who must act: clinicians for a missing summary or open query, the laboratory or radiology for pending results, coders for an audit change, patient administration to resolve the debtor.",
+   "example": "OPEN_DOCUMENTATION_QUERY",
+   "syn": "hold; blocking reason"
+  },
+  {
+   "name": "open_query_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Documentation queries (DP303) raised on the episode and not answered or withdrawn at the snapshot",
+   "bd": "Shows which clinicians owe answers before coding can finish; old open queries are escalated through the clinical director.",
+   "example": "1",
+   "syn": "open queries; unanswered queries"
+  },
+  {
+   "name": "pending_report_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Diagnostic reports (DP185) on the episode's encounters still REGISTERED, PARTIAL or PRELIMINARY at the snapshot",
+   "bd": "A histology or culture result still pending can change the principal diagnosis, so the item waits rather than being coded twice.",
+   "example": "0",
+   "syn": "pending results; reports awaited"
+  },
+  {
+   "name": "uncoded_problem_list_condition_count",
+   "type": "INTEGER",
+   "sens": "phi",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Active, confirmed problem-list conditions of the patient (DP118) that the latest coded version does not carry; null before final coding; conditions recorded only in DP022-labelled segments are left out",
+   "bd": "A prompt to check documented comorbidities the coding may have missed; a coder confirms each against the record and never codes from the list alone.",
+   "example": "2",
+   "syn": "uncoded conditions; possible missed comorbidities"
+  },
+  {
+   "name": "estimated_value_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An estimated value cannot be negative",
+   "desc": "Expected case income in euro: the latest grouping's effective weight (DP305) times the case base rate of the funder contract (DP293); uncoded items use the hospital and specialty's 12-month mean weight",
+   "bd": "Puts a price on each delayed item, so coders work the largest held income first and the discharged-not-final-billed value is reported in euro.",
+   "example": "6417.20",
+   "syn": "unbilled value; expected income; DNFB value"
+  },
+  {
+   "name": "priority_rank",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "Ranks start at 1",
+   "desc": "Rank of the item in its hospital's queue on the snapshot (1 = work first), by estimated value, age and any denial deadline; ties broken by discharge time",
+   "bd": "The order the queue is shown to coders and the agent in, so the next item worked is the one whose delay costs most.",
+   "example": "14",
+   "syn": "work order; queue position"
+  }
+ ],
+ "measures": [
+  {
+   "name": "item_count",
+   "agg": "count_distinct",
+   "expr": "worklist_item_id",
+   "desc": "Count of distinct worklist items; read one snapshot_date at a time."
+  },
+  {
+   "name": "unbilled_value_eur",
+   "agg": "sum",
+   "expr": "estimated_value_eur",
+   "non_additive": true,
+   "desc": "Estimated income of the selected items at one snapshot, in euro; a stock, never added across dates."
+  },
+  {
+   "name": "median_days_since_discharge",
+   "agg": "median",
+   "expr": "days_since_discharge",
+   "desc": "Median age in days of the selected items on one snapshot, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "held_items",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "hold_reason IS NOT NULL",
+   "desc": "Items blocked by a missing summary, pending results, an open query, an audit change or an entitlement gap."
+  },
+  {
+   "name": "held_item_share",
+   "type": "ratio",
+   "numerator": "held_items",
+   "denominator": "item_count",
+   "desc": "Share of the day's queue that cannot move until someone outside coding acts, by hospital or hold reason."
+  },
+  {
+   "name": "held_unbilled_value_eur",
+   "type": "simple",
+   "measure": "unbilled_value_eur",
+   "filter": "hold_reason IS NOT NULL",
+   "desc": "Estimated income held by a block on the snapshot, the value clinicians and administrators can release by acting."
+  },
+  {
+   "name": "coded_not_billed_items",
+   "type": "simple",
+   "measure": "item_count",
+   "filter": "worklist_stage = 'CODED_NOT_BILLED'",
+   "desc": "Items with final coding but no final invoice yet: delay that sits in billing, not in coding."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "coding_and_billing_worklist_agent_view_key_derived",
+   "type": "accuracy",
+   "selector": "worklist_item_id,snapshot_date,encounter_id,priority_rank,organisation_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "worklist_item_id equals CBW- plus snapshot_date as yyyymmdd, a hyphen and the 11 digits of encounter_id; each encounter appears once per snapshot and priority_rank is unique within each organisation and snapshot."
+  },
+  {
+   "id": "coding_and_billing_worklist_agent_view_stage_fields_consistent",
+   "type": "accuracy",
+   "selector": "worklist_stage,coded_episode_id,denial_id,hold_reason,uncoded_problem_list_condition_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "coded_episode_id is set on CODED_NOT_BILLED and REBILL_REWORK items and null on NOT_STARTED ones; denial_id is set only on REBILL_REWORK items; the uncoded-condition count is null whenever coded_episode_id is null."
+  }
+ ],
+ "ai_instructions": "Read one snapshot_date at a time: items and values are stocks, never added across dates; the latest date is the current backlog. estimated_value_eur is an estimate until coding is final. specialty_id and the uncoded-condition count are health data: answer with counts, ages and values by hospital, stage and hold reason; never list or identify an episode or patient.",
+ "ai_questions": "How many discharged episodes are waiting for a final bill at each hospital on the latest snapshot, by worklist stage? | What estimated income is held by a missing discharge summary or an open documentation query on the latest snapshot? | What was the median number of days since discharge of items not yet coded at each hospital on each Monday this month?",
+ "ai_synonyms": "Coding Worklist; DNFB Worklist; Discharged Not Final Billed; Coding Backlog; Billing Queue",
+ "wide_reason": "Agent worklist of the coding and billing queue: 17 columns because the queue's coding team (coding_team_code, read by DP316 for the backlog per team) was added in R2 without removing any column a use case cites."
+}

@@ -1,0 +1,236 @@
+{
+ "ref": "DP329",
+ "name": "Cell Busy Hour Capacity Daily",
+ "layer": "silver",
+ "schema_name": "network_planning",
+ "table": "cell_busy_hour_capacity_daily",
+ "domain": "Network Planning, Spectrum and Investment",
+ "domain_code": "network_planning",
+ "subdomain": "Demand and Capacity Planning",
+ "capability": "daily busy-hour capacity and congestion per cell, under named thresholds",
+ "value_stream": "Resource",
+ "owner_team": "tc-network-planning",
+ "grain": "One row per cell per day, with busy-hour load and congestion measures",
+ "description": "Silver daily capacity view with one row per cell per day. It holds the busiest hour's physical resource block utilisation, connected users and user throughput, the count of congested hours under a named threshold profile, daily downlink volume, the 28-day volume change and an estimated number of weeks to sustained congestion. It is built nightly from hourly radio KPIs, so each day's congestion is reproducible and the upgrade ranking rests on the same thresholds every day.",
+ "business_value": "Without a daily busy-hour view, upgrades are ranked on averages that hide the evening peak, so customers in congested cells wait behind cells that only look busy on average.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "network-planners",
+  "noc-engineers",
+  "ai-agents"
+ ],
+ "standards": [
+  "3GPP TS 28.552 performance measurements and KPIs",
+  "TM Forum Information Framework (SID)"
+ ],
+ "upstream_systems": "Radio performance counters via the hourly radio KPI feed, with the cell register for identity and technology",
+ "taxonomy_lineage": "Radio performance management -> DP281, DP230 -> DP329 -> DP346 and the capacity plan; also read by DP333, DP344",
+ "sectors": [
+  "cross-industry"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that reads the previous day's hourly radio KPIs per cell, picks the busiest hour by physical resource block utilisation, counts the hours above the named load threshold and below the named throughput threshold, sums downlink volume, and compares it with the same day 28 days earlier to fit the weeks-to-exhaustion trend.",
+ "consumes": [
+  [
+   "DP281",
+   "Cell hourly radio KPIs: busy-hour load, users, throughput and volume for each cell and hour"
+  ]
+ ],
+ "unique": [
+  "cell_capacity_day_id",
+  "cell_id",
+  "capacity_date"
+ ],
+ "partition_by": [
+  "capacity_date"
+ ],
+ "columns": [
+  {
+   "name": "cell_capacity_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Key of one cell's busy-hour capacity record for one day: CCD, the cell identity and the date as eight digits",
+   "bd": "Gives each cell-day one record, so a restated day replaces its own row and congestion counts are not doubled.",
+   "example": "CCD-001-01-0012345-21-20261130",
+   "syn": "cell day key; capacity record id"
+  },
+  {
+   "name": "cell_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP230.cell_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Cell Register (DP230) key of the radio cell measured, from its 3GPP global cell identity",
+   "bd": "Ties busy-hour load to the cell that carries it, so upgrades are ranked on the cell, its band and its site.",
+   "example": "001-01-0012345-21",
+   "syn": "cell identity; CGI"
+  },
+  {
+   "name": "capacity_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar day the busy-hour load and volumes describe; the as-of date and the partition key",
+   "bd": "Dates each congestion reading so a capacity shortfall is seen on the day it happened, not in a monthly average that hides it.",
+   "example": "2026-11-30",
+   "syn": "capacity day; as of date"
+  },
+  {
+   "name": "busy_hour_start_ts",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Start in UTC of the busiest one-hour period of the day, chosen on physical resource block utilisation",
+   "bd": "Shows when the cell is at its peak, so planners size capacity for the peak and not for the daily average the cell carries.",
+   "example": "2026-11-30T19:00:00Z",
+   "syn": "busy hour start; peak hour"
+  },
+  {
+   "name": "busy_hour_prb_utilisation_pct",
+   "type": "DECIMAL(5,2)",
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "percent must lie between 0 and 100",
+   "desc": "Average downlink physical resource block utilisation in the busy hour, the share of radio resource in use, from the cell's performance counters",
+   "bd": "The main congestion signal: a cell running near full radio resource in its busy hour cannot take more users without an upgrade.",
+   "example": "78.40",
+   "syn": "PRB load; busy hour utilisation"
+  },
+  {
+   "name": "busy_hour_connected_users",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a user count cannot be negative",
+   "desc": "Average number of connected users in the cell during the busy hour, from the radio connection counters",
+   "bd": "Shows how many customers share the cell at peak, the input for deciding whether to add a carrier or split the cell.",
+   "example": "212",
+   "syn": "busy hour users; connected users"
+  },
+  {
+   "name": "busy_hour_user_dl_throughput_mbps",
+   "type": "DECIMAL(9,2)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "throughput cannot be negative",
+   "desc": "Average downlink throughput per user in the busy hour in Mbit/s, computed from the cell's delivered volume and user time",
+   "bd": "Shows the service customers get at peak; a cell that stays above the throughput threshold is fine even when its load is high.",
+   "example": "24.80",
+   "syn": "user throughput; busy hour speed"
+  },
+  {
+   "name": "congested_hours_count",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "a day has 24 hours",
+   "desc": "Number of hours in the day above the load threshold and below the throughput threshold of congestion_threshold_profile",
+   "bd": "Counts how long the cell was congested that day, so a single brief spike is not treated as a capacity problem.",
+   "example": "3",
+   "syn": "congested hours; congestion hours"
+  },
+  {
+   "name": "congestion_threshold_profile",
+   "type": "STRING",
+   "sens": "internal",
+   "dim": true,
+   "desc": "Name of the load and throughput thresholds applied to count congested hours, so each day's count can be reproduced",
+   "bd": "Makes congestion comparable over time: days are compared only under the same profile, so a changed threshold is not read as a change in the network.",
+   "example": "PRB_80_TPUT_5MBPS",
+   "syn": "threshold profile; congestion rule"
+  },
+  {
+   "name": "dl_volume_bytes",
+   "type": "BIGINT",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "volume cannot be negative",
+   "desc": "Downlink data the cell carried in the day, in bytes: the sum of the hourly dl_volume_bytes of the Cell Hourly Radio KPI (DP281)",
+   "bd": "Gives the traffic base for growth and for the cost of extra capacity per gigabyte served; a flow that adds across cells and days.",
+   "example": "1840550000000",
+   "syn": "daily downlink volume; DL bytes"
+  },
+  {
+   "name": "dl_volume_change_28d_ratio",
+   "type": "DECIMAL(7,4)",
+   "sens": "internal",
+   "desc": "Relative change in the cell's daily downlink volume against the same day 28 days earlier, as a fraction where 0.12 means 12 percent growth",
+   "bd": "Shows how fast a cell's demand is growing; a steep rise brings forward an upgrade the capacity plan has deferred.",
+   "example": "0.1200",
+   "syn": "28-day growth; volume growth"
+  },
+  {
+   "name": "weeks_to_exhaustion_est",
+   "type": "DECIMAL(6,1)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "weeks cannot be negative",
+   "desc": "Estimated weeks until the cell reaches sustained congestion at its current growth, from a linear trend over 28 days; null when growth is flat or falling",
+   "bd": "Turns growth into a date: planners see which cells must be upgraded in the coming quarter rather than in the next budget cycle.",
+   "example": "11.5",
+   "syn": "weeks to congestion; exhaustion estimate"
+  }
+ ],
+ "measures": [
+  {
+   "name": "cell_day_count",
+   "agg": "count_distinct",
+   "expr": "cell_capacity_day_id",
+   "desc": "Count of distinct cell-day records in the period selected; each cell counts once per day."
+  },
+  {
+   "name": "congested_hours_sum",
+   "agg": "sum",
+   "expr": "congested_hours_count",
+   "desc": "Sum of congested hours across the cell-days selected, in cell-hours; hours add across cells and days."
+  },
+  {
+   "name": "busy_hour_prb_utilisation_avg",
+   "agg": "avg",
+   "expr": "busy_hour_prb_utilisation_pct",
+   "desc": "Average busy-hour PRB utilisation across the cell-days selected, in percent; a percentage is averaged, never summed."
+  },
+  {
+   "name": "dl_volume_bytes_total",
+   "agg": "sum",
+   "expr": "dl_volume_bytes",
+   "desc": "Total downlink bytes carried across the cell-days selected; a flow that adds across cells and days."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "congested_cell_day_count",
+   "desc": "Cell-days with at least one congested hour under the threshold profile in use.",
+   "type": "simple",
+   "measure": "cell_day_count",
+   "filter": "congested_hours_count > 0"
+  },
+  {
+   "name": "severe_congestion_cell_day_count",
+   "desc": "Cell-days whose busy hour reached 80 percent or more PRB utilisation, the level at which upgrades are ranked first.",
+   "type": "simple",
+   "measure": "cell_day_count",
+   "filter": "busy_hour_prb_utilisation_pct >= 80"
+  },
+  {
+   "name": "congested_cell_day_share",
+   "desc": "Share of cell-days with at least one congested hour.",
+   "type": "ratio",
+   "numerator": "congested_cell_day_count",
+   "denominator": "cell_day_count"
+  }
+ ],
+ "ai_instructions": "One row per cell per day. Count cell-days with count distinct cell_capacity_day_id. Never sum busy_hour_prb_utilisation_pct, busy_hour_user_dl_throughput_mbps or dl_volume_change_28d_ratio; average them across cells only when the question needs it and say so. Compare congested_hours_count only between days that share a congestion_threshold_profile. The row holds radio performance of cells: it carries no subscriber, location or line data.",
+ "ai_questions": "Which cells had congestion in more than three hours on the busiest day of the last 28 days? | How many cell-days in November 2026 reached 80 percent busy-hour PRB utilisation? | Which cells are estimated to reach sustained congestion within 12 weeks?",
+ "ai_synonyms": "Busy Hour Cell Capacity; Cell Congestion Daily; Radio Capacity Daily"
+}

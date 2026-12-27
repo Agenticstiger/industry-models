@@ -1,0 +1,711 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP314 | Air Cargo
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.warehouse-wms.air-acceptance.v1 -> Databricks Unity Catalog sl_silver.air_cargo.air_cargo_acceptance_record (Delta)
+# Lineage   : Warehouse and dimensioning events, DP312, DP399 -> DP314 -> DP195
+# Grain     : One row per house air waybill per acceptance at a group warehouse or handler, with declared and measured pieces, weight and volume
+# Standards : IATA ONE Record 3.3.0; IATA Resolution 672 (Multilateral e-AWB Agreement)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_air_cargo.air_cargo_acceptance_record_v1
+name: Air Cargo Acceptance Record
+description: 'Record of each acceptance of an air consignment at a group warehouse or handler: the house air waybill,
+  site and time, the pieces, gross weight and volume declared on the waybill set against those measured on arrival,
+  the chargeable weight declared and measured, the packaging and label check, and whether the figures disagree.
+  Built from warehouse and dimensioning events. Air is billed on chargeable weight, so the gaps show where the group
+  under-bills customers.'
+domain: Air Cargo
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- air-cargo
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp314
+  taxonomy-domain: air_cargo
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: sl-air
+  business-value: Without measured figures at acceptance, the gap between declared and measured weight and volume
+    is never seen, so the group bills customers on declared weight and misses freight on under-declared consignments,
+    a leakage the forwarding desk cannot size.
+  grain: One row per house air waybill per acceptance at a group warehouse or handler, with declared and measured
+    pieces, weight and volume
+  consumers: forwarding-operators, freight-auditors, air-cargo-operators
+  generated-by: industry-models
+  standards: IATA ONE Record 3.3.0; IATA Resolution 672 (Multilateral e-AWB Agreement)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-air
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-air'
+    oncall: sl-air-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Air Cargo
+    subdomain: Air Waybills, Acceptance and ULDs
+    businessCapability: declared against measured pieces and weight at air cargo acceptance
+    valueStream: Operations
+exposes:
+- exposeId: air_cargo_acceptance_record
+  title: Air Cargo Acceptance Record
+  description: 'Without measured figures at acceptance, the gap between declared and measured weight and volume
+    is never seen, so the group bills customers on declared weight and misses freight on under-declared consignments,
+    a leakage the forwarding desk cannot size. Grain: One row per house air waybill per acceptance at a group warehouse
+    or handler, with declared and measured pieces, weight and volume'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - air-cargo
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: air_cargo
+      table: air_cargo_acceptance_record
+      region: eu-central-1
+      partitionBy: &id001
+      - accepted_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: air_acceptance_id
+      type: STRING
+      required: true
+      description: Group surrogate for one acceptance of one house air waybill at one site (AAC- and nine digits)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Air Acceptance ID
+      businessDefinition: The key a freight audit or a weight dispute points at for one acceptance, so a partial
+        acceptance at two sites is not merged.
+      validationRules:
+      - type: regex
+        constraint: ^AAC-[0-9]{9}$
+        message: Value must match pattern ^AAC-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: AAC-000412771
+        synonyms: acceptance key; air acceptance id; acceptance record
+    - name: air_waybill_id
+      type: STRING
+      required: true
+      description: House air waybill the consignment was accepted under, from the Air Waybill Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Air Waybill ID
+      businessDefinition: Ties the measured figures to the customer's consignment, so the chargeable weight difference
+        is billed to the right job.
+      tags:
+      - foreign-key
+      labels:
+        example: AWB-0000412771
+        synonyms: waybill id; AWB key
+        references: silver.sl_air_cargo.air_waybill_register_v1.air_waybill_id
+    - name: site_location_id
+      type: STRING
+      required: true
+      description: Group warehouse or handler station where the consignment was accepted, a Location Register row
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Site Location ID
+      businessDefinition: Names the site accountable for the measurement, so a site whose scales run heavy or light
+        is found.
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: LOC-000233
+        synonyms: acceptance site; acceptance station
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: accepted_at
+      type: TIMESTAMP
+      required: true
+      description: Time in UTC the consignment was accepted and measured at the site; the partition key
+      sensitivity: internal
+      businessName: Accepted At
+      businessDefinition: Places the measurement in the period its billing and its pre-loading filing are reported
+        in.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-07T11:20:00Z'
+        synonyms: acceptance time; measured at
+    - name: declared_pieces
+      type: INTEGER
+      required: true
+      description: Number of pieces declared on the waybill for the consignment
+      sensitivity: internal
+      businessName: Declared Pieces
+      businessDefinition: The count the customer paid on; a difference from the measured count is a refusal reason
+        or a claim.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Declared pieces cannot be negative
+      labels:
+        example: '12'
+        synonyms: declared packages; declared count
+    - name: measured_pieces
+      type: INTEGER
+      required: true
+      description: Number of pieces counted at acceptance
+      sensitivity: internal
+      businessName: Measured Pieces
+      businessDefinition: What was physically tendered; the figure the pre-loading filing and the airline manifest
+        must match.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Measured pieces cannot be negative
+      labels:
+        example: '12'
+        synonyms: counted pieces; counted packages
+    - name: declared_weight_kg
+      type: DECIMAL(18,3)
+      required: true
+      description: Gross weight in kilograms declared on the waybill for the consignment
+      sensitivity: internal
+      businessName: Declared Weight Kg
+      businessDefinition: The weight the customer declared, which the group compares with what the scale shows at
+        the door.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Declared weight cannot be negative
+      labels:
+        example: '846.500'
+        synonyms: declared gross weight; declared kg
+    - name: measured_weight_kg
+      type: DECIMAL(18,3)
+      required: true
+      description: Gross weight in kilograms measured on the site's scale at acceptance
+      sensitivity: internal
+      businessName: Measured Weight Kg
+      businessDefinition: The physical mass the aircraft loads and the emissions ledger use; a gap to declared weight
+        is what the audit checks.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Measured weight cannot be negative
+      labels:
+        example: '851.000'
+        synonyms: measured gross weight; scale kg
+    - name: measured_volume_m3
+      type: DECIMAL(18,3)
+      required: false
+      description: Volume in cubic metres measured by the dimensioner at acceptance; null where the site has no
+        dimensioner
+      sensitivity: internal
+      businessName: Measured Volume M3
+      businessDefinition: Drives volumetric weight for light, bulky cargo; a measured volume above the declared
+        one usually means under-billed freight.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Measured volume cannot be negative
+      labels:
+        example: '6.720'
+        synonyms: measured cubic metres; dimensioned volume
+    - name: declared_chargeable_weight_kg
+      type: DECIMAL(18,3)
+      required: true
+      description: Chargeable weight in kilograms on the waybill, the greater of declared gross and declared volumetric
+        weight
+      sensitivity: internal
+      businessName: Declared Chargeable Weight Kg
+      businessDefinition: The weight the customer was quoted and billed on; the figure the measured chargeable weight
+        is set against.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Declared chargeable weight cannot be negative
+      labels:
+        example: '1120.000'
+        synonyms: declared rated weight; declared billable weight
+    - name: measured_chargeable_weight_kg
+      type: DECIMAL(18,3)
+      required: true
+      description: Chargeable weight in kilograms measured at acceptance, the greater of measured gross and measured
+        volumetric weight
+      sensitivity: internal
+      businessName: Measured Chargeable Weight Kg
+      businessDefinition: The weight the freight should really be billed on; any gap to the declared figure is money
+        the group has to recover or refund.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Chargeable weight cannot be negative
+      labels:
+        example: '1134.000'
+        synonyms: measured chargeable weight; actual pay weight; dimensioned chargeable kg
+    - name: packaging_and_label_check
+      type: STRING
+      required: true
+      description: 'Result of the packaging and label check at acceptance: PASSED, FAILED or NOT_CHECKED where the
+        site did not check'
+      sensitivity: internal
+      businessName: Packaging And Label Check
+      businessDefinition: A failed check means the consignment is not ready to load; a not-checked one is a gap
+        the site must close.
+      validationRules:
+      - type: enum
+        constraint: PASSED,FAILED,NOT_CHECKED
+        message: 'Value must be one of: PASSED, FAILED, NOT_CHECKED'
+      tags:
+      - dimension
+      labels:
+        example: PASSED
+        synonyms: packaging check; label check result
+    - name: discrepancy_flag
+      type: BOOLEAN
+      required: true
+      description: True when the measured pieces, weight or chargeable weight differ from the declared figures beyond
+        the group's tolerance
+      sensitivity: internal
+      businessName: Discrepancy Flag
+      businessDefinition: Flags consignments to bill, refuse or query before loading; the desk works its queue from
+        this flag.
+      labels:
+        example: 'false'
+        synonyms: discrepancy; weight difference flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: air_cargo_acceptance_record_key_unique
+        type: uniqueness
+        selector: air_acceptance_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (air_acceptance_id) must be unique per record.
+      - id: air_cargo_acceptance_record_required_complete
+        type: completeness
+        selector: air_waybill_id,site_location_id,accepted_at,declared_pieces,measured_pieces,declared_weight_kg,measured_weight_kg,declared_chargeable_weight_kg,measured_chargeable_weight_kg,packaging_and_label_check,discrepancy_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: air_cargo_acceptance_record_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: air_cargo_acceptance_record_air_acceptance_id_valid
+        type: valid_values
+        selector: air_acceptance_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AAC-[0-9]{9}$.
+      - id: air_cargo_acceptance_record_packaging_and_label_check_valid
+        type: valid_values
+        selector: packaging_and_label_check
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PASSED, FAILED, NOT_CHECKED.'
+      - id: air_cargo_acceptance_record_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: air_cargo_acceptance_record_air_waybill_id_ref
+        type: valid_values
+        selector: air_waybill_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null air_waybill_id must exist in Air Waybill Register (DP312).
+      - id: air_cargo_acceptance_record_site_location_id_ref
+        type: valid_values
+        selector: site_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null site_location_id must exist in Location Register (DP399).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-air
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-forwarding-operators
+      - group:sl-freight-auditors
+      - group:sl-air-cargo-operators
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-air_cargo-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Declared against measured pieces and weight at air cargo acceptance within the Air Cargo
+        domain only; outputs must respect the product's classification and sovereignty policy, and no customer-facing
+        generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: air_cargo_acceptance_record_semantic_model
+    description: 'Business semantics of Air Cargo Acceptance Record (DP314) for analysts, BI tools and AI agents.
+      Grain: One row per house air waybill per acceptance at a group warehouse or handler, with declared and measured
+      pieces, weight and volume Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: accepted_at
+    entities:
+    - name: air_acceptance_id
+      type: primary
+      expr: air_acceptance_id
+      description: Primary key. One row per house air waybill per acceptance at a group warehouse or handler, with
+        declared and measured pieces, weight and volume
+    - name: air_waybill_id
+      type: foreign
+      expr: air_waybill_id
+      description: References Air Waybill Register (DP312); joins to its primary entity of the same name. House
+        air waybill the consignment was accepted under, from the Air Waybill Register
+    - name: site_location_id
+      type: foreign
+      expr: site_location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Group warehouse
+        or handler station where the consignment was accepted, a Location Register row
+    dimensions:
+    - name: accepted_at
+      type: time
+      expr: accepted_at
+      description: Time in UTC the consignment was accepted and measured at the site; the partition key
+      typeParams:
+        timeGranularity: day
+    - name: packaging_and_label_check
+      type: categorical
+      expr: packaging_and_label_check
+      description: 'Result of the packaging and label check at acceptance: PASSED, FAILED or NOT_CHECKED where the
+        site did not check'
+    measures:
+    - name: acceptance_count
+      description: Count of distinct acceptances in the selection.
+      agg: count_distinct
+      expr: air_acceptance_id
+      createMetric: false
+      aggTimeDimension: accepted_at
+    - name: accepted_waybill_count
+      description: Count of distinct house air waybills accepted in the selection.
+      agg: count_distinct
+      expr: air_waybill_id
+      createMetric: false
+      aggTimeDimension: accepted_at
+    - name: declared_chargeable_total_kg
+      description: Declared chargeable kilograms across the selected acceptances.
+      agg: sum
+      expr: declared_chargeable_weight_kg
+      createMetric: false
+      aggTimeDimension: accepted_at
+    - name: measured_chargeable_total_kg
+      description: Measured chargeable kilograms across the selected acceptances.
+      agg: sum
+      expr: measured_chargeable_weight_kg
+      createMetric: false
+      aggTimeDimension: accepted_at
+    metrics:
+    - name: discrepancy_acceptance_count
+      description: Acceptances whose measured figures differ from the declared ones beyond tolerance.
+      type: simple
+      measure: acceptance_count
+      filter: discrepancy_flag = true
+      owner: sl-air
+    - name: discrepancy_share
+      description: Share of acceptances with a declared-versus-measured discrepancy; the desk's leakage indicator.
+      type: ratio
+      numerator: discrepancy_acceptance_count
+      denominator: acceptance_count
+      owner: sl-air
+    - name: measured_to_declared_chargeable_ratio
+      description: Measured chargeable kilograms over declared chargeable kilograms; above 1 means the consignments
+        are heavier or bulkier than declared.
+      type: ratio
+      numerator: measured_chargeable_total_kg
+      denominator: declared_chargeable_total_kg
+      owner: sl-air
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per house air waybill per acceptance at a group warehouse or handler, with declared and measured
+        pieces, weight and volume
+      ai-instructions: One row per acceptance of a house air waybill at a site; a waybill accepted in part at two
+        sites has two rows. Count acceptances with count distinct, and never add declared and measured weights as
+        if they were one consignment. Use the ratio of totals for leakage, never a sum of per-row ratios. Quote
+        totals by site, lane or customer group rather than one customer's waybill.
+      ai-example-questions: How much measured chargeable weight exceeded the declared chargeable weight at the group's
+        air acceptance sites in November 2026? | Which air waybills were accepted with a discrepancy flag this week
+        and have no master waybill yet? | What share of acceptances last quarter failed the packaging and label
+        check?
+      ai-synonyms: Air Acceptance Record; Air Dimensioning Record; Air Waybill Acceptance
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp314_air_cargo_acceptance_record.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-air-cargo-acceptance-record
+  description: Continuously lands sl.warehouse-wms.air-acceptance.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table sl_silver.air_cargo.air_cargo_acceptance_record on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - air_cargo_acceptance_record
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.warehouse-wms.air-acceptance.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/air_cargo/dlq/air_cargo_acceptance_record
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.warehouse-wms.air-acceptance.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-air-cargo-acceptance-record-v1
+consumes:
+- productId: silver.sl_air_cargo.air_waybill_register_v1
+  exposeId: air_waybill_register
+  versionConstraint: ^1.0.0
+  purpose: Column air_waybill_id is a foreign key into DP312, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: Column site_location_id is a foreign key into DP399, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: silver.sl_air_cargo.air_waybill_register_v1
+    exposeId: air_waybill_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Warehouse management and dimensioning events at group warehouses and handlers (streaming over
+      Redpanda), conformed to the Air Waybill Register (DP312) and the Location Register (DP399)
+    taxonomy-lineage: Warehouse and dimensioning events, DP312, DP399 -> DP314 -> DP195
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-air
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp314_air_cargo_acceptance_record.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp314_air_cargo_acceptance_record.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-forwarding-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-freight-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-air-cargo-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-air_cargo-pipeline
+    permissions:
+    - write
+    - insert
+    - update

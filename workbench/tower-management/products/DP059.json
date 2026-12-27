@@ -1,0 +1,334 @@
+{
+ "ref": "DP059",
+ "name": "Lease Renewal Radar",
+ "layer": "gold",
+ "schema_name": "real_estate",
+ "table": "lease_renewal_radar",
+ "domain": "Real Estate and Permitting",
+ "domain_code": "real_estate",
+ "subdomain": "Lease Administration",
+ "capability": "ground and rooftop lease renewal and termination deadline control",
+ "value_stream": "Site Rights Management",
+ "owner_team": "tm-real-estate",
+ "grain": "One row per ground lease per daily run that needs an action within its notice horizon, ranked by tenant revenue at risk.",
+ "description": "Daily worklist of the ground and rooftop leases needing a decision soon: the trigger (an option to exercise, a term ending without options, a landlord break window opening, or an expired lease held over), the last date to act, the tenancies and tenant revenue a lost lease would strand, permit dependency, lease status, a loss-risk score and the next best action. Built daily on Databricks from Ground Lease Position (DP056) for real estate and the renewal agent; option decisions feed IFRS 16 lease-term reassessment.",
+ "business_value": "An option that lapses or a landlord notice left unanswered can lose the land under a multi-tenant tower, forcing a relocation with new permits and tenant downtime; expiry counts alone never show which deadline comes next or what stands behind it.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "real-estate-managers",
+  "legal-counsel",
+  "commercial-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "IFRS 16 Leases"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP056, DP048, DP005, DP008, DP018, DP001 -> DP059 -> renewal agent and real-estate worklist",
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that selects from Ground Lease Position (DP056) every lease whose next deadline falls inside its trigger's horizon (longest for terms ending without options), dates landlord break rights from their clauses (DP048), adds active tenancies (DP005), permits conditioned on the lease (DP008), trailing tenant revenue (DP018) and site status (DP001), scores loss risk, marks each site's earliest-due lease and ranks leases by revenue at risk.",
+ "consumes": [
+  [
+   "DP056",
+   "Mastered current term, options remaining, next notice date, landlord termination right and lease_status (DISPUTED, EXPIRED) that set each lease's trigger, due date and dispute state."
+  ],
+  [
+   "DP048",
+   "LANDLORD_TERMINATION clauses not superseded: the date the landlord's break window opens and its notice days, which date the LANDLORD_TERMINATION trigger."
+  ],
+  [
+   "DP005",
+   "Active tenancies on each site: the tenants a lost lease would strand."
+  ],
+  [
+   "DP008",
+   "Permits that carry the lease's ground_lease_id, which fall away with the land right."
+  ],
+  [
+   "DP018",
+   "Trailing twelve months of tenant revenue per site, net of energy pass-through, for revenue at risk and the ranking."
+  ],
+  [
+   "DP001",
+   "Latest site_status, so held-over leases are raised only where the site is still on air and decommissioned sites drop out."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "renewal_action_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate key of the lease and run row, built as RRA-<ground_lease_id>-<yyyymmdd> from the run date",
+   "bd": "Reference for one lease on one day's worklist, quoted in the renewal agent's decision log and in case notes, so each action traces back to the evidence it was raised on.",
+   "example": "RRA-GL-IE-00042-01-20261119",
+   "syn": "radar item id; renewal case reference",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "run_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Date of the daily radar run that produced the row; the as-of date for days to action, revenue and rank",
+   "bd": "Each run is a complete worklist: the latest run is today's list of actions, and earlier runs show when a lease first appeared and how long it waited before someone acted.",
+   "example": "2026-11-19",
+   "syn": "as of date; radar run date"
+  },
+  {
+   "name": "ground_lease_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP056.ground_lease_id",
+   "sens": "internal",
+   "desc": "Ground or rooftop lease needing action, keyed as in Ground Lease Position (DP056) and Landlord Contracts (DP007)",
+   "bd": "The land right at stake; joins to the mastered position for landlord, term and options, and leaves the radar once an option is exercised or a new term is signed.",
+   "example": "GL-IE-00042-01",
+   "syn": "lease id; land lease",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site standing on the leased land or rooftop, from the Site Master (DP001)",
+   "bd": "Site whose tenancies, permits and revenue depend on the lease; a site with several leases has a row for each, but its revenue counts once (see site_first_due_flag).",
+   "example": "TWR-IE-00042",
+   "syn": "site code; tower id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "country_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "regex": "^[A-Z]{2}$",
+   "desc": "ISO 3166-1 alpha-2 country code of the site and lease, the partition the priority rank is computed within",
+   "bd": "Country whose lease law and landlord practice apply; the worklist is ranked within it and worked region by region.",
+   "example": "IE",
+   "syn": "country",
+   "semanticType": "country_code"
+  },
+  {
+   "name": "renewal_trigger",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "OPTION_NOTICE_DUE",
+    "EXPIRY_WITHOUT_OPTION",
+    "LANDLORD_TERMINATION",
+    "EXPIRED_HOLDOVER"
+   ],
+   "desc": "Contractual event that puts the lease on the radar, derived from DP056 terms and notice dates and DP048 break windows; the earliest-due one when several apply",
+   "bd": "What must be decided: serve a renewal option, agree a new term before expiry, deal with a landlord break right before its window opens, or regularise an expired lease while the tower still stands on it.",
+   "example": "OPTION_NOTICE_DUE",
+   "syn": "trigger; action type; lease event"
+  },
+  {
+   "name": "action_due_date",
+   "type": "DATE",
+   "req": true,
+   "desc": "Last contractual date to act: option notice deadline (DP056 next_notice_date), term expiry, or the date the landlord's break window opens (DP048); the past expiry for a held-over lease",
+   "bd": "Deadline the worklist runs on; missing it can lose an option or the land, so work is planned back from it, with more lead time where public bodies or several co-owners must sign.",
+   "example": "2028-12-31",
+   "syn": "notice deadline; due date; last safe date"
+  },
+  {
+   "name": "days_to_action",
+   "type": "INTEGER",
+   "req": true,
+   "desc": "Calendar days from run_date to action_due_date; negative once the date has passed, as for every held-over lease",
+   "bd": "Urgency at a glance and the filter behind 30, 90 and 180-day action lists; negative values are sites standing on land without a current term, on the landlord's tolerance.",
+   "example": "773",
+   "syn": "days left; time to deadline"
+  },
+  {
+   "name": "tenancy_count",
+   "type": "INTEGER",
+   "req": true,
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Active tenancies on the site at the run date, counted from Active Tenancy (DP005)",
+   "bd": "Tenants stranded if the land is lost; multi-tenant sites are defended first, while a site with no tenants may be better exited at expiry than renewed.",
+   "example": "2",
+   "syn": "tenants on site; tenancies at risk"
+  },
+  {
+   "name": "ltm_site_revenue_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Revenue cannot be negative",
+   "desc": "Tenant revenue of the site over the last twelve closed months in EUR, excluding energy pass-through, from Site Profitability (DP018)",
+   "bd": "Revenue at risk behind the lease and the impact side of the ranking: what the TowerCo stops earning if the site goes, which sets how high a renewal offer the lease justifies.",
+   "example": "17310.00",
+   "syn": "revenue at risk; trailing site revenue; LTM revenue"
+  },
+  {
+   "name": "site_first_due_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True on the row of the site's earliest-due lease in the run; false on the same site's other leases",
+   "bd": "Lets site revenue and tenancies be totalled once per site: filter on it whenever revenue at risk or tenancies are added up across leases.",
+   "example": "true",
+   "syn": "site lead row; site dedup flag"
+  },
+  {
+   "name": "permit_dependency_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when a permit in Compliance Permits (DP008) carries this ground_lease_id, meaning the permit is conditioned on the lease",
+   "bd": "Losing the lease would also void a building or land-use permit, so relocating means permitting a new site from scratch; such leases get legal attention earlier.",
+   "example": "true",
+   "syn": "permit tied to lease"
+  },
+  {
+   "name": "lease_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "ACTIVE",
+    "IN_RENEWAL",
+    "EXPIRED",
+    "DISPUTED",
+    "TERMINATED"
+   ],
+   "desc": "Lifecycle status of the lease in Ground Lease Position (DP056), on the code list of Landlord Contracts (DP007), at the run date",
+   "bd": "DISPUTED marks an open legal or payment dispute, which sends the renewal through counsel and raises the risk score; IN_RENEWAL shows talks under way and EXPIRED a held-over lease.",
+   "example": "ACTIVE",
+   "syn": "lease state; dispute status"
+  },
+  {
+   "name": "renewal_risk_score",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "range": ">= 0 AND <= 100",
+   "range_msg": "The score runs from 0 to 100",
+   "desc": "Loss-risk score from 0 to 100 built from the trigger, days to act, landlord termination rights, a DISPUTED lease status and permit dependency",
+   "bd": "How likely the land is to be lost if nothing is done, kept apart from revenue so likelihood and impact both show; high scores go to legal review. Never summed or averaged across leases.",
+   "example": "28.50",
+   "syn": "loss risk score; renewal risk"
+  },
+  {
+   "name": "priority_rank",
+   "type": "INTEGER",
+   "req": true,
+   "range": ">= 1",
+   "range_msg": "Ranks start at 1",
+   "desc": "Rank of the lease in this run by ltm_site_revenue_eur, highest first, ties broken by the earlier action_due_date",
+   "bd": "Order the real-estate team works the list in; rank 1 is the lease whose loss would cost most. Ranks restart in every run, so compare them only within one.",
+   "example": "14",
+   "syn": "priority; worklist rank"
+  },
+  {
+   "name": "recommended_action",
+   "type": "STRING",
+   "req": true,
+   "desc": "Next best action proposed by the run with its reason, such as the notice to serve, the offer to open or the legal step to take",
+   "bd": "Starting point for the case owner, not a decision: a manager confirms or changes it, and the outcome is logged in the AI Agent Decision Log (DP157) against this row's key.",
+   "example": "Serve option 1 exercise notice by 2028-12-31; 2 tenancies and the building permit depend on this lease",
+   "syn": "next best action; recommendation"
+  }
+ ],
+ "partition_by": [
+  "run_date"
+ ],
+ "measures": [
+  {
+   "name": "lease_count",
+   "agg": "count_distinct",
+   "expr": "ground_lease_id",
+   "desc": "Distinct leases on the radar in the selected run."
+  },
+  {
+   "name": "site_count",
+   "agg": "count_distinct",
+   "expr": "site_id",
+   "desc": "Distinct sites with at least one lease on the radar in the selected run."
+  },
+  {
+   "name": "tenancy_count",
+   "agg": "sum",
+   "expr": "tenancy_count",
+   "desc": "Active tenancies on the selected rows in one run; filter on site_first_due_flag to count each site once.",
+   "non_additive": true
+  },
+  {
+   "name": "ltm_site_revenue_eur",
+   "agg": "sum",
+   "expr": "ltm_site_revenue_eur",
+   "desc": "Trailing twelve-month tenant revenue in EUR behind the selected rows in one run; filter on site_first_due_flag to count each site once.",
+   "non_additive": true
+  }
+ ],
+ "metrics": [
+  {
+   "name": "actions_due_90d_count",
+   "type": "simple",
+   "measure": "lease_count",
+   "filter": "days_to_action <= 90",
+   "desc": "Leases whose action falls due within 90 days or is already overdue; the near-term renewal workload."
+  },
+  {
+   "name": "revenue_at_risk_90d_eur",
+   "type": "simple",
+   "measure": "ltm_site_revenue_eur",
+   "filter": "days_to_action <= 90 AND site_first_due_flag = true",
+   "desc": "Annual tenant revenue in EUR of sites whose earliest lease action falls due within 90 days or is overdue, each site counted once."
+  },
+  {
+   "name": "tenancies_at_risk_90d_count",
+   "type": "simple",
+   "measure": "tenancy_count",
+   "filter": "days_to_action <= 90 AND site_first_due_flag = true",
+   "desc": "Active tenancies on sites whose earliest lease action falls due within 90 days or is overdue, each site counted once."
+  },
+  {
+   "name": "holdover_lease_count",
+   "type": "simple",
+   "measure": "lease_count",
+   "filter": "renewal_trigger = 'EXPIRED_HOLDOVER'",
+   "desc": "Leases already past expiry with the site still on air; land held without a current term."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "lease_renewal_radar_first_due_flag",
+   "type": "accuracy",
+   "selector": "site_first_due_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Exactly one row per site and run_date carries site_first_due_flag = true, and it is the site's row with the earliest action_due_date."
+  },
+  {
+   "id": "lease_renewal_radar_run_volume",
+   "type": "anomaly_detection",
+   "selector": "renewal_action_id",
+   "window": "P30D",
+   "severity": "warn",
+   "description": "A run whose row count moves more than 20 percent from its 30-day average is held for review before agents read it; usually a broken DP056 feed."
+  }
+ ],
+ "ai_instructions": "Use only the latest run_date: each run is a complete worklist and a lease leaves it once resolved; never add rows across runs. Revenue and tenancies repeat on every lease of a multi-lease site, so total them only where site_first_due_flag = true. Recommendations are proposals for a manager. Never share revenue at risk or disputes with tenants or landlords.",
+ "ai_questions": "Which leases must be acted on within 90 days, and how much tenant revenue stands behind them? | Which held-over leases still carry active tenancies today? | Which leases with a landlord termination trigger also have a permit tied to the lease?",
+ "ai_synonyms": "Renewal Worklist; Lease Expiry Radar; Ground Lease Renewal Guard; Notice Deadline Tracker",
+ "sectors": [
+  "macro-towers",
+  "build-to-suit"
+ ]
+}

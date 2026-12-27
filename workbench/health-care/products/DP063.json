@@ -1,0 +1,406 @@
+{
+ "ref": "DP063",
+ "name": "Primary Care Access Daily Position",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "primary_care_access_daily_position",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Booking and Clinic Scheduling",
+ "capability": "daily demand, capacity and timeliness position of each primary care centre",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per primary care centre per day: requests received that day and what became of them, the day's slots, appointments and consultations, the registered list at the end of the day and the wait to the third next available doctor slot.",
+ "description": "Daily position of each primary care centre on demand, capacity and timeliness: registered list, requests received and the online share, urgent requests met the same day, requests closed with no care, slots offered, appointments booked and the share booked within 14 days, consultations and the GP share, and days to the third next available doctor slot. A nightly dbt model builds it from requests, slots, appointments, consultations and registrations; the primary care directorate compares centres on it.",
+ "business_value": "Without it the 70 centres count booked appointments, not requests, so unmet demand and same-day pressure stay invisible until patients turn up at the emergency department, and staff cannot be moved between centres on evidence.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "patient-administration",
+  "capacity-planners",
+  "workforce-planners",
+  "clinicians",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 MeasureReport",
+  "HL7 FHIR R5 Slot",
+  "HL7 FHIR R5 Appointment"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from primary care requests, slots, appointments, consultations and list registrations)",
+ "taxonomy_lineage": "DP006, DP013, DP026, DP027, DP041, DP109, DP361 -> DP063 -> primary care access reporting",
+ "sectors": [
+  "primary-care"
+ ],
+ "derived": true,
+ "build_schedule": "0 2 * * *",
+ "build_desc": "Nightly dbt model on Databricks that, per primary care centre and day, counts requests by channel, urgency and outcome, slots offered, appointments and those booked within 14 days, consultations by clinician role, and the registered list from registration events; it reads the slot book as at the start of the day and restates the last seven days so late outcomes land.",
+ "consumes": [
+  [
+   "DP041",
+   "Inbound requests with channel, received time, triage urgency, outcome and the version that set it, for the demand, same-day and unmet counts."
+  ],
+  [
+   "DP027",
+   "Bookable slots in the centre's sessions on the day and the free pre-bookable slots ahead of it, for capacity offered and the third next available slot."
+  ],
+  [
+   "DP026",
+   "Appointments at the centre on the day with their status and booking time (the first committed version), for bookings and the 14-day measure."
+  ],
+  [
+   "DP109",
+   "Consultations recorded in the primary care record on the day, with the consulting clinician, for activity and the GP share."
+  ],
+  [
+   "DP013",
+   "Registration, transfer and removal events, cumulated to the centre's registered list at the end of the day."
+  ],
+  [
+   "DP361",
+   "Profession of the clinician behind each slot and consultation, so the GP counts and the third next available read doctor slots only."
+  ]
+ ],
+ "unique": [
+  "access_position_id",
+  "organisation_id",
+  "position_date"
+ ],
+ "partition_by": [
+  "position_date"
+ ],
+ "columns": [
+  {
+   "name": "access_position_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one centre's daily position, built from the position date and the centre's organisation_id; owned by this product",
+   "bd": "One reference per centre and day, so a restated day replaces its own row and a centre manager and the directorate quote the same figures.",
+   "example": "PCA-20261123-ORG-000214",
+   "syn": "access position id; centre day key",
+   "regex": "^PCA-[0-9]{8}-ORG-[0-9]{6}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "position_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar day the position describes: requests received, slots, appointments and consultations dated that day",
+   "bd": "Lets the directorate compare Mondays with Mondays and see whether access improves week on week, rather than reading a monthly average.",
+   "example": "2026-11-23",
+   "syn": "position day; activity date"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "desc": "Primary care centre the position belongs to, from the Organisation Register",
+   "bd": "Names the centre accountable for its list's access, so pressure at one centre can be met with staff or sessions from a neighbouring one.",
+   "example": "ORG-000214",
+   "syn": "primary care centre; practice",
+   "regex": "^ORG-[0-9]{6}$",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "registered_patients_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Patients on the centre's list at the end of the day: DP013 gains (REGISTRATION, TRANSFER_IN) less losses (TRANSFER_OUT, DEREGISTRATION, LIST_REMOVAL) as at event_date",
+   "bd": "The denominator for demand and capacity per 1,000 registered patients, so centres of different sizes are compared fairly; a stock, read for one date.",
+   "example": "34120",
+   "syn": "list size; registered list",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "requests_received_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Requests for care received on the day (DP041 received_at) through any channel: online form, app message, telephone, walk-in or service handover",
+   "bd": "True demand on the centre, counted before anyone decides whether it gets an appointment; booked appointments alone hide what was turned away.",
+   "example": "612",
+   "syn": "requests; inbound demand",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "online_requests_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Of the day's requests, those received through an online form or an app message (DP041 request_channel ONLINE_FORM or APP_MESSAGE)",
+   "bd": "Tracks the shift to online access, which changes when requests arrive and how many navigators and clinicians must triage them.",
+   "example": "247",
+   "syn": "online requests; digital requests",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "urgent_requests_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Of the day's requests, those triaged as needing care that day (DP041 triage_urgency SAME_DAY or EMERGENCY)",
+   "bd": "Same-day pressure on the centre; a rising count with flat same-day capacity predicts overflow to urgent care and the emergency department.",
+   "example": "138",
+   "syn": "urgent requests; same-day need",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "urgent_handled_same_day_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Of the urgent requests received on the day, those given an outcome other than CLOSED_UNMET or WITHDRAWN on that same day",
+   "bd": "Shows whether the centre met urgent need on the day it arose, including emergencies redirected at once; the share is the first access measure reviewed each morning.",
+   "example": "131",
+   "syn": "urgent same-day handled; same-day response",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "requests_closed_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Of the day's requests, those with any outcome set in DP041 by the latest restatement; requests still open are not counted",
+   "bd": "The base the unmet share is taken over, as DP041 defines it, so a request still being triaged is never read as unmet or as met.",
+   "example": "598",
+   "syn": "requests with an outcome; closed requests",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "unmet_requests_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Of the day's requests, those closed with no care arranged (DP041 request_outcome CLOSED_UNMET), as known at the latest restatement",
+   "bd": "Unmet demand, the number booked-appointment counts never show; centres with a high share need capacity or triage changes before patients go elsewhere.",
+   "example": "29",
+   "syn": "unmet demand; requests closed without care",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "slots_offered_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Bookable slots in the centre's sessions on the day (status FREE, BUSY or BUSY_TENTATIVE in the Clinic Session and Slot Register), cancelled sessions excluded",
+   "bd": "Capacity offered on the day, set against requests to show whether the centre's sessions match its demand.",
+   "example": "540",
+   "syn": "slots offered; capacity",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "appointments_booked_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Appointments at the centre dated the day and not cancelled or entered in error: booked, arrived, fulfilled or no-show",
+   "bd": "Booked activity for the day, set against slots offered to show unused capacity, and the base for the share booked within 14 days.",
+   "example": "498",
+   "syn": "appointments; booked appointments",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "booked_within_14_days_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Of the day's appointments, those booked 14 days or less before they took place, from the appointment's first committed version",
+   "bd": "Timeliness of booked care; a falling share means patients wait weeks for a routine appointment even when same-day care looks fine.",
+   "example": "421",
+   "syn": "booked within two weeks; timely appointments",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "consultations_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "COMPLETED consultations in the primary care record started on the day, in any medium: in person, video, telephone, home visit or online message",
+   "bd": "Care actually delivered, including care given without an appointment, so activity is not understated where online triage resolves requests.",
+   "example": "577",
+   "syn": "consultations; contacts",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "gp_consultations_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Of the day's consultations, those held by a doctor (the consulting practitioner's DP361 profession_code DOCTOR)",
+   "bd": "Shows the role mix, so requests a nurse, pharmacist or allied health professional can meet are steered away from scarce GP time.",
+   "example": "301",
+   "syn": "GP consultations; doctor consultations",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative"
+  },
+  {
+   "name": "third_next_available_days",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Calendar days from the position date to the third next free pre-bookable doctor slot, read from the slot book as at the start of the day; null when no third slot is published",
+   "bd": "A standard measure of routine access that ignores chance cancellations; a centre whose figure climbs past two weeks needs more routine sessions.",
+   "example": "9",
+   "syn": "third next available; routine wait",
+   "range": ">= 0",
+   "range_msg": "Days cannot be negative"
+  }
+ ],
+ "measures": [
+  {
+   "name": "registered_patients",
+   "agg": "sum",
+   "expr": "registered_patients_count",
+   "non_additive": true,
+   "desc": "Registered patients across the selected centres at one date; a stock, never added across dates."
+  },
+  {
+   "name": "requests_received",
+   "agg": "sum",
+   "expr": "requests_received_count",
+   "desc": "Requests received in the selected centres and days; a flow that adds across both."
+  },
+  {
+   "name": "online_requests",
+   "agg": "sum",
+   "expr": "online_requests_count",
+   "desc": "Requests received online in the selected centres and days."
+  },
+  {
+   "name": "urgent_requests",
+   "agg": "sum",
+   "expr": "urgent_requests_count",
+   "desc": "Requests triaged as needing same-day care in the selected centres and days."
+  },
+  {
+   "name": "urgent_handled_same_day",
+   "agg": "sum",
+   "expr": "urgent_handled_same_day_count",
+   "desc": "Urgent requests given care on the day they arrived, in the selected centres and days."
+  },
+  {
+   "name": "unmet_requests",
+   "agg": "sum",
+   "expr": "unmet_requests_count",
+   "desc": "Requests closed with no care given, in the selected centres and days."
+  },
+  {
+   "name": "requests_closed",
+   "agg": "sum",
+   "expr": "requests_closed_count",
+   "desc": "Requests with an outcome set, in the selected centres and days; the base of the unmet share."
+  },
+  {
+   "name": "slots_offered",
+   "agg": "sum",
+   "expr": "slots_offered_count",
+   "desc": "Bookable slots offered in the selected centres and days."
+  },
+  {
+   "name": "appointments_booked",
+   "agg": "sum",
+   "expr": "appointments_booked_count",
+   "desc": "Appointments dated in the selected days, cancelled ones excluded."
+  },
+  {
+   "name": "booked_within_14_days",
+   "agg": "sum",
+   "expr": "booked_within_14_days_count",
+   "desc": "Appointments booked 14 days or less before they took place, in the selected centres and days."
+  },
+  {
+   "name": "consultations",
+   "agg": "sum",
+   "expr": "consultations_count",
+   "desc": "Consultations recorded in the selected centres and days."
+  },
+  {
+   "name": "gp_consultations",
+   "agg": "sum",
+   "expr": "gp_consultations_count",
+   "desc": "Consultations held by a doctor in the selected centres and days."
+  },
+  {
+   "name": "average_third_next_available_days",
+   "agg": "avg",
+   "expr": "third_next_available_days",
+   "desc": "Average days to the third next available doctor slot over the selected centres and days; never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unmet_request_share",
+   "type": "ratio",
+   "numerator": "unmet_requests",
+   "denominator": "requests_closed",
+   "desc": "Share of requests with an outcome that were closed with no care arranged: the unmet demand the access use case sets out to expose."
+  },
+  {
+   "name": "urgent_same_day_share",
+   "type": "ratio",
+   "numerator": "urgent_handled_same_day",
+   "denominator": "urgent_requests",
+   "desc": "Share of urgent requests given an appointment, consultation or advice on the day they arrived."
+  },
+  {
+   "name": "online_request_share",
+   "type": "ratio",
+   "numerator": "online_requests",
+   "denominator": "requests_received",
+   "desc": "Share of requests received through an online form or app message: the channel shift centres must staff for."
+  },
+  {
+   "name": "booked_within_14_days_share",
+   "type": "ratio",
+   "numerator": "booked_within_14_days",
+   "denominator": "appointments_booked",
+   "desc": "Share of appointments that took place 14 days or less after they were booked."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "primary_care_access_daily_position_request_subcounts_within_total",
+   "type": "accuracy",
+   "selector": "requests_received_count,requests_closed_count,online_requests_count,urgent_requests_count,unmet_requests_count,urgent_handled_same_day_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Online, urgent and closed requests never exceed requests received on the row, unmet requests never exceed closed requests, and urgent requests handled the same day never exceed urgent requests."
+  },
+  {
+   "id": "primary_care_access_daily_position_activity_subcounts_within_total",
+   "type": "accuracy",
+   "selector": "appointments_booked_count,booked_within_14_days_count,consultations_count,gp_consultations_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Appointments booked within 14 days never exceed appointments booked, and GP consultations never exceed consultations."
+  }
+ ],
+ "ai_instructions": "One row per centre per day. Request, slot, appointment and consultation counts add across days and centres; registered_patients_count is a stock, read for one date. Shares are ratios of summed counts (unmet over closed requests), never averages of daily rates; third_next_available_days is averaged, never summed. The last seven days are restated. Never attribute workload to a named clinician.",
+ "ai_questions": "Which centres had the highest share of requests closed with no care last week? | What share of urgent requests across all centres was handled the same day yesterday? | How has the share of requests received online changed month by month this year?",
+ "ai_synonyms": "GP Access Position; Primary Care Demand and Capacity; Practice Access Dashboard; General Practice Access Measures"
+}

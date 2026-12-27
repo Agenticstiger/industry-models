@@ -1,0 +1,712 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP041 | Voyage Operations and Performance
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_silver.voyage_operations.ais_hourly_vessel_aggregate (Delta)
+# Lineage   : Licensed AIS feed -> DP033 -> DP041 (with DP001, DP015, DP032) -> DP051, DP052, DP083
+# Grain     : One row per ship (MMSI, IMO number where known) per clock hour; natural key mmsi and hour_start; voyage_id nullable
+# Standards : ITU-R M.1371-5; SOLAS V/19 AIS
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_voyage_operations.ais_hourly_vessel_aggregate_v1
+name: AIS Hourly Vessel Aggregate
+description: 'The hourly roll-up of the AIS position stream: one row per ship per clock hour, with the position
+  messages received, mean speed over ground, distance covered, the last valid position and when it arrived, the
+  voyage in progress where one matches, and a coverage flag where the hour held too few messages to trust. The ETA
+  model and the sanctions AIS gap check read this view rather than raw messages, so silence shows as silence and
+  not as a smooth track. It is rebuilt each hour under the feed licence.'
+domain: Voyage Operations and Performance
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- voyage-operations
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp041
+  taxonomy-domain: voyage_operations
+  industry: shipping-logistics
+  layer: silver
+  criticality: medium
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P13M
+  owner-team: sl-voyage
+  business-value: Without one hourly view each model re-aggregates raw messages its own way, so an ETA rests on
+    silence and two teams report different speeds for the same ship in the same hour.
+  grain: One row per ship (MMSI, IMO number where known) per clock hour; natural key mmsi and hour_start; voyage_id
+    nullable
+  consumers: voyage-performance-analysts, vessel-operators, sanctions-compliance-officers, ai-agents
+  generated-by: industry-models
+  standards: ITU-R M.1371-5; SOLAS V/19 AIS
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-voyage
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-voyage'
+    oncall: sl-voyage-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Voyage Operations and Performance
+    subdomain: Positions, ETA, Speed and Routing
+    businessCapability: one hourly view of each ship's movement, with silent hours flagged
+    valueStream: Fleet
+exposes:
+- exposeId: ais_hourly_vessel_aggregate
+  title: AIS Hourly Vessel Aggregate
+  description: 'Without one hourly view each model re-aggregates raw messages its own way, so an ETA rests on silence
+    and two teams report different speeds for the same ship in the same hour. Grain: One row per ship (MMSI, IMO
+    number where known) per clock hour; natural key mmsi and hour_start; voyage_id nullable'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - voyage-operations
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P13M
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: voyage_operations
+      table: ais_hourly_vessel_aggregate
+      region: eu-central-1
+      partitionBy:
+      - hour_start
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: ais_vessel_hour_id
+      type: STRING
+      required: true
+      description: Group surrogate key for one ship in one clock hour, format AVH plus ten digits, assigned when
+        the hour row is first built.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ais Vessel Hour ID
+      businessDefinition: Lets a downstream record point at the exact ship hour it relies on, without copying the
+        position data.
+      validationRules:
+      - type: regex
+        constraint: ^AVH-[0-9]{10}$
+        message: Value must match pattern ^AVH-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: AVH-0041277104
+        synonyms: AIS hour id; ship hour key
+    - name: hour_start
+      type: TIMESTAMP
+      required: true
+      description: UTC start of the clock hour the row covers, on the hour; it counts messages received from this
+        instant up to the next hour.
+      sensitivity: internal
+      businessName: Hour Start
+      businessDefinition: The time every hourly question is asked on; a ship's messages are counted once, in the
+        hour they arrived.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-05T10:00:00Z'
+        synonyms: hour; hour beginning; period start
+    - name: mmsi
+      type: STRING
+      required: true
+      description: Nine-digit MMSI of the ship the hour belongs to, as the position messages carried it.
+      sensitivity: none
+      businessName: Mmsi
+      businessDefinition: Identifies the ship with hour_start; a ship that changed MMSI shows as two ships until
+        the Vessel Register links them.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{9}$
+        message: Value must match pattern ^[0-9]{9}$
+      labels:
+        example: '999001234'
+        synonyms: MMSI; radio identity
+    - name: imo_number
+      type: STRING
+      required: false
+      description: IMO number of the ship where any position message in the hour carried one; blank otherwise.
+      sensitivity: none
+      semanticType: identifier
+      businessName: Imo Number
+      businessDefinition: The permanent ship number, for matching the hour to the vessel's history and to screening
+        lists outside the group.
+      validationRules:
+      - type: regex
+        constraint: ^IMO[0-9]{7,8}$
+        message: Value must match pattern ^IMO[0-9]{7,8}$
+      labels:
+        example: IMO1000019
+        synonyms: IMO number; ship number
+    - name: vessel_id
+      type: STRING
+      required: false
+      description: Group vessel key, matched on the IMO number where a message carried one, else on the MMSI valid
+        at hour_start (DP015 history); blank for a ship outside the fleet
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: Ties the hour to a group ship for ETA and performance checks; blank hours are outside-fleet
+        traffic and are never read as fleet activity.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: group vessel key; ship key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: voyage_id
+      type: STRING
+      required: false
+      description: Voyage in progress at hour_start for the group ship, from the Voyage Register's commenced and
+        completed times; blank when none is in progress.
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Voyage ID
+      businessDefinition: Attributes the hour to the voyage it sailed, so voyage distance and anomaly checks use
+        the hours that belong to it.
+      tags:
+      - foreign-key
+      labels:
+        example: VOY-0004127
+        synonyms: voyage key; voyage in progress
+        references: bronze.sl_voyage_operations.voyage_register_v1.voyage_id
+    - name: position_count
+      type: INTEGER
+      required: true
+      description: Number of distinct AIS position messages received for the ship in the hour, with feed re-sends
+        removed.
+      sensitivity: none
+      businessName: Position Count
+      businessDefinition: 'The coverage evidence: a ship with few messages in an hour has a silent hour, and its
+        speed and distance are estimates.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A message count cannot be negative
+      labels:
+        example: '24'
+        synonyms: message count; positions in hour
+    - name: mean_speed_over_ground_kn
+      type: DECIMAL(5,2)
+      required: false
+      description: Mean of the speed over ground values reported in the hour, in knots; blank when no message in
+        the hour carried a speed.
+      sensitivity: none
+      businessName: Mean Speed Over Ground Kn
+      businessDefinition: How fast the ship moved in that hour; a mean, averaged across hours and never summed.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 102.2'
+        message: Mean speed cannot be negative; the transponder maximum is 102.2 knots
+      labels:
+        example: '11.85'
+        synonyms: mean SOG; average speed; hour speed
+    - name: distance_covered_nm
+      type: DECIMAL(8,2)
+      required: false
+      description: Nautical miles between successive valid positions from the ship's last position of the previous
+        hour to its last of this hour; blank when the hour held no valid position
+      sensitivity: none
+      businessName: Distance Covered Nm
+      businessDefinition: The sea distance covered in the hour, so hours add up to a passage without gaps; read
+        it with coverage_flag, since a silent hour under-counts it.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Distance cannot be negative
+      labels:
+        example: '11.62'
+        synonyms: distance sailed; hourly distance
+    - name: last_latitude_deg
+      type: DECIMAL(9,6)
+      required: false
+      description: Latitude of the last valid position received in the hour, WGS 84; blank when the hour had none.
+      sensitivity: none
+      businessName: Last Latitude Deg
+      businessDefinition: Where the ship was at the end of the hour, the starting point for the next hour's distance
+        and gap checks.
+      validationRules:
+      - type: range
+        constraint: '>= -90 AND <= 90'
+        message: Latitude must be between -90 and 90 degrees
+      labels:
+        example: '51.954412'
+        synonyms: last latitude; end latitude
+    - name: last_longitude_deg
+      type: DECIMAL(9,6)
+      required: false
+      description: Longitude of the last valid position received in the hour, WGS 84, east positive; blank when
+        the hour had none.
+      sensitivity: none
+      businessName: Last Longitude Deg
+      businessDefinition: Pairs with the last latitude to place the ship at the hour's end.
+      validationRules:
+      - type: range
+        constraint: '>= -180 AND <= 180'
+        message: Longitude must be between -180 and 180 degrees
+      labels:
+        example: '4.142310'
+        synonyms: last longitude; end longitude
+    - name: last_received_at
+      type: TIMESTAMP
+      required: false
+      description: UTC time the last valid position of the hour was received; blank when the hour had no valid position.
+      sensitivity: internal
+      businessName: Last Received At
+      businessDefinition: 'Answers when the group last heard from a ship: a stale last position with a fresh hour
+        is a warning, not a location.'
+      labels:
+        example: '2026-12-05T10:52:17Z'
+        synonyms: last position time; last heard at
+    - name: coverage_flag
+      type: BOOLEAN
+      required: true
+      description: True when the hour held fewer position messages than the minimum set as a build parameter, so
+        its speed and distance are estimates.
+      sensitivity: none
+      businessName: Coverage Flag
+      businessDefinition: 'Stops an ETA or gap check treating a silent hour as a fact: a flagged hour is missing
+        data, not evidence that the ship stopped.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: low coverage flag; silent hour flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: ais_hourly_vessel_aggregate_key_unique
+        type: uniqueness
+        selector: ais_vessel_hour_id,mmsi,hour_start
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (ais_vessel_hour_id, mmsi, hour_start) must be unique per record.
+      - id: ais_hourly_vessel_aggregate_required_complete
+        type: completeness
+        selector: hour_start,mmsi,position_count,coverage_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: ais_hourly_vessel_aggregate_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: ais_hourly_vessel_aggregate_ais_vessel_hour_id_valid
+        type: valid_values
+        selector: ais_vessel_hour_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AVH-[0-9]{10}$.
+      - id: ais_hourly_vessel_aggregate_mmsi_valid
+        type: valid_values
+        selector: mmsi
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{9}$.
+      - id: ais_hourly_vessel_aggregate_imo_number_valid
+        type: valid_values
+        selector: imo_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^IMO[0-9]{7,8}$.
+      - id: ais_hourly_vessel_aggregate_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: ais_hourly_vessel_aggregate_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      - id: ais_hourly_vessel_aggregate_voyage_id_ref
+        type: valid_values
+        selector: voyage_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null voyage_id must exist in Voyage Register (DP032).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-voyage
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-voyage-performance-analysts
+      - group:sl-vessel-operators
+      - group:sl-sanctions-compliance-officers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-voyage_operations-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: One hourly view of each ship's movement, with silent hours flagged within the Voyage Operations
+        and Performance domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: ais_hourly_vessel_aggregate_semantic_model
+    description: 'Business semantics of AIS Hourly Vessel Aggregate (DP041) for analysts, BI tools and AI agents.
+      Grain: One row per ship (MMSI, IMO number where known) per clock hour; natural key mmsi and hour_start; voyage_id
+      nullable Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: hour_start
+    entities:
+    - name: ais_vessel_hour_id
+      type: primary
+      expr: ais_vessel_hour_id
+      description: Primary key. One row per ship (MMSI, IMO number where known) per clock hour; natural key mmsi
+        and hour_start; voyage_id nullable
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Group vessel
+        key, matched on the IMO number where a message carried one, else on the MMSI valid at hour_start (DP015
+        history); blank for a ship outside the fleet
+    - name: voyage_id
+      type: foreign
+      expr: voyage_id
+      description: References Voyage Register (DP032); joins to its primary entity of the same name. Voyage in progress
+        at hour_start for the group ship, from the Voyage Register's commenced and completed times; blank when none
+        is in progress.
+    dimensions:
+    - name: hour_start
+      type: time
+      expr: hour_start
+      description: UTC start of the clock hour the row covers, on the hour; it counts messages received from this
+        instant up to the next hour.
+      typeParams:
+        timeGranularity: hour
+    - name: coverage_flag
+      type: categorical
+      expr: coverage_flag
+      description: True when the hour held fewer position messages than the minimum set as a build parameter, so
+        its speed and distance are estimates.
+    measures:
+    - name: ship_hour_count
+      description: Count of distinct ship hours in the selection; a ship sending in one hour is one ship hour.
+      agg: count_distinct
+      expr: ais_vessel_hour_id
+      createMetric: false
+      aggTimeDimension: hour_start
+    - name: message_volume_received
+      description: Position messages received across the selected ship hours, after feed re-sends are removed.
+      agg: sum
+      expr: position_count
+      createMetric: false
+      aggTimeDimension: hour_start
+    - name: distance_covered_total_nm
+      description: Sea distance covered across the selected ship hours, in nautical miles; read with coverage_flag.
+      agg: sum
+      expr: distance_covered_nm
+      createMetric: false
+      aggTimeDimension: hour_start
+    - name: mean_speed_avg_kn
+      description: Average of the hourly mean speeds across the selection, in knots; a mean, never summed.
+      agg: avg
+      expr: mean_speed_over_ground_kn
+      createMetric: false
+      aggTimeDimension: hour_start
+    metrics:
+    - name: group_ship_hour_count
+      description: Ship hours for group ships, in or out of coverage; the observed-fleet denominator.
+      type: simple
+      measure: ship_hour_count
+      filter: vessel_id IS NOT NULL
+      owner: sl-voyage
+    - name: silent_ship_hour_count
+      description: 'Ship hours flagged as silent: too few messages to trust the speed and distance in them.'
+      type: simple
+      measure: ship_hour_count
+      filter: coverage_flag = true
+      owner: sl-voyage
+    - name: silent_hour_share
+      description: Share of ship hours flagged silent; a rising share means the feed is losing coverage and ETA
+        is running on estimates.
+      type: ratio
+      numerator: silent_ship_hour_count
+      denominator: ship_hour_count
+      owner: sl-voyage
+    - name: group_distance_covered_nm
+      description: Sea distance covered by group ships in hours with full coverage, in nautical miles.
+      type: simple
+      measure: distance_covered_total_nm
+      filter: vessel_id IS NOT NULL AND coverage_flag = false
+      owner: sl-voyage
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per ship (MMSI, IMO number where known) per clock hour; natural key mmsi and hour_start; voyage_id
+        nullable
+      ai-instructions: 'One row per ship per clock hour; the business key is mmsi with hour_start. Sum message_volume_received
+        and distance_covered_total_nm; never sum mean speed. A coverage_flag true hour is silent: its speed and
+        distance are estimates, not facts. Use this hourly view, not raw positions, for ETA and gap questions.'
+      ai-example-questions: Which ships had low-coverage hours yesterday, and how many position messages did each
+        send? | What distance did each group ship cover in each hour of today? | How many distinct ships were observed
+        in the last 24 hours, group and outside the fleet?
+      ai-synonyms: AIS hourly view; hourly ship movement; hourly position aggregate
+  lifecycle:
+    state: preview
+    retention: P13M
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp041_ais_hourly_vessel_aggregate.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+consumes:
+- productId: bronze.sl_voyage_operations.ais_position_stream_v1
+  exposeId: ais_position_stream
+  versionConstraint: ^1.0.0
+  purpose: Position messages grouped into ship hours; the only source of counts, speeds and positions in the hour.
+  tags:
+  - derivation-input
+- productId: silver.sl_fleet_technical.vessel_identity_history_v1
+  exposeId: vessel_identity_history
+  versionConstraint: ^1.0.0
+  purpose: MMSI change events, so each hour is matched to the ship that held the MMSI at that time and a reflagged
+    ship keeps one vessel key.
+  tags:
+  - derivation-input
+- productId: bronze.sl_fleet_technical.vessel_register_v1
+  exposeId: vessel_register
+  versionConstraint: ^1.0.0
+  purpose: Column vessel_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.sl_voyage_operations.voyage_register_v1
+  exposeId: voyage_register
+  versionConstraint: ^1.0.0
+  purpose: Column voyage_id is a foreign key into DP032, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_voyage_operations.voyage_speed_profile_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_voyage_operations.eta_prediction_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_chartering_commercial.port_time_benchmark_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_voyage_operations.ais_position_stream_v1
+    exposeId: ais_position_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_fleet_technical.vessel_identity_history_v1
+    exposeId: vessel_identity_history
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_fleet_technical.vessel_register_v1
+    exposeId: vessel_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_voyage_operations.voyage_register_v1
+    exposeId: voyage_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived in the lakehouse from the AIS position stream (dbt, hourly), joined to the Vessel
+      Register, the Vessel Identity History and the Voyage Register
+    taxonomy-lineage: Licensed AIS feed -> DP033 -> DP041 (with DP001, DP015, DP032) -> DP051, DP052, DP083
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-voyage
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P13M
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp041_ais_hourly_vessel_aggregate.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp041_ais_hourly_vessel_aggregate.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-voyage-performance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-vessel-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-sanctions-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-voyage_operations-pipeline
+    permissions:
+    - write
+    - insert
+    - update

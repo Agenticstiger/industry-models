@@ -1,0 +1,402 @@
+{
+ "ref": "DP082",
+ "name": "VAT Determination Line",
+ "layer": "silver",
+ "schema_name": "tax",
+ "table": "vat_determination_line",
+ "domain": "Tax and E-invoicing",
+ "domain_code": "tax",
+ "subdomain": "VAT and Indirect Tax",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "line-level VAT determination tied to its document, evidence and posting",
+ "value_stream": "Tax Right, Reported Fast",
+ "owner_team": "fin-tax",
+ "grain": "One row per VAT determination on one document line: a customer or supplier invoice or credit note line, an import declaration item or a self-assessment, with the code, base and VAT settled for it; updated in place until the document posts, after which a correction is a credit note's own rows.",
+ "description": "Every VAT determination the group makes on a document line: the customer invoice, supplier invoice line, import or self-assessment it belongs to, the registration, code, rule, side and place of supply, base and VAT in document currency and VAT in euro (signed, credit notes negative), the VIES check relied on, how it was settled (engine, source system, accepted AI suggestion or override, and by whom) and the journal line it posted. Returns, audit files and ViDA reports start here (Council Directive 2006/112/EC).",
+ "business_value": "Without line-level determinations tied to the posting, returns cannot be traced to invoices, manual tax-code overrides and AI suggestions go unreviewed, and an intra-EU supply invoiced without VAT cannot show the VAT number check behind it.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "tax-teams",
+  "accounts-payable-teams",
+  "internal-auditors",
+  "external-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "tax-teams",
+  "internal-auditors"
+ ],
+ "standards": [
+  "Council Directive 2006/112/EC (VAT Directive)",
+  "EN 16931-1 (European e-invoice semantic model)",
+  "Council Directive (EU) 2025/516 (ViDA)",
+  "OECD Standard Audit File for Tax (SAF-T) 2.0"
+ ],
+ "topic": "fp.tax-engine.vat-determination.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Tax engine determination journal: every document line the engine taxed for industry billing, payables and the ERP, plus lines those systems taxed themselves and passed to it (merged hourly over Redpanda), conformed to the document lines, posted journal lines and VIES checks",
+ "taxonomy_lineage": "Tax engine determination journal, DP073, DP078, DP098, DP099, DP186, DP216 -> DP082 -> DP083, DP011, DP092, DP093, DP094; also read by DP091, DP206",
+ "consumes": [
+  [
+   "DP098",
+   "Supplier invoice headers: document type, buying entity and dates that set document_type_code and the declaring registration of supplier lines."
+  ]
+ ],
+ "wide_reason": "22 columns: one product covers every document type, so it carries the customer invoice, supplier line, import declaration and source line keys; returns need base and VAT in the document currency and group views VAT in euro; protection rule D6 needs the AI link, preparer and approver of every override.",
+ "partition_by": [
+  "tax_point_date"
+ ],
+ "columns": [
+  {
+   "name": "vat_determination_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^VDL-[0-9]{8}-[0-9]{10}$",
+   "desc": "Key of one determination minted by the tax engine: VDL-, the date of the line's first determination (yyyymmdd) and a ten-digit sequence of that day; kept when the line is re-determined before posting",
+   "bd": "The reference input VAT attribution, return lines, the return-to-ledger reconciliation and the posting link cite, so every VAT amount traces back to one decision on one line.",
+   "example": "VDL-20261106-0004127351",
+   "syn": "tax determination id; VAT line id"
+  },
+  {
+   "name": "document_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "CUSTOMER_INVOICE",
+    "CUSTOMER_CREDIT_NOTE",
+    "SUPPLIER_INVOICE",
+    "SUPPLIER_CREDIT_NOTE",
+    "IMPORT",
+    "SELF_ASSESSMENT"
+   ],
+   "desc": "Kind of document the line is on, a list this product owns: DP186 INVOICE and CORRECTIVE_INVOICE map to CUSTOMER_INVOICE, DP098 self-billed types to the SUPPLIER_ value of their kind",
+   "bd": "INVOICE rows carry positive amounts and CREDIT_NOTE rows negative ones, for customers and suppliers; IMPORT is import VAT on goods entering the EU; SELF_ASSESSMENT is VAT the group accounts for with no invoice.",
+   "example": "SUPPLIER_INVOICE",
+   "syn": "document type; source document kind"
+  },
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "fk": "DP186.invoice_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Customer Invoice Anchor (DP186) key of the industry bill or credit note the line is on, on CUSTOMER_ rows; null on other rows and on ERP sundry or intercompany invoices DP186 does not hold",
+   "bd": "Ties output VAT to the bill an industry issued, so VAT per invoice is checked against the gap between its net and gross totals, and billing's VAT against the ledger.",
+   "example": "INV-2026-11-004482117",
+   "syn": "customer invoice; bill"
+  },
+  {
+   "name": "supplier_invoice_line_id",
+   "type": "STRING",
+   "fk": "DP099.supplier_invoice_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Invoice Lines (DP099) key of the purchase line taxed, on SUPPLIER_ rows; null otherwise. Supplier, buying entity and invoice dates are read through it",
+   "bd": "Links input and reverse-charge VAT to the line charged, so attribution and recovery work line by line and the VAT on one line is never claimed twice.",
+   "example": "SINV-DE01-2026-000412735-0002",
+   "syn": "purchase invoice line; supplier invoice line"
+  },
+  {
+   "name": "import_declaration_line_id",
+   "type": "STRING",
+   "fk": "DP216.import_declaration_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Customs Import Declaration Line Anchor (DP216) key of the IMPORT_VAT charge the line declares, on IMPORT rows (postponed import VAT included); null on every other document type",
+   "bd": "The import document behind the deduction (VAT Directive Art 178(e)): import VAT is deducted only against a DP216 charge naming the entity as importer, and each charge is declared once.",
+   "example": "SL-DUT-0004127710",
+   "syn": "import declaration line; import document; customs charge"
+  },
+  {
+   "name": "document_line_ref",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Key of the taxed line as its source holds it: the billing system's invoice line key, the supplier_invoice_line_id, the customs import declaration reference and item, or the self-assessment document",
+   "bd": "Opens the source line for a tax auditor; on IMPORT rows it equals import_declaration_line_id, the DP216 charge that evidences the import VAT deducted (Council Directive 2006/112/EC Art 178(e)).",
+   "example": "SINV-DE01-2026-000412735-0002",
+   "syn": "source line key; document line reference"
+  },
+  {
+   "name": "journal_line_id",
+   "type": "STRING",
+   "fk": "DP007.journal_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "General Ledger Journal Line (DP007) key of the line that posted this VAT to its control account; null until posted and where no VAT posts. Links in other ledgers are in DP011",
+   "bd": "Ties the tax decision to the books, so control-account balances and return boxes reconcile line by line, and VAT determined but never posted is found before filing.",
+   "example": "JE-LDG-DE01-0L-2026-5105600412-0003",
+   "syn": "VAT posting line; journal line"
+  },
+  {
+   "name": "tax_registration_id",
+   "type": "STRING",
+   "fk": "DP074.tax_registration_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Tax Registration Register (DP074) key of the group registration the line is declared under: the seller's on OUTPUT rows, the buyer's on INPUT rows, an OSS registration for One Stop Shop supplies",
+   "bd": "Places the line in the return it belongs to, a foreign or OSS registration included; null only where the entity holds no VAT registration in that country, so the VAT is a cost.",
+   "example": "TR-DE01-DE-VAT",
+   "syn": "VAT registration; declaring registration"
+  },
+  {
+   "name": "tax_code_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP073.tax_code_id",
+   "sens": "none",
+   "semanticType": "identifier",
+   "desc": "Tax Code Reference (DP073) key of the code applied, read at the rate period whose valid_from and valid_to contain tax_point_date",
+   "bd": "The code that sets the line's rate, e-invoice category and control account; a code whose rate does not match vat_amount over taxable_amount is a determination error.",
+   "example": "TX-DE-VI19",
+   "syn": "tax code; VAT code"
+  },
+  {
+   "name": "tax_direction_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "OUTPUT",
+    "INPUT"
+   ],
+   "desc": "Side of the code applied, DP073's list: OUTPUT on supplies the group makes; INPUT on supplies and imports it receives, a self-assessed reverse charge included, whose VAT is both due and deductible",
+   "bd": "OUTPUT is VAT the group owes on its sales; INPUT is VAT on its purchases that it may deduct; the two sit in different return boxes and are never added together.",
+   "example": "INPUT",
+   "syn": "tax direction; input or output VAT"
+  },
+  {
+   "name": "vat_rule_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "DOMESTIC",
+    "DOMESTIC_EXEMPT",
+    "DOMESTIC_REVERSE_CHARGE",
+    "INTRA_EU_GOODS",
+    "CROSS_BORDER_SERVICES",
+    "EXPORT",
+    "IMPORT",
+    "ENERGY_TO_DEALER",
+    "ENERGY_FOR_CONSUMPTION",
+    "TELECOM_DIGITAL_B2C",
+    "OUT_OF_SCOPE",
+    "OTHER"
+   ],
+   "desc": "VAT rule family of the code applied, DP073's list and definitions, copied from the code's rate period at the tax point so lines group by treatment without a dated join",
+   "bd": "Sorts lines by treatment: where the customer accounts for the VAT (reverse charge, intra-EU, energy to dealers) or the supply is exempt or exported, the line shows no VAT and may need a VIES check.",
+   "example": "DOMESTIC",
+   "syn": "VAT rule; VAT treatment"
+  },
+  {
+   "name": "place_of_supply_country_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "country_code",
+   "regex": "^[A-Z]{2}$",
+   "desc": "ISO 3166-1 alpha-2 country where the supply, acquisition or import is taxed under the place-of-supply rules (GR for Greece); differs from the code's country where the customer's country taxes it",
+   "bd": "Says which member state's VAT applies: a B2B service taxed in the customer's state, or a consumer's telecom service taxed where the consumer lives, is reported and checked on it.",
+   "example": "DE",
+   "syn": "place of supply; taxing country"
+  },
+  {
+   "name": "tax_point_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date VAT became chargeable on the line as the engine fixed it (supply, advance payment, import or invoice date, as the rule requires; the EN 16931 value added tax point date); the time dimension",
+   "bd": "Picks the rate in force and, with the return rules, the period the line is declared in; a rate not in force on this date, or a line declared in another period, is an error to correct.",
+   "example": "2026-11-05",
+   "syn": "tax point; chargeable event date; VAT date"
+  },
+  {
+   "name": "taxable_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Taxable base of the line in transaction_currency_code, normally the line net amount; signed by document effect: negative on CUSTOMER_CREDIT_NOTE and SUPPLIER_CREDIT_NOTE rows, else positive",
+   "bd": "The base the VAT is charged on: return boxes report bases beside VAT, and base times the code's rate tests every line's VAT before filing.",
+   "example": "2052.00",
+   "syn": "VAT base; taxable base; net amount"
+  },
+  {
+   "name": "vat_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "VAT determined on the line in transaction_currency_code, signed like taxable_amount (credit notes negative); zero on exempt, zero-rated and out-of-scope lines and where the customer accounts for it",
+   "bd": "Output VAT owed, or input VAT charged and open to deduction; VAT on an exempt rule, or none on a taxed rule, is a determination error to correct before the return is filed.",
+   "example": "389.88",
+   "syn": "VAT; tax amount; VAT charged"
+  },
+  {
+   "name": "transaction_currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of the document the line is on (EN 16931 invoice currency), the currency taxable_amount and vat_amount are stated in",
+   "bd": "Keeps each line in its document currency; a return kept in another national currency translates it at the rate VAT law allows, never at the group's own rates.",
+   "example": "EUR",
+   "syn": "document currency; invoice currency"
+  },
+  {
+   "name": "vat_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "vat_amount in EUR, the group currency, at the rate the posting used; equal to vat_amount on euro documents; signed like vat_amount, so credit notes net off",
+   "bd": "Lets tax and audit add VAT across entities and currencies for override value, unposted VAT and group exposure; returns themselves are filed in their own currency.",
+   "example": "389.88",
+   "syn": "VAT in euro; group currency VAT"
+  },
+  {
+   "name": "vat_validation_id",
+   "type": "STRING",
+   "fk": "DP078.vat_validation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "VAT Number Validation Log (DP078) key of the counterparty check relied on: the latest VALID or INVALID check on or before tax_point_date; null where the rule needs no counterparty number",
+   "bd": "Evidence that an exempt intra-EU supply or a reverse charge rested on a number valid on the supply date; without a valid check the exemption can be refused on audit.",
+   "example": "VVL-20261104-00041273",
+   "syn": "VIES check; VAT number evidence"
+  },
+  {
+   "name": "determination_source_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "ENGINE",
+    "SOURCE_SYSTEM",
+    "AI_SUGGESTION",
+    "MANUAL_OVERRIDE"
+   ],
+   "desc": "How the line's code was settled, a list this product owns: by the tax engine's rules, by the issuing system's own tax logic, by a model's proposal a person accepted, or by a person's override",
+   "bd": "ENGINE and SOURCE_SYSTEM are rule-made; AI_SUGGESTION is a proposal a named person accepted (DP164); MANUAL_OVERRIDE replaces the rules' result and needs a second reviewer.",
+   "example": "ENGINE",
+   "syn": "determination source; override marker"
+  },
+  {
+   "name": "ai_suggestion_id",
+   "type": "STRING",
+   "fk": "DP164.ai_suggestion_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Finance AI Suggestion Decision Log (DP164) key of the tax code suggestion made for the line (suggestion_type_code TAX_CODE), whatever the decision; null when no model proposed one",
+   "bd": "Evidence that a person, not the model, set the code (protection rule D6): DP164 holds who accepted, modified or rejected the proposal and when.",
+   "example": "AIS-20261106-00004127",
+   "syn": "AI suggestion; tax code suggestion"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id of the tax or payables person who keyed an override or accepted an AI suggestion; null on ENGINE and SOURCE_SYSTEM rows",
+   "bd": "One half of segregated duties: the person who changed a tax code may not approve the change; overrides grouped by rule show which rules need fixing.",
+   "example": "WRK-7F3A9C21",
+   "syn": "override preparer; changed by"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id of the tax reviewer who approved a MANUAL_OVERRIDE; null on rule-made rows and until approved",
+   "bd": "The accountable reviewer auditors test against the preparer; an override with no approver, or approved by its preparer, is a control failure, and an AI agent is never the approver.",
+   "example": "WRK-2B81D04E",
+   "syn": "override approver; tax reviewer"
+  }
+ ],
+ "measures": [
+  {
+   "name": "determination_count",
+   "agg": "count_distinct",
+   "expr": "vat_determination_line_id",
+   "desc": "Count of distinct VAT determinations in the selected rows."
+  },
+  {
+   "name": "vat_eur_total",
+   "agg": "sum",
+   "expr": "vat_amount_eur",
+   "desc": "VAT in euro across the selected lines, signed so credit notes net off; read within one tax_direction_code, never adding OUTPUT to INPUT VAT."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "override_determination_count",
+   "type": "simple",
+   "measure": "determination_count",
+   "filter": "determination_source_code = 'MANUAL_OVERRIDE'",
+   "desc": "Determinations whose rule result a person overrode, by registration, rule and document type; the reviewer's workload and the rule gaps behind it."
+  },
+  {
+   "name": "override_share",
+   "type": "ratio",
+   "numerator": "override_determination_count",
+   "denominator": "determination_count",
+   "desc": "Share of determinations settled by a manual override, by registration and rule; the accuracy KPI that falls as rules improve. A rate, never summed."
+  },
+  {
+   "name": "intra_eu_supply_without_vies_check_count",
+   "type": "simple",
+   "measure": "determination_count",
+   "filter": "document_type_code = 'CUSTOMER_INVOICE' AND tax_direction_code = 'OUTPUT' AND vat_rule_code IN ('INTRA_EU_GOODS', 'CROSS_BORDER_SERVICES') AND vat_validation_id IS NULL",
+   "desc": "Intra-EU supplies of goods and B2B services invoiced with no VAT number check cited; each is an exemption or reverse charge without evidence and a gap for ViDA reporting."
+  },
+  {
+   "name": "unposted_vat_line_count",
+   "type": "simple",
+   "measure": "determination_count",
+   "filter": "journal_line_id IS NULL AND vat_amount <> 0",
+   "desc": "Determinations carrying VAT with no posted journal line; at a period end, the lines a return would declare that the ledger does not yet hold."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "vat_determination_document_key_matches_type",
+   "type": "accuracy",
+   "selector": "document_type_code,invoice_id,supplier_invoice_line_id,document_line_ref,taxable_amount,vat_amount,import_declaration_line_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "supplier_invoice_line_id is set exactly on SUPPLIER_ rows, where document_line_ref equals it; invoice_id only on CUSTOMER_ rows (null for ERP sundry and intercompany invoices); IMPORT and SELF_ASSESSMENT rows carry neither key, and every IMPORT row carries import_declaration_line_id, which document_line_ref then equals; taxable_amount and vat_amount are never positive on CREDIT_NOTE rows and never negative on the others."
+  },
+  {
+   "id": "vat_override_segregated",
+   "type": "accuracy",
+   "selector": "determination_source_code,prepared_by_worker_id,approved_by_worker_id,ai_suggestion_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "MANUAL_OVERRIDE rows have a preparer and an approver who differ; AI_SUGGESTION rows have ai_suggestion_id and a preparer; ENGINE and SOURCE_SYSTEM rows name neither person."
+  }
+ ],
+ "ai_instructions": "One row per document line's determination, final once the document posts. Amounts are signed by document effect (credit note types negative), so lines net: add taxable_amount and vat_amount within one transaction_currency_code, vat_amount_eur across. Never add OUTPUT to INPUT VAT. Worker ids are withheld. An agent may propose a tax code (DP164); a named tax person decides.",
+ "ai_questions": "What share of VAT determinations in November 2026 were manual overrides, by registration and VAT rule? | How many intra-EU supplies invoiced this quarter cite no VAT number check? | Which tax codes carry determined VAT not yet linked to a posted journal line?",
+ "ai_synonyms": "Tax Determination Log; VAT Line Detail; Tax Calculation Results; Indirect Tax Lines"
+}

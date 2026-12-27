@@ -1,0 +1,764 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP124 | Usage, Mediation and Charging
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog tc_silver.usage_charging.usage_suspense_and_recycling_ledger (Delta)
+# Lineage   : Mediation (DP103), rating (DP097) and file register (DP101) -> DP124 -> DP123 and recovery work
+# Grain     : One row per usage record held in error by mediation or rating, from rejection through each recycling attempt to its resolution as rated, corrected, written off, non-chargeable or still open.
+# Standards : TM Forum TMF635 Usage Management
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.tc_usage_charging.usage_suspense_and_recycling_ledger_v1
+name: Usage Suspense and Recycling Ledger
+description: 'A ledger of every usage record that mediation or rating held in error, from the moment it was rejected
+  to its resolution: rated after recycling, corrected, written off, found non-chargeable, or still open. Each row
+  names the stage that held it, the error code, the file it came from, the usage day, the number of recycling attempts,
+  its estimated value at the expected tariff and the last date a charge can still be billed. It is the only place
+  each held record is kept until its outcome is known.'
+domain: Usage, Mediation and Charging
+tags:
+- telecom
+- silver
+- domain-aggregated
+- usage-charging
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp124
+  taxonomy-domain: usage_charging
+  industry: telecom
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P6M
+  owner-team: tc-charging
+  business-value: 'Without a ledger held records disappear: unrated usage is revenue the operator earned but never
+    bills, and once its billing window closes the charge cannot be recovered, so the loss is written off unseen.'
+  grain: One row per usage record held in error by mediation or rating, from rejection through each recycling attempt
+    to its resolution as rated, corrected, written off, non-chargeable or still open.
+  consumers: revenue-assurance-analysts, billing-operations
+  generated-by: industry-models
+  standards: TM Forum TMF635 Usage Management
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tc-charging
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-charging'
+    oncall: tc-charging-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Usage, Mediation and Charging
+    subdomain: Mediation and Usage Control
+    businessCapability: holding every rejected usage record until it is rated, corrected or written off
+    valueStream: Revenue
+exposes:
+- exposeId: usage_suspense_and_recycling_ledger
+  title: Usage Suspense and Recycling Ledger
+  description: 'Without a ledger held records disappear: unrated usage is revenue the operator earned but never
+    bills, and once its billing window closes the charge cannot be recovered, so the loss is written off unseen.
+    Grain: One row per usage record held in error by mediation or rating, from rejection through each recycling
+    attempt to its resolution as rated, corrected, written off, non-chargeable or still open.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - silver
+  - domain-aggregated
+  - usage-charging
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P6M
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_silver
+      schema: usage_charging
+      table: usage_suspense_and_recycling_ledger
+      region: eu-central-1
+      partitionBy:
+      - usage_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_silver
+  contract:
+    schema:
+    - name: suspense_record_id
+      type: STRING
+      required: true
+      description: 'Surrogate key of one held usage record: SUS-, the date it entered suspense as YYYYMMDD and an
+        eight-digit sequence; kept for the life of the row through every recycling attempt.'
+      sensitivity: internal
+      businessName: Suspense Record ID
+      businessDefinition: The one key a suspense item carries into recovery work and the write-off approval, so
+        a recycled record is never counted twice.
+      validationRules:
+      - type: regex
+        constraint: ^SUS-[0-9]{8}-[0-9]{8}$
+        message: Value must match pattern ^SUS-[0-9]{8}-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: SUS-20261201-00412877
+        synonyms: suspense id; suspense record key
+    - name: mediated_record_id
+      type: STRING
+      required: false
+      description: Mediated Usage Record Stream (DP103) key of the normalised record held, null when the record
+        was rejected before mediation emitted it.
+      sensitivity: internal
+      businessName: Mediated Record ID
+      businessDefinition: Ties a held record back to the mediated record it came from, so its route and node can
+        be read.
+      tags:
+      - foreign-key
+      labels:
+        example: MR-20261201-000000731244
+        synonyms: mediated record; source record id
+        references: bronze.tc_usage_charging.mediated_usage_record_stream_v1.mediated_record_id
+    - name: usage_event_id
+      type: STRING
+      required: false
+      description: Rated Usage Event Stream (DP097) key of the usage event held, set when the rating function had
+        received the event before it was held; null for mediation rejects.
+      sensitivity: internal
+      businessName: Usage Event ID
+      businessDefinition: Shows the priced event that was held, so its status history and any re-rating can be followed.
+      validationRules:
+      - type: regex
+        constraint: ^UE-[0-9]{8}-[0-9]{12}$
+        message: Value must match pattern ^UE-[0-9]{8}-[0-9]{12}$
+      tags:
+      - foreign-key
+      labels:
+        example: UE-20261201-000000004821
+        synonyms: usage event held; TMF635 usage id
+        references: bronze.tc_usage_charging.rated_usage_event_stream_v1.usage_event_id
+    - name: cdr_file_id
+      type: STRING
+      required: true
+      description: CDR file (DP101) the held record arrived in, used to find the producing node of the record.
+      sensitivity: internal
+      businessName: Cdr File ID
+      businessDefinition: Shows which file and node a rejected record came from, so a faulty feed is traced rather
+        than every rejection being searched for.
+      validationRules:
+      - type: regex
+        constraint: ^CDF-[0-9]{8}-[0-9]{6}$
+        message: Value must match pattern ^CDF-[0-9]{8}-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: CDF-20261201-000412
+        synonyms: CDR file; batch id
+        references: bronze.tc_usage_charging.charging_data_record_file_register_v1.cdr_file_id
+    - name: stage_code
+      type: STRING
+      required: true
+      description: 'Stage that held the record: MEDIATION (decode or validation), GUIDING (line lookup) or RATING
+        (tariff and allowance).'
+      sensitivity: internal
+      businessName: Stage Code
+      businessDefinition: 'Sends each suspense item to the team that can fix it: mediation, the subscriber database
+        or the tariff catalogue.'
+      validationRules:
+      - type: enum
+        constraint: MEDIATION,GUIDING,RATING
+        message: 'Value must be one of: MEDIATION, GUIDING, RATING'
+      tags:
+      - dimension
+      labels:
+        example: RATING
+        synonyms: stage; hold stage
+    - name: error_code
+      type: STRING
+      required: true
+      description: 'Reason the record was held: UNKNOWN_SUBSCRIBER, MISSING_TARIFF, DUPLICATE, INVALID_FIELD or
+        LATE_RECORD.'
+      sensitivity: internal
+      businessName: Error Code
+      businessDefinition: Tells recovery work whether the fix is a new line, a missing tariff, a bad field or a
+        record that arrived too late to bill.
+      validationRules:
+      - type: enum
+        constraint: UNKNOWN_SUBSCRIBER,MISSING_TARIFF,DUPLICATE,INVALID_FIELD,LATE_RECORD
+        message: 'Value must be one of: UNKNOWN_SUBSCRIBER, MISSING_TARIFF, DUPLICATE, INVALID_FIELD, LATE_RECORD'
+      tags:
+      - dimension
+      labels:
+        example: MISSING_TARIFF
+        synonyms: error reason; hold reason
+    - name: record_type_code
+      type: STRING
+      required: true
+      description: 'Kind of usage record held: VOICE, SMS, DATA_SESSION, IMS, IOT_NIDD, INTERCONNECT or ROAMING_INBOUND_PARTNER,
+        as DP103 classifies it.'
+      sensitivity: internal
+      businessName: Record Type Code
+      businessDefinition: Lets the suspense balance be grouped by service, matching the completeness balance in
+        DP123.
+      validationRules:
+      - type: enum
+        constraint: VOICE,SMS,DATA_SESSION,IMS,IOT_NIDD,INTERCONNECT,ROAMING_INBOUND_PARTNER
+        message: 'Value must be one of: VOICE, SMS, DATA_SESSION, IMS, IOT_NIDD, INTERCONNECT, ROAMING_INBOUND_PARTNER'
+      tags:
+      - dimension
+      labels:
+        example: DATA_SESSION
+        synonyms: record type; usage record class
+    - name: usage_date
+      type: DATE
+      required: true
+      description: Usage day of the held record in the home network's local time, from the mediated event date or,
+        for a mediation reject, the usage start of the file record; the time dimension and partition key.
+      sensitivity: internal
+      businessName: Usage Date
+      businessDefinition: The day the usage belongs to, which is what the completeness balance counts it under.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-01'
+        synonyms: usage day; event date; held date
+    - name: estimated_value_eur
+      type: DECIMAL(24,6)
+      required: false
+      description: Charge the record would earn at the expected tariff, EUR ex VAT, to six decimals; null where
+        the tariff is missing, which is itself the reason it is held.
+      sensitivity: confidential
+      businessName: Estimated Value Eur
+      businessDefinition: The revenue at stake while the record is held; recovery work starts with the largest open
+        values.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: an estimated charge is zero or more EUR
+      labels:
+        example: '0.420000'
+        synonyms: estimated value; expected charge; value at risk
+    - name: rejected_ts
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the record entered suspense, from the stage's rejection status.
+      sensitivity: internal
+      businessName: Rejected Ts
+      businessDefinition: Starts the age of the held item, which decides its priority against the billing window.
+      labels:
+        example: '2026-12-01T08:14:22Z'
+        synonyms: entry time; suspense entry
+    - name: recycle_attempts
+      type: INTEGER
+      required: true
+      description: Number of times the record was resubmitted to mediation or rating without success.
+      sensitivity: internal
+      businessName: Recycle Attempts
+      businessDefinition: A record that keeps failing points to a systemic fault rather than a one-off error, so
+        it is escalated early.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a count of attempts is zero or more
+      labels:
+        example: '2'
+        synonyms: retries; recycle count
+    - name: suspense_resolution_code
+      type: STRING
+      required: true
+      description: 'Outcome of the held record: OPEN, RECYCLED_RATED, CORRECTED, WRITTEN_OFF or NON_CHARGEABLE;
+        named apart from the trouble ticket resolution_code (DP263)'
+      sensitivity: internal
+      businessName: Suspense Resolution Code
+      businessDefinition: OPEN is revenue still at risk; the other values close the record and say how its value
+        was settled.
+      validationRules:
+      - type: enum
+        constraint: OPEN,RECYCLED_RATED,CORRECTED,WRITTEN_OFF,NON_CHARGEABLE
+        message: 'Value must be one of: OPEN, RECYCLED_RATED, CORRECTED, WRITTEN_OFF, NON_CHARGEABLE'
+      tags:
+      - dimension
+      labels:
+        example: OPEN
+        synonyms: suspense outcome; resolution status
+    - name: resolved_ts
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the record left suspense; null while suspense_resolution_code is OPEN.
+      sensitivity: internal
+      businessName: Resolved Ts
+      businessDefinition: Measures how long usage waited before it was billed, written off or found non-chargeable.
+      labels:
+        example: '2026-12-02T09:30:00Z'
+        synonyms: exit time; resolution time
+    - name: billing_window_expiry_date
+      type: DATE
+      required: true
+      description: Last date a charge for the held record can still be billed under the operator's billing window.
+      sensitivity: internal
+      businessName: Billing Window Expiry Date
+      businessDefinition: 'The deadline for recovery: an open item past this date can no longer be billed and becomes
+        a write-off.'
+      labels:
+        example: '2027-06-01'
+        synonyms: billing window end; recovery deadline
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: usage_suspense_and_recycling_ledger_key_unique
+        type: uniqueness
+        selector: suspense_record_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (suspense_record_id) must be unique per record.
+      - id: usage_suspense_and_recycling_ledger_required_complete
+        type: completeness
+        selector: cdr_file_id,stage_code,error_code,record_type_code,usage_date,rejected_ts,recycle_attempts,suspense_resolution_code,billing_window_expiry_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: usage_suspense_and_recycling_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: usage_suspense_and_recycling_ledger_suspense_record_id_valid
+        type: valid_values
+        selector: suspense_record_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SUS-[0-9]{8}-[0-9]{8}$.
+      - id: usage_suspense_and_recycling_ledger_usage_event_id_valid
+        type: valid_values
+        selector: usage_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^UE-[0-9]{8}-[0-9]{12}$.
+      - id: usage_suspense_and_recycling_ledger_cdr_file_id_valid
+        type: valid_values
+        selector: cdr_file_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CDF-[0-9]{8}-[0-9]{6}$.
+      - id: usage_suspense_and_recycling_ledger_stage_code_valid
+        type: valid_values
+        selector: stage_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: MEDIATION, GUIDING, RATING.'
+      - id: usage_suspense_and_recycling_ledger_error_code_valid
+        type: valid_values
+        selector: error_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: UNKNOWN_SUBSCRIBER, MISSING_TARIFF, DUPLICATE, INVALID_FIELD, LATE_RECORD.'
+      - id: usage_suspense_and_recycling_ledger_record_type_code_valid
+        type: valid_values
+        selector: record_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: VOICE, SMS, DATA_SESSION, IMS, IOT_NIDD, INTERCONNECT, ROAMING_INBOUND_PARTNER.'
+      - id: usage_suspense_and_recycling_ledger_suspense_resolution_code_valid
+        type: valid_values
+        selector: suspense_resolution_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: OPEN, RECYCLED_RATED, CORRECTED, WRITTEN_OFF, NON_CHARGEABLE.'
+      - id: usage_suspense_and_recycling_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: usage_suspense_and_recycling_ledger_mediated_record_id_ref
+        type: valid_values
+        selector: mediated_record_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null mediated_record_id must exist in Mediated Usage Record Stream (DP103).
+      - id: usage_suspense_and_recycling_ledger_usage_event_id_ref
+        type: valid_values
+        selector: usage_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null usage_event_id must exist in Rated Usage Event Stream (DP097).
+      - id: usage_suspense_and_recycling_ledger_cdr_file_id_ref
+        type: valid_values
+        selector: cdr_file_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null cdr_file_id must exist in Charging Data Record File Register (DP101).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-charging
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-revenue-assurance-analysts
+      - group:tc-billing-operations
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-silver-usage_charging-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Holding every rejected usage record until it is rated, corrected or written off within
+        the Usage, Mediation and Charging domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: usage_suspense_and_recycling_ledger_semantic_model
+    description: 'Business semantics of Usage Suspense and Recycling Ledger (DP124) for analysts, BI tools and AI
+      agents. Grain: One row per usage record held in error by mediation or rating, from rejection through each
+      recycling attempt to its resolution as rated, corrected, written off, non-chargeable or still open. Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: usage_date
+    entities:
+    - name: suspense_record_id
+      type: primary
+      expr: suspense_record_id
+      description: Primary key. One row per usage record held in error by mediation or rating, from rejection through
+        each recycling attempt to its resolution as rated, corrected, written off, non-chargeable or still open.
+    - name: mediated_record_id
+      type: foreign
+      expr: mediated_record_id
+      description: References Mediated Usage Record Stream (DP103); joins to its primary entity of the same name.
+        Mediated Usage Record Stream (DP103) key of the normalised record held, null when the record was rejected
+        before mediation emitted it.
+    - name: usage_event_id
+      type: foreign
+      expr: usage_event_id
+      description: References Rated Usage Event Stream (DP097); joins to its primary entity of the same name. Rated
+        Usage Event Stream (DP097) key of the usage event held, set when the rating function had received the event
+        before it was held; null for mediation rejects.
+    - name: cdr_file_id
+      type: foreign
+      expr: cdr_file_id
+      description: References Charging Data Record File Register (DP101); joins to its primary entity of the same
+        name. CDR file (DP101) the held record arrived in, used to find the producing node of the record.
+    dimensions:
+    - name: stage_code
+      type: categorical
+      expr: stage_code
+      description: 'Stage that held the record: MEDIATION (decode or validation), GUIDING (line lookup) or RATING
+        (tariff and allowance).'
+    - name: error_code
+      type: categorical
+      expr: error_code
+      description: 'Reason the record was held: UNKNOWN_SUBSCRIBER, MISSING_TARIFF, DUPLICATE, INVALID_FIELD or
+        LATE_RECORD.'
+    - name: record_type_code
+      type: categorical
+      expr: record_type_code
+      description: 'Kind of usage record held: VOICE, SMS, DATA_SESSION, IMS, IOT_NIDD, INTERCONNECT or ROAMING_INBOUND_PARTNER,
+        as DP103 classifies it.'
+    - name: usage_date
+      type: time
+      expr: usage_date
+      description: Usage day of the held record in the home network's local time, from the mediated event date or,
+        for a mediation reject, the usage start of the file record; the time dimension and partition key.
+      typeParams:
+        timeGranularity: day
+    - name: suspense_resolution_code
+      type: categorical
+      expr: suspense_resolution_code
+      description: 'Outcome of the held record: OPEN, RECYCLED_RATED, CORRECTED, WRITTEN_OFF or NON_CHARGEABLE;
+        named apart from the trouble ticket resolution_code (DP263)'
+    measures:
+    - name: suspense_record_count
+      description: Count of distinct held records; each record is one row, so a recycled record counts once.
+      agg: count_distinct
+      expr: suspense_record_id
+      createMetric: false
+      aggTimeDimension: usage_date
+    - name: estimated_value_total_eur
+      description: Estimated charges of the held records at the expected tariff, EUR ex VAT.
+      agg: sum
+      expr: estimated_value_eur
+      createMetric: false
+      aggTimeDimension: usage_date
+    - name: recycle_attempts_total
+      description: Recycling attempts made across the held records, a measure of recovery effort.
+      agg: sum
+      expr: recycle_attempts
+      createMetric: false
+      aggTimeDimension: usage_date
+    metrics:
+    - name: open_suspense_record_count
+      description: Records still held open in suspense, the workload for recovery.
+      type: simple
+      measure: suspense_record_count
+      filter: suspense_resolution_code = 'OPEN'
+      owner: tc-charging
+    - name: open_suspense_value_eur
+      description: Estimated value of open suspense, the revenue not yet billed.
+      type: simple
+      measure: estimated_value_total_eur
+      filter: suspense_resolution_code = 'OPEN'
+      owner: tc-charging
+    - name: written_off_value_eur
+      description: Estimated value of usage written off from suspense, the revenue the operator gave up.
+      type: simple
+      measure: estimated_value_total_eur
+      filter: suspense_resolution_code = 'WRITTEN_OFF'
+      owner: tc-charging
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per usage record held in error by mediation or rating, from rejection through each recycling
+        attempt to its resolution as rated, corrected, written off, non-chargeable or still open.
+      ai-instructions: 'One row per held record, updated in place as it is recycled or resolved: count distinct
+        suspense_record_id and never add a resolved row to an open one. Report open value only where suspense_resolution_code
+        is OPEN, and check billing_window_expiry_date before calling it recoverable. A row with no mediated_record_id
+        was rejected before mediation emitted the record.'
+      ai-example-questions: How many usage records were still open in suspense on 30 November 2026, by stage? |
+        What is the estimated value of open suspense records whose billing window expires before 31 January 2027?
+        | How many held records were written off in November 2026, and what was their estimated value?
+      ai-synonyms: Suspense Ledger; Usage Suspense; Recycling Queue; Rejected Usage Register
+  lifecycle:
+    state: preview
+    retention: P6M
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp124_usage_suspense_and_recycling_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+consumes:
+- productId: bronze.tc_usage_charging.rated_usage_event_stream_v1
+  exposeId: rated_usage_event_stream
+  versionConstraint: ^1.0.0
+  purpose: Status changes of rated usage events (REJECTED, RECYCLED, RATED), which open, recycle or close a suspense
+    row.
+  tags:
+  - derivation-input
+- productId: bronze.tc_usage_charging.mediated_usage_record_stream_v1
+  exposeId: mediated_usage_record_stream
+  versionConstraint: ^1.0.0
+  purpose: Column mediated_record_id is a foreign key into DP103, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.tc_usage_charging.charging_data_record_file_register_v1
+  exposeId: charging_data_record_file_register
+  versionConstraint: ^1.0.0
+  purpose: Column cdr_file_id is a foreign key into DP101, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_usage_charging.usage_completeness_balance_daily_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.tc_usage_charging.rated_usage_event_stream_v1
+    exposeId: rated_usage_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.tc_usage_charging.mediated_usage_record_stream_v1
+    exposeId: mediated_usage_record_stream
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.tc_usage_charging.charging_data_record_file_register_v1
+    exposeId: charging_data_record_file_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Derived in the lakehouse from usage status changes on the rated usage event stream (DP097),
+      the mediated record stream (DP103) and the CDR file register (DP101); mediation-stage rejects come from the
+      mediation platform's reject queue, which no R1 product holds
+    taxonomy-lineage: Mediation (DP103), rating (DP097) and file register (DP101) -> DP124 -> DP123 and recovery
+      work
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-charging
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P6M
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/dp124_usage_suspense_and_recycling_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/silver/dp124_usage_suspense_and_recycling_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-silver-usage_charging-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: usage_suspense_and_recycling_ledger
+    rules:
+    - id: open_rows_have_no_resolution_time
+      type: accuracy
+      selector: suspense_resolution_code,resolved_ts
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: resolved_ts is set exactly when suspense_resolution_code is not OPEN, so an open record is never
+        aged as resolved.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: suspense_resolution_code (STRING), resolved_ts
+        (TIMESTAMP)'

@@ -1,0 +1,318 @@
+{
+ "ref": "DP224",
+ "name": "Work Order Outcome Ledger",
+ "layer": "silver",
+ "schema_name": "service",
+ "table": "work_order_outcome_ledger",
+ "domain": "Service Fulfilment, Inventory and Field Work",
+ "domain_code": "service",
+ "subdomain": "Field Work and Appointments",
+ "capability": "first-time fix, repeats and provider misses for each closed field work order",
+ "value_stream": "Service",
+ "owner_team": "tc-service",
+ "grain": "One row per closed field work order, with its service order, its first-visit outcome and its 30-day repeat window",
+ "description": "Silver ledger of every closed field work order: its work type, the service order it fulfils, the number of visits, whether the first visit finished the job and what that visit found, whether a remote test came before it, whether a new work order on the same service or premises followed within 30 days and why, the hours to completion, the appointments the provider missed, and the contractor, premises or site. It serves first-time-fix and truck-roll reporting by job type and contractor, never by person.",
+ "business_value": "Without a closed-job ledger the field operation cannot tell which jobs needed a second visit, which crews and contractors miss appointments, or which repeats were avoidable, so truck rolls are paid for without a measure of whether they were needed.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "field-operations",
+  "service-delivery-managers",
+  "workforce-planners",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum TMF646 Appointment",
+  "TM Forum TMF641 Service Ordering"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that writes one ledger row per work order reaching COMPLETED or UNABLE_TO_COMPLETE: it counts visits and provider-missed appointments, reads the first visit's outcome, flags a PRE_DISPATCH test (DP217) before that visit and looks for a new work order on the same service or premises within 30 days.",
+ "consumes": [
+  [
+   "DP202",
+   "Field appointments give the appointments the provider missed on each work order."
+  ],
+  [
+   "DP206",
+   "Field visit log gives the visit count, the completion of the job and the outcome of the first visit."
+  ],
+  [
+   "DP217",
+   "PRE_DISPATCH service tests on each work order, to flag jobs tested before their first visit."
+  ]
+ ],
+ "upstream_systems": "Work order and field visit systems (CDC over Redpanda), joined to the supplier, premises and site registers (derived)",
+ "taxonomy_lineage": "Field work systems -> DP224 -> DP225, DP226; also read by DP228, DP229, DP516",
+ "partition_by": [
+  "closed_date"
+ ],
+ "columns": [
+  {
+   "name": "work_order_outcome_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WOO-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$",
+   "desc": "Outcome key minted for each closed work order: WOO, the closing year and month, and a seven-digit sequence; one ledger row per work order",
+   "bd": "The key a field report quotes for one closed job; a later repeat is read against this key, so the job and its repeat stay linked.",
+   "example": "WOO-2026-11-0012384",
+   "syn": "work order outcome id; job outcome id"
+  },
+  {
+   "name": "work_order_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP198.work_order_id",
+   "regex": "^WO-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$",
+   "desc": "Work order (DP198) that was closed; the one work order behind each ledger row",
+   "bd": "Ties the outcome to the job the planners raised, so cost, time and repeats are read per work order and not per visit.",
+   "example": "WO-2026-11-0012384",
+   "syn": "work order; job number"
+  },
+  {
+   "name": "service_order_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP212.service_order_id",
+   "regex": "^SORD-[0-9]{8}-[0-9]{7}$",
+   "desc": "Service order (DP212) the work order fulfils; null for work raised outside a customer order, such as a network repair",
+   "bd": "Links a visit to the customer order it serves, so installation first-time-fix is read against the sale and its delivery date.",
+   "example": "SORD-20261201-0004412",
+   "syn": "service order; customer order link"
+  },
+  {
+   "name": "work_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INSTALLATION",
+    "REPAIR",
+    "CPE_SWAP",
+    "DISCONNECTION",
+    "SURVEY",
+    "NETWORK_BUILD",
+    "PREVENTIVE_MAINTENANCE"
+   ],
+   "desc": "Type of job, on the work order register's list (DP198): INSTALLATION, REPAIR, CPE_SWAP, DISCONNECTION, SURVEY, NETWORK_BUILD or PREVENTIVE_MAINTENANCE",
+   "bd": "Lets first-time-fix and repeat rates be compared like for like: an installation and a repair have different targets and different causes of repeat.",
+   "example": "INSTALLATION",
+   "syn": "job type; work type"
+  },
+  {
+   "name": "closed_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date (UTC) the work order was closed as COMPLETED or UNABLE_TO_COMPLETE; the as-of date and partition key of the ledger",
+   "bd": "Puts each closed job in the month its outcome was known, so monthly first-time-fix shares are settled once and not restated by later repeats.",
+   "example": "2026-11-20",
+   "syn": "closed on; closure date"
+  },
+  {
+   "name": "visit_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Number of field visits made under the work order, from the field visit log; zero where the job closed without a visit",
+   "bd": "Counts the truck rolls the job needed, the base for truck-roll avoidance, since each visit costs a crew, a van and the customer's wait.",
+   "example": "1",
+   "syn": "visits; truck rolls"
+  },
+  {
+   "name": "first_time_fix_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the job was completed at its first visit, with no later visit needed",
+   "bd": "The first-time-fix measure per job type and contractor: a job completed at the first visit saved a second truck roll and a second customer wait.",
+   "example": "true",
+   "syn": "first time fix; FTF flag"
+  },
+  {
+   "name": "first_visit_outcome_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "COMPLETED",
+    "NO_ACCESS",
+    "PARTS_MISSING",
+    "WRONG_SKILL",
+    "NETWORK_NOT_READY",
+    "CIVIL_WORKS_NEEDED",
+    "SAFETY_ABORT"
+   ],
+   "desc": "Outcome recorded for the first visit on the field visit log (DP206); null where the job had no visit",
+   "bd": "Says why a first visit failed, so the fix goes to the cause: stock, skill, customer access or a network that was not ready.",
+   "example": "PARTS_MISSING",
+   "syn": "first visit result; first visit outcome"
+  },
+  {
+   "name": "pre_dispatch_test_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when a PRE_DISPATCH service test (DP217) ran on the work order before its first visit was dispatched; false otherwise, including jobs closed without a visit",
+   "bd": "Shows whether a remote line test came before the truck roll, so first-time fix and repeats are compared for tested and untested jobs, the case for testing before dispatch.",
+   "example": "true",
+   "syn": "tested before dispatch; pre-dispatch test",
+   "dim": true
+  },
+  {
+   "name": "repeat_work_order_30d_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when a new work order on the same service or premises was raised within 30 days of the closure",
+   "bd": "Counts repeat work the customer had to chase, a cost that first-time-fix alone does not show; the 30-day window is the operator's repeat rule.",
+   "example": "false",
+   "syn": "repeat within 30 days; repeat flag"
+  },
+  {
+   "name": "repeat_cause_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "Cause of the repeat work order, from the fulfilment code list (DP207) when it is known; null when the repeat has no recorded cause",
+   "bd": "Turns repeats into fixable causes such as a missing part or a faulty install; a repeat with no cause stays unexplained until someone codes it.",
+   "example": "PARTS_MISSING",
+   "syn": "repeat reason; repeat cause"
+  },
+  {
+   "name": "elapsed_hours_to_complete",
+   "type": "DECIMAL(8,1)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Clock hours from work order creation to completion, for each closed job",
+   "bd": "Measures how long a job takes end to end, which dispatch compares against the appointment promise and the customer's wait.",
+   "example": "26.5",
+   "syn": "hours to complete; job duration"
+  },
+  {
+   "name": "provider_missed_appointment_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Appointments the provider (own staff or contractor) missed on the job, counted from the field appointment register (DP202) where missed_by_party_code is PROVIDER",
+   "bd": "Holds field teams and contractors to their appointments: a provider miss is the operator's own failure to the customer, so it drives supplier reviews and compensation checks.",
+   "example": "0",
+   "syn": "provider misses; contractor no-shows"
+  },
+  {
+   "name": "supplier_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP438.supplier_id",
+   "regex": "^SUP-[0-9]{7}$",
+   "desc": "Contractor firm (DP438) that carried out the job; null for work done by the operator's own field staff",
+   "bd": "Lets first-time-fix and missed-appointment rates be compared per contractor, the basis of supplier performance reviews.",
+   "example": "SUP-0004127",
+   "syn": "contractor; supplier"
+  },
+  {
+   "name": "premises_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP246.premises_id",
+   "regex": "^PRM-[A-Z]{2}-[0-9]{8}$",
+   "desc": "Premises (DP246) the job was carried out at; null for work at network sites",
+   "bd": "Places an installation or repair at the home or business, so repeat visits to the same premises show up together.",
+   "example": "PRM-ES-00041278",
+   "syn": "premises; installation address"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP232.site_id",
+   "regex": "^NS-[A-Z]{2}-[0-9]{6}$",
+   "desc": "Network site (DP232) the job was carried out at; null for work at customer premises",
+   "bd": "Places network work, such as a build or a site repair, on its site, so repeats at one site are found and handled together.",
+   "example": "NS-ES-004127",
+   "syn": "network site; site visited"
+  }
+ ],
+ "measures": [
+  {
+   "name": "work_order_outcome_count",
+   "agg": "count_distinct",
+   "expr": "work_order_outcome_id",
+   "desc": "Count of distinct closed work orders, each counted once in the ledger."
+  },
+  {
+   "name": "provider_missed_total",
+   "agg": "sum",
+   "expr": "provider_missed_appointment_count",
+   "desc": "Total appointments the provider (own staff or contractor) missed in the period; a count, so it may be summed across jobs."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "first_time_fix_count",
+   "type": "simple",
+   "measure": "work_order_outcome_count",
+   "filter": "first_time_fix_flag = true",
+   "desc": "Closed jobs completed at the first visit, by work type and contractor."
+  },
+  {
+   "name": "repeat_30d_count",
+   "type": "simple",
+   "measure": "work_order_outcome_count",
+   "filter": "repeat_work_order_30d_flag = true",
+   "desc": "Closed jobs followed by a new work order on the same service or premises within 30 days."
+  },
+  {
+   "name": "visited_work_order_count",
+   "type": "simple",
+   "measure": "work_order_outcome_count",
+   "filter": "visit_count > 0",
+   "desc": "Closed work orders that had at least one field visit: the base of the first-time-fix share, so jobs closed without a truck roll do not dilute it."
+  },
+  {
+   "name": "first_time_fix_share",
+   "type": "ratio",
+   "numerator": "first_time_fix_count",
+   "denominator": "visited_work_order_count",
+   "desc": "Share of closed jobs with at least one visit that were completed at the first visit, by work type and contractor: the headline first-time-fix rate."
+  },
+  {
+   "name": "repeat_30d_share",
+   "type": "ratio",
+   "numerator": "repeat_30d_count",
+   "denominator": "work_order_outcome_count",
+   "desc": "Share of closed jobs with a repeat work order within 30 days: the cost of work that did not stick."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "work_order_outcome_ledger_single_row_per_order",
+   "type": "accuracy",
+   "selector": "work_order_outcome_id,work_order_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each closed work order has exactly one ledger row, so first-time-fix and repeat shares are not double counted."
+  }
+ ],
+ "ai_instructions": "One row per closed work order: count distinct work_order_outcome_id, never rows. Report first-time-fix and repeat shares by work_type_code and supplier_id, never per engineer, because the ledger holds no person. Premises and site keys are for counting only. Shares are not additive, so take them from the metrics, not by summing rows.",
+ "ai_questions": "What share of closed installation work orders were completed at the first visit last quarter, by contractor? | How many closed work orders were followed by a repeat within 30 days, by repeat cause? | How many appointments did the provider miss on closed repair jobs in November 2026, by contractor?",
+ "ai_synonyms": "Work Order Ledger; First-Time-Fix Ledger; Field Job Outcomes; Closed Work Order Register"
+}

@@ -1,0 +1,809 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP184 | Shipments, Documents and Visibility
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.tms.logistic-unit.v1 -> Databricks Unity Catalog sl_bronze.shipments_visibility.logistic_unit_register (Delta)
+# Lineage   : Transport management platform, DP179, DP183, DP319 -> DP184 -> SSCC tracing of warehouse scans (DP322, DP324, DP328, DP331 hold sscc as a plain value) and parcels (DP348 by parcel_tracking_number); no reader wired in the taxonomy yet
+# Grain     : One row per logistic unit (pallet, carton, parcel or tote) per shipment, current state keyed on logistic_unit_id alone; a unit shipped again on a later shipment is a new row
+# Standards : GS1 SSCC; GS1 GTIN; GS1 EPCIS 2.0.1
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_shipments_visibility.logistic_unit_register_v1
+name: Logistic Unit Register
+description: 'Register of the logistic units each shipment travels in: one row per pallet, carton, parcel or tote
+  on a shipment, with its GS1 SSCC where labelled, the consignment and goods item it carries, the content GTIN and
+  count for single-item units, gross weight, the group warehouse that built it and a parcel''s tracking number.
+  A CDC current view from the transport platform. Warehouse, parcel and control-tower teams use it to trace a scanned
+  unit to its shipment.'
+domain: Shipments, Documents and Visibility
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- shipments-visibility
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp184
+  taxonomy-domain: shipments_visibility
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: sl-shipments
+  business-value: Without it, a pallet scanned at a warehouse dock or a parcel scanned at delivery cannot be tied
+    to the shipment that carried it, so a client's question about one missing pallet becomes a search through several
+    systems.
+  grain: One row per logistic unit (pallet, carton, parcel or tote) per shipment, current state keyed on logistic_unit_id
+    alone; a unit shipped again on a later shipment is a new row
+  consumers: warehouse-managers, forwarding-operators, parcel-network-managers, control-tower-analysts, ai-agents
+  generated-by: industry-models
+  standards: GS1 SSCC; GS1 GTIN; GS1 EPCIS 2.0.1
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-shipments
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-shipments'
+    oncall: sl-shipments-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Shipments, Documents and Visibility
+    subdomain: Shipment Master
+    businessCapability: trace each pallet, carton and parcel to the shipment it travels on
+    valueStream: Customer
+exposes:
+- exposeId: logistic_unit_register
+  title: Logistic Unit Register
+  description: 'Without it, a pallet scanned at a warehouse dock or a parcel scanned at delivery cannot be tied
+    to the shipment that carried it, so a client''s question about one missing pallet becomes a search through several
+    systems. Grain: One row per logistic unit (pallet, carton, parcel or tote) per shipment, current state keyed
+    on logistic_unit_id alone; a unit shipped again on a later shipment is a new row'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - shipments-visibility
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P7Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: shipments_visibility
+      table: logistic_unit_register
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: logistic_unit_id
+      type: STRING
+      required: true
+      description: Group surrogate of one logistic unit on one shipment (LGU- plus 9 digits), minted by the transport
+        management platform when the unit is first declared on the shipment; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Logistic Unit ID
+      businessDefinition: The key every product joins on to reach a pallet or parcel; a unit that travels again
+        on a later shipment gets a new key, so its SSCC alone never identifies the row.
+      validationRules:
+      - type: regex
+        constraint: ^LGU-[0-9]{9}$
+        message: Value must match pattern ^LGU-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: LGU-000412771
+        synonyms: logistic unit id; handling unit id; pallet id
+    - name: shipment_id
+      type: STRING
+      required: true
+      description: Shipment Master (DP179) key of the shipment the unit travels on
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Shipment ID
+      businessDefinition: 'Answers the tracing question itself: which customer job a scanned pallet or parcel belongs
+        to, so the right customer, documents and exceptions are found.'
+      validationRules:
+      - type: regex
+        constraint: ^SHP-[0-9]{8}$
+        message: Value must match pattern ^SHP-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: SHP-00412771
+        synonyms: shipment; job number; house shipment
+        references: bronze.sl_shipments_visibility.shipment_master_v1.shipment_id
+    - name: sscc
+      type: STRING
+      required: false
+      description: GS1 Serial Shipping Container Code on the unit's label, 18 digits with its check digit, as the
+        shipper's despatch advice or the group warehouse gives it; null for an unlabelled unit. A plain attribute,
+        never a join key
+      sensitivity: internal
+      businessName: Sscc
+      businessDefinition: 'The number scanners read: a pallet scanned at a dock or packed at a station is traced
+        to its shipment by looking its SSCC up here with the scan date, the scan-to-shipment match the tracing use
+        case counts.'
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{18}$
+        message: Value must match pattern ^[0-9]{18}$
+      labels:
+        example: '000412771000000123'
+        synonyms: SSCC; serial shipping container code; pallet label number
+    - name: consignment_reference
+      type: STRING
+      required: false
+      description: Consignor's or forwarder's reference for the consignment the unit belongs to on the shipment,
+        as on the Consignment Goods Item Register (DP183); null until the unit is assigned to a consignment
+      sensitivity: confidential
+      businessName: Consignment Reference
+      businessDefinition: Separates the units of different consignors on a groupage shipment, so a missing pallet
+        is chased with the right shipper and its goods items.
+      labels:
+        example: CON-00412771
+        synonyms: consignment reference; consignor reference
+    - name: goods_item_id
+      type: STRING
+      required: false
+      description: Consignment Goods Item Register (DP183) key of the goods item the unit carries, where it carries
+        one goods item only; null for a mixed unit
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Goods Item ID
+      businessDefinition: Ties a single-item pallet to its declared goods line, HS code and dangerous-goods flag,
+        so a damaged or missing unit shows what was lost.
+      validationRules:
+      - type: regex
+        constraint: ^GIT-[0-9]{9}$
+        message: Value must match pattern ^GIT-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: GIT-000412771
+        synonyms: goods item; goods line
+        references: bronze.sl_shipments_visibility.consignment_goods_item_register_v1.goods_item_id
+    - name: logistic_unit_type_code
+      type: STRING
+      required: true
+      description: Kind of logistic unit as declared on the shipment, a list this product owns
+      sensitivity: internal
+      businessName: Logistic Unit Type Code
+      businessDefinition: PALLET loaded pallet; CARTON a case shipped on its own; PARCEL a unit handed to a parcel
+        network; TOTE a reusable crate; OTHER crates, drums or bundles. Tracing and handling rates differ by kind.
+      validationRules:
+      - type: enum
+        constraint: PALLET,CARTON,PARCEL,TOTE,OTHER
+        message: 'Value must be one of: PALLET, CARTON, PARCEL, TOTE, OTHER'
+      tags:
+      - dimension
+      labels:
+        example: PALLET
+        synonyms: unit type; handling unit type
+    - name: content_gtin
+      type: STRING
+      required: false
+      description: GS1 GTIN of the trade items on a unit that holds one item type only, left-padded to 14 digits,
+        as the label states it; null for a mixed unit. Not the base-unit gtin of DP320
+      sensitivity: internal
+      businessName: Content Gtin
+      businessDefinition: Lets a receiving warehouse book a single-item pallet without opening it and shows which
+        product a lost unit held.
+      validationRules:
+      - type: regex
+        constraint: ^[0-9]{14}$
+        message: Value must match pattern ^[0-9]{14}$
+      labels:
+        example: '10004127710108'
+        synonyms: content GTIN; trade item number
+    - name: content_trade_item_count
+      type: INTEGER
+      required: false
+      description: Number of trade items of content_gtin on the unit, as the label or despatch advice states it;
+        null when content_gtin is null
+      sensitivity: internal
+      businessName: Content Trade Item Count
+      businessDefinition: The count a receipt checks against; a shortfall at receipt opens a claim on the shipment
+        the unit travelled on.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: content_trade_item_count cannot be negative
+      labels:
+        example: '48'
+        synonyms: item count; units on pallet
+    - name: gross_weight_kg
+      type: DECIMAL(18,3)
+      required: false
+      description: Gross weight of the unit with its contents and packaging, kilograms, as declared on the shipment
+        or weighed at the group warehouse; null when not given
+      sensitivity: internal
+      businessName: Gross Weight Kg
+      businessDefinition: Checks a unit against its consignment weight and sets the liability limit per kilogram
+        if the unit is lost.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: gross_weight_kg cannot be negative
+      labels:
+        example: '642.500'
+        synonyms: gross weight; unit weight; pallet weight
+    - name: warehouse_site_id
+      type: STRING
+      required: false
+      description: Warehouse Site Register (DP319) key of the group warehouse that built or dispatched the unit;
+        null for a unit the shipper built
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Warehouse Site ID
+      businessDefinition: Points a tracing query to the site whose task and inventory records hold the same SSCC,
+        and splits label coverage between the group's sites and shippers.
+      validationRules:
+      - type: regex
+        constraint: ^WHS-[0-9]{4}$
+        message: Value must match pattern ^WHS-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: WHS-0041
+        synonyms: warehouse site; dispatch site
+        references: bronze.sl_warehousing.warehouse_site_register_v1.warehouse_site_id
+    - name: parcel_tracking_number
+      type: STRING
+      required: false
+      description: Tracking number on the parcel label when the unit is handed to the group's parcel network, as
+        the parcel unit issues it; null for other units. A plain attribute
+      sensitivity: internal
+      businessName: Parcel Tracking Number
+      businessDefinition: Joins a carton to the parcel register and its delivery scans, which carry the tracking
+        number and not the SSCC.
+      labels:
+        example: SLP04127710024
+        synonyms: tracking number; parcel number
+    - name: change_type
+      type: STRING
+      required: true
+      description: CDC operation of the last change the transport management platform emitted for this unit
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: A DELETE retracts a unit declared in error and drops out of every count; a unit lost in
+        transit stays as a row, so the claim can find it.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: cdc op; change operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the last change to the unit was committed in the transport management platform
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders competing updates so the latest change wins, and dates a relabel or weight correction
+        a dispute asks about.
+      labels:
+        example: '2026-12-11T07:42:10Z'
+        synonyms: source commit time; last change time
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the last change; the as-of date of the current record and the partition
+        key
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: Shows how recently a unit's record changed; units are counted on logistic_unit_id, never
+        summed across dates.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-11'
+        synonyms: as of date; change date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: logistic_unit_register_key_unique
+        type: uniqueness
+        selector: logistic_unit_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (logistic_unit_id) must be unique per record.
+      - id: logistic_unit_register_required_complete
+        type: completeness
+        selector: shipment_id,logistic_unit_type_code,change_type,changed_at,record_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: logistic_unit_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: logistic_unit_register_logistic_unit_id_valid
+        type: valid_values
+        selector: logistic_unit_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LGU-[0-9]{9}$.
+      - id: logistic_unit_register_shipment_id_valid
+        type: valid_values
+        selector: shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SHP-[0-9]{8}$.
+      - id: logistic_unit_register_sscc_valid
+        type: valid_values
+        selector: sscc
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{18}$.
+      - id: logistic_unit_register_goods_item_id_valid
+        type: valid_values
+        selector: goods_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^GIT-[0-9]{9}$.
+      - id: logistic_unit_register_logistic_unit_type_code_valid
+        type: valid_values
+        selector: logistic_unit_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PALLET, CARTON, PARCEL, TOTE, OTHER.'
+      - id: logistic_unit_register_content_gtin_valid
+        type: valid_values
+        selector: content_gtin
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[0-9]{14}$.
+      - id: logistic_unit_register_warehouse_site_id_valid
+        type: valid_values
+        selector: warehouse_site_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WHS-[0-9]{4}$.
+      - id: logistic_unit_register_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: logistic_unit_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: logistic_unit_register_shipment_id_ref
+        type: valid_values
+        selector: shipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null shipment_id must exist in Shipment Master (DP179).
+      - id: logistic_unit_register_goods_item_id_ref
+        type: valid_values
+        selector: goods_item_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null goods_item_id must exist in Consignment Goods Item Register (DP183).
+      - id: logistic_unit_register_warehouse_site_id_ref
+        type: valid_values
+        selector: warehouse_site_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null warehouse_site_id must exist in Warehouse Site Register (DP319).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-shipments
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-warehouse-managers
+      - group:sl-forwarding-operators
+      - group:sl-parcel-network-managers
+      - group:sl-control-tower-analysts
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-shipments_visibility-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Trace each pallet, carton and parcel to the shipment it travels on within the Shipments,
+        Documents and Visibility domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: logistic_unit_register_semantic_model
+    description: 'Business semantics of Logistic Unit Register (DP184) for analysts, BI tools and AI agents. Grain:
+      One row per logistic unit (pallet, carton, parcel or tote) per shipment, current state keyed on logistic_unit_id
+      alone; a unit shipped again on a later shipment is a new row Exports to an Open Semantic Interchange (Apache
+      Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: logistic_unit_id
+      type: primary
+      expr: logistic_unit_id
+      description: Primary key. One row per logistic unit (pallet, carton, parcel or tote) per shipment, current
+        state keyed on logistic_unit_id alone; a unit shipped again on a later shipment is a new row
+    - name: shipment_id
+      type: foreign
+      expr: shipment_id
+      description: References Shipment Master (DP179); joins to its primary entity of the same name. Shipment Master
+        (DP179) key of the shipment the unit travels on
+    - name: goods_item_id
+      type: foreign
+      expr: goods_item_id
+      description: References Consignment Goods Item Register (DP183); joins to its primary entity of the same name.
+        Consignment Goods Item Register (DP183) key of the goods item the unit carries, where it carries one goods
+        item only; null for a mixed unit
+    - name: warehouse_site_id
+      type: foreign
+      expr: warehouse_site_id
+      description: References Warehouse Site Register (DP319); joins to its primary entity of the same name. Warehouse
+        Site Register (DP319) key of the group warehouse that built or dispatched the unit; null for a unit the
+        shipper built
+    dimensions:
+    - name: logistic_unit_type_code
+      type: categorical
+      expr: logistic_unit_type_code
+      description: Kind of logistic unit as declared on the shipment, a list this product owns
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: CDC operation of the last change the transport management platform emitted for this unit
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date (UTC) of the last change; the as-of date of the current record and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: logistic_unit_count
+      description: Count of distinct logistic units; filter change_type <> 'DELETE' for live units.
+      agg: count_distinct
+      expr: logistic_unit_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: shipment_count
+      description: Count of distinct shipments the selected units travel on.
+      agg: count_distinct
+      expr: shipment_id
+      createMetric: false
+      aggTimeDimension: record_date
+    metrics:
+    - name: live_logistic_unit_count
+      description: 'Logistic units on the group''s shipments, retracted units left out: the base of label coverage.'
+      type: simple
+      measure: logistic_unit_count
+      filter: change_type <> concat('DEL', 'ETE')
+      owner: sl-shipments
+    - name: sscc_labelled_unit_count
+      description: Live units carrying an SSCC, the units a warehouse or delivery scan can be matched to a shipment
+        for.
+      type: simple
+      measure: logistic_unit_count
+      filter: change_type <> concat('DEL', 'ETE') AND sscc IS NOT NULL
+      owner: sl-shipments
+    - name: sscc_label_coverage
+      description: 'Share of live units with an SSCC, by unit type, site or shipper: the ceiling on scan-to-shipment
+        matching.'
+      type: ratio
+      numerator: sscc_labelled_unit_count
+      denominator: live_logistic_unit_count
+      owner: sl-shipments
+    - name: traceable_shipment_count
+      description: Shipments with at least one SSCC-labelled unit, the shipments a scanned pallet or carton can
+        be traced to.
+      type: simple
+      measure: shipment_count
+      filter: change_type <> concat('DEL', 'ETE') AND sscc IS NOT NULL
+      owner: sl-shipments
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per logistic unit (pallet, carton, parcel or tote) per shipment, current state keyed on logistic_unit_id
+        alone; a unit shipped again on a later shipment is a new row
+      ai-instructions: 'Current view, one row per logistic unit per shipment; drop change_type = ''DELETE''. To
+        trace a scanned SSCC, look it up here and take the row whose shipment was live at the scan date: one SSCC
+        can recur on a later shipment, so never treat sscc as unique or as a join key. Count units on logistic_unit_id.
+        Shipment data is commercial: answer only within the asking customer''s own shipments.'
+      ai-example-questions: Which shipment and consignment does the unit with SSCC 000412771000000123 belong to?
+        | What share of live logistic units carry an SSCC label, by unit type and group warehouse? | How many pallets
+        and parcels travel on shipment SHP-00412771, and which have a parcel tracking number?
+      ai-synonyms: SSCC Register; Pallet Register; Handling Unit Register; Logistic Unit Master; Package Register
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp184_logistic_unit_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-logistic-unit-register
+  description: Continuously lands sl.tms.logistic-unit.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table sl_bronze.shipments_visibility.logistic_unit_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - logistic_unit_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.tms.logistic-unit.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/shipments_visibility/dlq/logistic_unit_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.tms.logistic-unit.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-logistic-unit-register-v1
+lineage:
+  granularity: table_level
+  labels:
+    upstream-systems: Transport management platform, logistic units declared on the shipment from the shipper's
+      despatch advice or the group warehouse's dispatch (CDC over Redpanda)
+    taxonomy-lineage: Transport management platform, DP179, DP183, DP319 -> DP184 -> SSCC tracing of warehouse scans
+      (DP322, DP324, DP328, DP331 hold sscc as a plain value) and parcels (DP348 by parcel_tracking_number); no
+      reader wired in the taxonomy yet
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-shipments
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp184_logistic_unit_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp184_logistic_unit_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-warehouse-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-forwarding-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-parcel-network-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-control-tower-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-shipments_visibility-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: logistic_unit_register
+    rules:
+    - id: logistic_unit_sscc_check_digit
+      type: accuracy
+      selector: sscc
+      threshold: 0.995
+      operator: '>='
+      severity: warn
+      description: Where sscc is set, its 18th digit is the GS1 modulo-10 check digit of the first 17; a wrong digit
+        is a mis-keyed label that no scan will match.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: sscc (STRING)'
+    - id: logistic_unit_content_pair
+      type: accuracy
+      selector: content_gtin,content_trade_item_count,goods_item_id
+      threshold: 0.99
+      operator: '>='
+      severity: warn
+      description: content_trade_item_count is set only with content_gtin, and a unit with content_gtin carries
+        one goods item (goods_item_id set); mixed units leave all three null.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: content_gtin (STRING), goods_item_id
+        (STRING)'

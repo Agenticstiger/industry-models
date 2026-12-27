@@ -1,0 +1,321 @@
+{
+ "ref": "DP191",
+ "name": "Subscription Three-Way Match Position",
+ "layer": "silver",
+ "schema_name": "revenue_assurance",
+ "table": "subscription_three_way_match_position",
+ "domain": "Revenue Assurance and Fraud",
+ "domain_code": "revenue_assurance",
+ "subdomain": "Usage, Order-to-Bill and Partner Reconciliation",
+ "capability": "three-way match of inventory, network and billing per subscription",
+ "value_stream": "Revenue",
+ "owner_team": "tc-revenue-assurance",
+ "grain": "One row per subscription, or per unmatched network profile, per reconciliation date, matching product inventory, network subscriber data and billing",
+ "description": "Silver daily match with one row per subscription, or per network profile with no subscription, and reconciliation date. It compares the product inventory status, the network profile in the subscriber data, the charging account and whether the recurring charge was billed in the last cycle. Each result is classed as matched or as a served-not-billed, billed-not-served, inventory-only or network-orphan mismatch, with the monthly charge at stake and its resolution state. The installed-base reconciliation reads it.",
+ "business_value": "Lines served but not billed leak revenue every month, and lines billed after they ceased overcharge customers; without a daily three-way match neither is found until the monthly close, when the bill can no longer be corrected cheaply.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-assurance-analysts",
+  "billing-operations",
+  "network-inventory-analysts"
+ ],
+ "pii_readers": [
+  "revenue-assurance-analysts",
+  "billing-operations"
+ ],
+ "standards": [
+  "TM Forum TMF637 Product Inventory"
+ ],
+ "upstream_systems": "Product inventory (CDC over Redpanda), network subscriber profile snapshot, charging and billing masters, built daily",
+ "taxonomy_lineage": "Product inventory, subscriber data and billing -> DP066, DP070, DP100, DP130, DP090, DP131 -> DP191 -> installed-base three-way reconciliation; also read by DP186",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that matches, for each subscription and for each network profile without one, the inventory status on the recon date from the daily subscription snapshot (DP090), the network profile of the day (DP070), the charging account state (DP100) and the recurring charge lines of the last billing cycle (DP131, with the invoice DP130 that carries them). It writes one row per match result and recon date, classes the result, and carries the first detection date and the resolution state forward while a mismatch stays open.",
+ "consumes": [
+  [
+   "DP090",
+   "Inventory status of each subscription as at the recon date, read from the daily snapshot rather than the current register"
+  ],
+  [
+   "DP131",
+   "Recurring charge lines of the last billing cycle, the evidence for billed, not billed and billed after cease"
+  ]
+ ],
+ "unique": [
+  "match_position_id",
+  "recon_date"
+ ],
+ "partition_by": [
+  "recon_date"
+ ],
+ "columns": [
+  {
+   "name": "match_position_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^MPS-[0-9]{8}-[0-9A-F]{10}$",
+   "semanticType": "identifier",
+   "desc": "Surrogate key of one match result for a subscription or network profile on a date: MPS, the reconciliation date as eight digits and ten hexadecimal digits derived from the natural key",
+   "bd": "Gives each line one result per day, so the three-way match is quoted by one key in a revenue control and in a leakage case.",
+   "example": "MPS-20261201-7F3A9C2D10",
+   "syn": "match result id; three-way match key"
+  },
+  {
+   "name": "recon_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Reconciliation date: the day the three sources were read, as at the end of that day",
+   "bd": "Sets the day the mismatch is measured, so value at risk and first detection are dated on one basis.",
+   "example": "2026-12-01",
+   "syn": "reconciliation date; match date"
+  },
+  {
+   "name": "subscription_id",
+   "type": "STRING",
+   "sens": "pii",
+   "fk": "DP066.subscription_id",
+   "regex": "^SUB-[0-9]{10}$",
+   "semanticType": "identifier",
+   "desc": "Subscription Register (DP066) key of the line; empty when only the network holds the profile",
+   "bd": "Ties the match result to the line's contract and bill, the key that a leakage case or a bill correction works on.",
+   "example": "SUB-0004823117",
+   "syn": "line; subscription"
+  },
+  {
+   "name": "subscriber_profile_snapshot_id",
+   "type": "STRING",
+   "sens": "internal",
+   "fk": "DP070.subscriber_profile_snapshot_id",
+   "regex": "^NSP-[0-9]{8}-[0-9]{10}$",
+   "semanticType": "identifier",
+   "desc": "Network Subscriber Profile Snapshot (DP070) key of the network profile matched on the date; null when the network holds no profile for the line",
+   "bd": "Shows what the network had provisioned on the day, so a served-not-billed line is checked against its provisioned service.",
+   "example": "NSP-20261201-0000412877",
+   "syn": "network profile snapshot; provisioned profile"
+  },
+  {
+   "name": "imsi_token",
+   "type": "STRING",
+   "sens": "restricted",
+   "desc": "Hashed IMSI of the network profile, the only form of the IMSI this product holds; null when no profile was found",
+   "bd": "Lets the match join a network profile without carrying the IMSI, which stays in its restricted master.",
+   "example": "imsi-5c1d7a90e2b8",
+   "syn": "hashed IMSI; profile token"
+  },
+  {
+   "name": "charging_account_id",
+   "type": "STRING",
+   "sens": "pii",
+   "fk": "DP100.charging_account_id",
+   "regex": "^CHA-[0-9]{10}$",
+   "semanticType": "identifier",
+   "desc": "Charging Account Register (DP100) key of the line's account in the charging system on the recon date",
+   "bd": "Connects the line's charging state to the billing account it draws on, the third source of the match.",
+   "example": "CHA-0004823117",
+   "syn": "charging account; charging key"
+  },
+  {
+   "name": "invoice_id",
+   "type": "STRING",
+   "sens": "internal",
+   "fk": "DP130.invoice_id",
+   "regex": "^INV-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$",
+   "semanticType": "identifier",
+   "desc": "Invoice Register (DP130) key of the latest bill that carries the line's recurring charge; null when none was billed in the last cycle",
+   "bd": "Gives the bill that proves a recurring charge was billed, the evidence a credit or a re-bill starts from.",
+   "example": "INV-2026-11-004482117",
+   "syn": "recurring bill; carrying invoice"
+  },
+  {
+   "name": "inventory_status_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CREATED",
+    "PENDING_ACTIVE",
+    "ACTIVE",
+    "SUSPENDED",
+    "PENDING_TERMINATE",
+    "TERMINATED",
+    "CANCELLED",
+    "ABORTED"
+   ],
+   "desc": "Subscription status in the product inventory on the recon date, in TMF637 product status values as DP066 and DP090 spell them; null when the line is not in the inventory",
+   "bd": "A line the inventory calls active but the network does not serve is a service gap; a terminated line still served is a leak.",
+   "example": "ACTIVE",
+   "syn": "inventory status; product status"
+  },
+  {
+   "name": "profile_status_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACTIVE",
+    "BARRED_OUTGOING",
+    "BARRED_ALL",
+    "DELETED"
+   ],
+   "desc": "Status of the network profile on the recon date in the subscriber data store, as DP070 spells it; null when no profile exists",
+   "bd": "A profile barred on the network while billed as active is a service the customer pays for and cannot use.",
+   "example": "ACTIVE",
+   "syn": "network profile status; HSS status"
+  },
+  {
+   "name": "charging_account_state_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRE_ACTIVE",
+    "ACTIVE",
+    "GRACE",
+    "SUSPENDED",
+    "TERMINATED"
+   ],
+   "desc": "State of the line's charging account on the recon date, as DP100 spells it; null when no account exists",
+   "bd": "Shows whether the charging system will rate usage for the line, the test that a served line is chargeable.",
+   "example": "ACTIVE",
+   "syn": "charging state; account state"
+  },
+  {
+   "name": "recurring_billing_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BILLED_LAST_CYCLE",
+    "NOT_BILLED",
+    "BILLED_AFTER_CEASE"
+   ],
+   "desc": "Whether the recurring charge was billed in the last cycle: BILLED_LAST_CYCLE (a recurring charge is on an invoice), NOT_BILLED (none), or BILLED_AFTER_CEASE (billed after the line stopped being served)",
+   "bd": "Separates a line served but unbilled, a revenue leak, from one billed after it ceased, a customer overcharge: the two directions of this register.",
+   "example": "BILLED_LAST_CYCLE",
+   "syn": "recurring billing status; billed status"
+  },
+  {
+   "name": "match_class_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MATCHED",
+    "SERVED_NOT_BILLED",
+    "BILLED_NOT_SERVED",
+    "INVENTORY_ONLY",
+    "NETWORK_ORPHAN"
+   ],
+   "desc": "Three-way match result: MATCHED (inventory, network and bill agree), SERVED_NOT_BILLED, BILLED_NOT_SERVED, INVENTORY_ONLY (inventory only) or NETWORK_ORPHAN (network only)",
+   "bd": "Routes each result to its owner: served-not-billed to billing, billed-not-served to network operations, orphans to inventory clean-up.",
+   "example": "SERVED_NOT_BILLED",
+   "syn": "match class; mismatch class"
+  },
+  {
+   "name": "monthly_value_at_risk_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "a value at risk is zero or positive",
+   "desc": "Recurring charge at stake per month on the mismatch, in EUR: the monthly charge of the line on the recon date, zero when matched",
+   "bd": "Sizes the leak or overcharge so the fix can be prioritised; the sum over one date is the monthly exposure.",
+   "example": "49.99",
+   "syn": "value at risk; monthly exposure"
+  },
+  {
+   "name": "first_detected_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "First recon date on which this mismatch was found, carried forward while it stays open",
+   "bd": "Measures how long a leak has run, which sets the age of the leakage case and the write-off decision.",
+   "example": "2026-11-03",
+   "syn": "first seen date; detection date"
+  },
+  {
+   "name": "match_resolution_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN",
+    "FIXED",
+    "ACCEPTED",
+    "WRITTEN_OFF"
+   ],
+   "desc": "Resolution state of the mismatch on this date: OPEN (to fix), FIXED (corrected in inventory, network or billing), ACCEPTED (kept as an exception) or WRITTEN_OFF",
+   "bd": "Open items are the revenue team's backlog; accepted and written-off items are reviewed, not dropped silently.",
+   "example": "OPEN",
+   "syn": "resolution status; fix state"
+  }
+ ],
+ "measures": [
+  {
+   "name": "match_position_count",
+   "agg": "count_distinct",
+   "expr": "match_position_id",
+   "desc": "Count of distinct match results in the rows selected; each line counts once per date."
+  },
+  {
+   "name": "value_at_risk_total_eur",
+   "agg": "sum",
+   "expr": "monthly_value_at_risk_eur",
+   "desc": "Monthly charge at stake summed across positions on one recon_date; a daily position, so never summed across dates.",
+   "non_additive": true
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unmatched_position_count",
+   "desc": "Match results that are not MATCHED on the recon date.",
+   "type": "simple",
+   "measure": "match_position_count",
+   "filter": "match_class_code <> 'MATCHED'"
+  },
+  {
+   "name": "served_not_billed_count",
+   "desc": "Lines served on the network but with no recurring charge billed in the last cycle.",
+   "type": "simple",
+   "measure": "match_position_count",
+   "filter": "match_class_code = 'SERVED_NOT_BILLED'"
+  },
+  {
+   "name": "open_exposure_eur",
+   "desc": "Monthly charge at stake on mismatches still OPEN, in EUR.",
+   "type": "simple",
+   "measure": "value_at_risk_total_eur",
+   "filter": "match_resolution_status_code = 'OPEN'"
+  },
+  {
+   "name": "unmatched_share",
+   "desc": "Share of match results that are not MATCHED on the recon date.",
+   "type": "ratio",
+   "numerator": "unmatched_position_count",
+   "denominator": "match_position_count"
+  }
+ ],
+ "ai_instructions": "One row per subscription or unmatched network profile per recon_date. Read one recon_date at a time: sum value at risk for one date only, since a line open on several dates counts each time. Count results with count distinct match_position_id. Named-person billing data: revenue control and bill correction only, never marketing or churn (ePrivacy Art 6). imsi_token is a token: never reverse it.",
+ "ai_questions": "How many subscriptions were served but not billed on 30 November 2026, and what monthly value was at risk? | Which open mismatches were first detected more than 90 days before 1 December 2026? | What share of lines were unmatched on 1 December 2026?",
+ "ai_synonyms": "Three-Way Match Position; Inventory Network Billing Match; Subscription Match Register",
+ "restricted_readers": [
+  "revenue-assurance-analysts",
+  "network-inventory-analysts"
+ ]
+}

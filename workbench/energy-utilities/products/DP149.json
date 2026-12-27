@@ -1,0 +1,303 @@
+{
+ "ref": "DP149",
+ "name": "Renewable Production Forecast",
+ "layer": "silver",
+ "domain": "Generation and Plant Operations",
+ "domain_code": "generation",
+ "subdomain": "Forecasting",
+ "schema_name": "generation",
+ "table": "renewable_production_forecast",
+ "capability": "unit-level production forecasts with their issue time and weather basis",
+ "value_stream": "Generate and Optimise",
+ "owner_team": "eu-generation",
+ "grain": "One row per generating unit per forecast issue time per 15-minute delivery period.",
+ "description": "Every production forecast for the group's renewable units, one row per unit, issue time and 15-minute delivery period: median and 10th and 90th percentile output, capacity assumed available, forecast source, weather run and purpose (day-ahead, intraday, balancing or transparency), a flag on the final forecast before gate closure, and once delivered the measured output and absolute error. Forecast accuracy and the imbalance it causes are measured from it.",
+ "business_value": "Balance responsibility turns every forecast error into an imbalance charge, so without a dated record of each forecast and its inputs the group cannot tell a bad model from a bad weather run, or prove what it knew when it bid.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "renewable-forecasters",
+  "energy-traders",
+  "imbalance-settlement",
+  "ai-agents"
+ ],
+ "standards": [
+  "Commission Regulation (EU) 2017/2195 (EB GL) Art 53",
+  "Regulation (EU) 2019/943 Art 5"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived), with forecast values from the in-house forecasting model and vendor forecast feeds",
+ "taxonomy_lineage": "DP013, DP130, DP132, DP137 -> DP149 -> DP154, DP178",
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that lands each unit's forecast values from the in-house model and vendor feeds, joins the weather run used (DP013) and the curtailment limits in force at issue time (DP132), flags the last forecast issued before the gate closure of each purpose, and after delivery adds measured connection-point output (DP137) and the absolute error.",
+ "consumes": [
+  [
+   "DP013",
+   "Weather observations and forecasts used as model inputs, matched to the weather run each forecast used."
+  ],
+  [
+   "DP132",
+   "Curtailment and redispatch limits in force at issue time, which reduce the capacity a unit can offer."
+  ],
+  [
+   "DP137",
+   "Measured connection-point output in each delivery period, the base against which forecast error is measured."
+  ]
+ ],
+ "partition_by": [
+  "delivery_date"
+ ],
+ "columns": [
+  {
+   "name": "production_forecast_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one forecast value: unit, issue time and delivery period",
+   "bd": "The single forecast value a trader or balance planner can trace back to its model run and issue time, so a forecast error is tied to the run that made it.",
+   "example": "PF-GU-0412-01-202611120600-202611120800",
+   "syn": "forecast value id; forecast key",
+   "pk": true,
+   "semanticType": "identifier"
+  },
+  {
+   "name": "generating_unit_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Generating unit forecast, as registered in the Generating Unit Register (DP130)",
+   "bd": "Forecasts are only meaningful per unit: adding them up before a balancing decision hides which unit is driving the imbalance.",
+   "example": "GU-0412-01",
+   "syn": "unit id; park id",
+   "fk": "DP130.generating_unit_id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "issue_time_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time in UTC when the forecast was issued, the moment its inputs were fixed",
+   "bd": "Fixes what the forecaster knew at the time, so forecast accuracy is judged on information that was available then, not after the fact.",
+   "example": "2026-11-12T06:00:00Z",
+   "syn": "issue time; forecast time"
+  },
+  {
+   "name": "delivery_period_start_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start in UTC of the 15-minute delivery period the forecast covers",
+   "bd": "Matches the forecast to the 15-minute products traded and to the metered output it is measured against, so forecast error can be computed period by period.",
+   "example": "2026-11-12T08:00:00Z",
+   "syn": "delivery start; period start"
+  },
+  {
+   "name": "delivery_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "none",
+   "desc": "Local market delivery day of the delivery period, as the Settlement Period Calendar (DP011) dates it; the partition key",
+   "bd": "The day on which forecasts are compared with output, bought and balanced, so daily forecast quality and imbalance cost are reported on one basis.",
+   "example": "2026-11-12",
+   "syn": "delivery day; period date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "horizon_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Lead time in minutes from issue time to the start of the delivery period",
+   "bd": "Forecast accuracy falls as the horizon grows, so day-ahead and intraday forecasts are kept apart before they are compared with output.",
+   "example": "120",
+   "syn": "lead time; horizon",
+   "range": ">= 0",
+   "range_msg": "horizon_minutes must not be negative"
+  },
+  {
+   "name": "forecast_p50_mw",
+   "type": "DECIMAL(12,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Median forecast of the unit's average output in the delivery period, in MW; quantiles do not add across units, so a portfolio median is only approximated by their sum",
+   "bd": "The central expectation that traders bid and hedge against; a biased median produces systematic imbalance charges in every period.",
+   "example": "41.250",
+   "syn": "central forecast; P50 MW"
+  },
+  {
+   "name": "forecast_p10_mw",
+   "type": "DECIMAL(12,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "10th percentile of the output forecast for the delivery period, in MW: output is expected to exceed this value 90% of the time",
+   "bd": "The low case that sizes the downside: it sets how much spare capacity must be held to cover a shortfall without paying imbalance.",
+   "example": "28.900",
+   "syn": "low case; P10 MW"
+  },
+  {
+   "name": "forecast_p90_mw",
+   "type": "DECIMAL(12,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "90th percentile of the output forecast for the delivery period, in MW: output is expected to stay below this value 90% of the time",
+   "bd": "The high case that sizes surplus: it shows how much output may need to be sold short-term or curtailed when the wind or sun is stronger than planned.",
+   "example": "52.700",
+   "syn": "high case; P90 MW"
+  },
+  {
+   "name": "available_capacity_mw",
+   "type": "DECIMAL(12,3)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Capacity assumed available in the delivery period after outages, derating and curtailment limits, in MW",
+   "bd": "The ceiling on what the unit can deliver; a forecast above it points to a stale outage plan, and it is where unit availability reaches the forecast.",
+   "example": "148.500",
+   "syn": "available MW; capacity assumed"
+  },
+  {
+   "name": "forecast_provider",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Whether the forecast came from the group's own model or from an external forecast vendor",
+   "bd": "Lets the forecasting team compare its own model with vendor forecasts on the same periods and decide which to pay for.",
+   "example": "IN_HOUSE",
+   "syn": "forecast source; model source",
+   "dim": true,
+   "enum": [
+    "IN_HOUSE",
+    "VENDOR"
+   ]
+  },
+  {
+   "name": "weather_model_run_utc",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Issue time in UTC of the numerical weather prediction run the forecast used as input",
+   "bd": "Explains a forecast jump at a run boundary: when a new weather run lands, the forecast should move with it, and a delayed run shows up here as stale inputs.",
+   "example": "2026-11-12T00:00:00Z",
+   "syn": "weather run; NWP run"
+  },
+  {
+   "name": "forecast_purpose",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Market or reporting purpose the forecast serves: day-ahead, intraday, balancing or transparency",
+   "bd": "Keeps each forecast to the decision it informs, so the day-ahead bid, the intraday trade and the balancing plan are each judged on their own horizon.",
+   "example": "INTRADAY",
+   "syn": "use case; forecast type",
+   "dim": true,
+   "enum": [
+    "DAY_AHEAD",
+    "INTRADAY",
+    "BALANCING",
+    "TRANSPARENCY"
+   ]
+  },
+  {
+   "name": "final_forecast_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True on the last forecast issued before the gate closure of the market its purpose serves (the day-ahead auction, or the period's intraday gate closure)",
+   "bd": "Marks the forecast each position was actually taken on, so forecast accuracy and imbalance are judged on that forecast and not on every update issued before it.",
+   "example": "true",
+   "syn": "gate-closure forecast; bid forecast"
+  },
+  {
+   "name": "actual_output_mw",
+   "type": "DECIMAL(12,3)",
+   "sens": "confidential",
+   "desc": "Measured average net output of the unit in the delivery period at its connection point (DP137), in MW; null until the period has been measured",
+   "bd": "The outcome the forecast is scored against; the gap between the two is the energy the balance responsible party pays imbalance on.",
+   "example": "36.400",
+   "syn": "actual MW; measured output"
+  },
+  {
+   "name": "absolute_error_mw",
+   "type": "DECIMAL(12,3)",
+   "sens": "confidential",
+   "desc": "Absolute difference between forecast_p50_mw and actual_output_mw in MW; null until the period has been measured",
+   "bd": "The size of the miss in each period, averaged into the mean absolute error that forecast vendors and the in-house model are compared and paid on.",
+   "example": "4.850",
+   "syn": "absolute error; forecast miss"
+  }
+ ],
+ "measures": [
+  {
+   "name": "forecast_value_count",
+   "agg": "count_distinct",
+   "expr": "production_forecast_id",
+   "desc": "Distinct forecast values in the selection."
+  },
+  {
+   "name": "forecast_p50_mw",
+   "agg": "avg",
+   "expr": "forecast_p50_mw",
+   "desc": "Mean median forecast in MW per unit and delivery period across the selected rows; a power level, averaged and never summed across periods."
+  },
+  {
+   "name": "actual_output_mw",
+   "agg": "avg",
+   "expr": "actual_output_mw",
+   "desc": "Mean measured output in MW per unit and delivery period across the selected rows."
+  },
+  {
+   "name": "absolute_error_mw",
+   "agg": "avg",
+   "expr": "absolute_error_mw",
+   "desc": "Mean absolute error of the median forecast in MW per unit and delivery period: the MAE of the selected forecasts."
+  },
+  {
+   "name": "available_capacity_mw",
+   "agg": "avg",
+   "expr": "available_capacity_mw",
+   "desc": "Mean capacity assumed available in MW per unit and delivery period across the selected rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "day_ahead_mae_mw",
+   "type": "simple",
+   "measure": "absolute_error_mw",
+   "filter": "forecast_purpose = 'DAY_AHEAD' AND final_forecast_flag = true",
+   "desc": "Mean absolute error in MW of the day-ahead forecasts the bids were based on, per unit and delivery period."
+  },
+  {
+   "name": "intraday_mae_mw",
+   "type": "simple",
+   "measure": "absolute_error_mw",
+   "filter": "forecast_purpose = 'INTRADAY' AND final_forecast_flag = true",
+   "desc": "Mean absolute error in MW of the last intraday forecasts before each period's gate closure, the error left to imbalance."
+  },
+  {
+   "name": "day_ahead_available_capacity_mw",
+   "type": "simple",
+   "measure": "available_capacity_mw",
+   "filter": "forecast_purpose = 'DAY_AHEAD' AND final_forecast_flag = true",
+   "desc": "Mean capacity assumed available over the same day-ahead forecasts, the normaliser of the day-ahead error."
+  },
+  {
+   "name": "day_ahead_nmae",
+   "type": "ratio",
+   "numerator": "day_ahead_mae_mw",
+   "denominator": "day_ahead_available_capacity_mw",
+   "desc": "Day-ahead mean absolute error as a share of the capacity assumed available, comparable across units and vendors of different size."
+  }
+ ],
+ "ai_instructions": "One row per unit, issue time and delivery period. Score accuracy on final_forecast_flag = true rows of one forecast_purpose; never mix purposes or issue times. MW are power levels: average them, or add them across units within one delivery period and issue only. Never add P10 or P90 across units. Actuals and errors are null until measured. Share forecasts only with forecasting, trading and imbalance teams.",
+ "ai_questions": "What was the day-ahead mean absolute error of each wind unit last month, and as a share of available capacity? | How did the 90th percentile forecast compare with the 10th percentile for unit GU-0412-01 on the same issue time? | Which units had a larger intraday than day-ahead forecast error this week?",
+ "ai_synonyms": "Production Forecast; Renewable Output Forecast; Wind and Solar Forecast Ledger",
+ "sectors": [
+  "renewables",
+  "generation"
+ ]
+}

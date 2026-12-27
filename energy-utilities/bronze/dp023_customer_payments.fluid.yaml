@@ -1,0 +1,722 @@
+# FLUID data product contract - Energy and Utilities industry accelerator (schema v0.7.6)
+# Taxonomy  : DP023 | Customer and Retail Energy
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic utility.receivables.payments.v1 -> Databricks Unity Catalog util_bronze.customer.customer_payments (Delta)
+# Lineage   : Receivables sub-ledger and bank statements -> DP023 -> DP031, DP032, DP330
+# Grain     : One row per payment event on a customer account (collection, receipt, return, refund, reversal or prepayment top-up), as recorded by the receivables sub-ledger.
+# Standards : ISO 20022 payment messages; EPC SEPA Direct Debit Core Rulebook; Directive (EU) 2019/944 Article 10(6)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.customer.customer_payments_v1
+name: Customer Payments
+description: 'Every payment event on a customer billing account: direct debit collections, bank transfers, card
+  and cash-agent receipts, returned direct debits, refunds, reversals and prepayment top-ups, as the receivables
+  sub-ledger records them. Each row carries the method, the signed amount in euro, the value date, the mandate reference,
+  any ISO 20022 return reason and any method fee charged. It is the first arrears signal, the evidence that a payment
+  plan is kept and the input to every cash and receivables figure.'
+domain: Customer and Retail Energy
+tags:
+- energy-utilities
+- bronze
+- source-aligned
+- customer
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp023
+  taxonomy-domain: customer
+  industry: energy-utilities
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: eu-customer
+  business-value: Without an event-level payment record, returned direct debits and missed receipts surface weeks
+    late, kept payment plans cannot be evidenced and method fees can exceed the group's direct cost unnoticed.
+  grain: One row per payment event on a customer account (collection, receipt, return, refund, reversal or prepayment
+    top-up), as recorded by the receivables sub-ledger.
+  consumers: collections-managers, finance-analysts, affordability-teams, ai-agents
+  generated-by: industry-models
+  standards: ISO 20022 payment messages; EPC SEPA Direct Debit Core Rulebook; Directive (EU) 2019/944 Article 10(6)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: eu-customer
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#eu-customer'
+    oncall: eu-customer-oncall
+  createdAt: '2026-11-20T00:00:00Z'
+  businessContext:
+    domain: Customer and Retail Energy
+    subdomain: Payments
+    businessCapability: customer payment events and cash receipts on billing accounts
+    valueStream: Customer to Cash
+exposes:
+- exposeId: customer_payments
+  title: Customer Payments
+  description: 'Without an event-level payment record, returned direct debits and missed receipts surface weeks
+    late, kept payment plans cannot be evidenced and method fees can exceed the group''s direct cost unnoticed.
+    Grain: One row per payment event on a customer account (collection, receipt, return, refund, reversal or prepayment
+    top-up), as recorded by the receivables sub-ledger.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - energy-utilities
+  - bronze
+  - source-aligned
+  - customer
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: util_bronze
+      schema: customer
+      table: customer_payments
+      region: eu-central-1
+      partitionBy: &id001
+      - value_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: util_bronze
+  contract:
+    schema:
+    - name: payment_id
+      type: STRING
+      required: true
+      description: Enterprise-unique identifier of one payment event recorded on a customer account
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Payment ID
+      businessDefinition: Single reference for one cash movement, so a collection, its return and its re-presentation
+        each reconcile to the bank statement line they came from.
+      tags:
+      - primary-key
+      labels:
+        example: PAY-2026-11-0019283
+        synonyms: payment reference; transaction id
+    - name: customer_account_id
+      type: STRING
+      required: true
+      description: Billing account (contract account) credited or debited by the payment event
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Customer Account ID
+      businessDefinition: Places each cash movement on the account it settles, which is where arrears, credit balances
+        and plans are measured.
+      tags:
+      - foreign-key
+      labels:
+        example: CA-00771204
+        synonyms: billing account; contract account
+        references: bronze.customer.customer_account_register_v1.customer_account_id
+    - name: payment_plan_id
+      type: STRING
+      required: false
+      description: Payment plan the payment counts towards; empty when the payment is outside any plan
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Payment Plan ID
+      businessDefinition: Shows which instalments a plan has collected, so a kept plan is evidenced from actual
+        receipts and not from the customer's word.
+      tags:
+      - foreign-key
+      labels:
+        example: PP-2026-004417
+        synonyms: plan instalment; arrangement id
+        references: bronze.customer.payment_plans_v1.payment_plan_id
+    - name: payment_method
+      type: STRING
+      required: true
+      description: Channel the money moved through
+      sensitivity: internal
+      businessName: Payment Method
+      businessDefinition: 'Sets the collection route and its cost: direct debits carry return risk, prepayment top-ups
+        fund the meter directly and cash-agent receipts arrive late.'
+      validationRules:
+      - type: enum
+        constraint: SEPA_DIRECT_DEBIT,SEPA_CREDIT_TRANSFER,INSTANT_TRANSFER,CARD,PREPAYMENT_TOPUP,CASH_AGENT
+        message: 'Value must be one of: SEPA_DIRECT_DEBIT, SEPA_CREDIT_TRANSFER, INSTANT_TRANSFER, CARD, PREPAYMENT_TOPUP,
+          CASH_AGENT'
+      tags:
+      - dimension
+      labels:
+        example: SEPA_DIRECT_DEBIT
+        synonyms: payment channel; collection method
+    - name: payment_event_type
+      type: STRING
+      required: true
+      description: 'Kind of event: COLLECTION a direct debit settled, RECEIPT money received by transfer, card,
+        cash agent or top-up, RETURN a debit returned unpaid, REFUND money paid back, REVERSAL an earlier event
+        cancelled'
+      sensitivity: internal
+      businessName: Payment Event Type
+      businessDefinition: Separates money that came in from money that bounced or went back out, so cash collected
+        is never overstated by returns.
+      validationRules:
+      - type: enum
+        constraint: COLLECTION,RECEIPT,RETURN,REFUND,REVERSAL
+        message: 'Value must be one of: COLLECTION, RECEIPT, RETURN, REFUND, REVERSAL'
+      tags:
+      - dimension
+      labels:
+        example: RETURN
+        synonyms: event kind; movement type
+    - name: amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: 'Signed amount of the event in euro: collections and receipts positive, returns and refunds negative,
+        a reversal the opposite sign of the event it cancels'
+      sensitivity: confidential
+      businessName: Amount Eur
+      businessDefinition: Net cash effect on the account, the figure cash forecasts and receivables reconciliations
+        are built on.
+      labels:
+        example: '-84.20'
+        synonyms: payment amount; cash amount
+    - name: method_fee_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Charge for the payment method in euro, if any; Directive (EU) 2019/944 Article 10(6) caps it
+        at the payee's direct cost of the method
+      sensitivity: confidential
+      businessName: Method Fee Eur
+      businessDefinition: Fees charged for paying by a given method; a fee above direct cost is a complaint and
+        refund exposure, so the total is watched.
+      labels:
+        example: '0.00'
+        synonyms: payment fee; method charge
+    - name: sepa_mandate_reference
+      type: STRING
+      required: false
+      description: SEPA direct debit mandate used for a collection; empty for other methods
+      sensitivity: internal
+      businessName: Sepa Mandate Reference
+      businessDefinition: Links a collection to the customer's authorisation for it, so a disputed debit can be
+        traced to the mandate that allowed it.
+      labels:
+        example: MND-0005521-2024
+        synonyms: mandate id; direct debit mandate
+    - name: return_reason_code
+      type: STRING
+      required: false
+      description: ISO 20022 return reason code of a returned direct debit, such as AM04 insufficient funds, MD06
+        refund requested by the payer or AC04 closed account
+      sensitivity: internal
+      businessName: Return Reason Code
+      businessDefinition: 'Says why a debit failed: insufficient funds is an affordability signal, an invalid account
+        is an administration fault to fix before the next collection.'
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z0-9]{4}$
+        message: Value must match pattern ^[A-Z0-9]{4}$
+      labels:
+        example: AM04
+        synonyms: return reason; bounce code
+    - name: value_date
+      type: DATE
+      required: true
+      description: Bank value date of the payment event; the business as-of date and the partition key
+      sensitivity: internal
+      businessName: Value Date
+      businessDefinition: Day the money counts as received or returned for cash and arrears reporting; late-posted
+        events keep their true value date.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-18'
+        synonyms: as of date; value day
+    - name: received_ts
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the payment event was recorded in the receivables sub-ledger
+      sensitivity: internal
+      businessName: Received Ts
+      businessDefinition: Shows when the group learned of the event, which dates the response to a missed or returned
+        payment.
+      labels:
+        example: '2026-11-18T06:42:19Z'
+        synonyms: recorded time; posting time
+    - name: payer_type
+      type: STRING
+      required: true
+      description: 'Who made the payment: the customer, a third party on their behalf, a social services body or
+        a debt agency'
+      sensitivity: internal
+      businessName: Payer Type
+      businessDefinition: Separates customers paying themselves from payments made for them, so affordability and
+        vulnerability cases are not read as the customer's own behaviour.
+      validationRules:
+      - type: enum
+        constraint: CUSTOMER,THIRD_PARTY,SOCIAL_SERVICES,DEBT_AGENCY
+        message: 'Value must be one of: CUSTOMER, THIRD_PARTY, SOCIAL_SERVICES, DEBT_AGENCY'
+      tags:
+      - dimension
+      labels:
+        example: CUSTOMER
+        synonyms: payer role; paying party
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: customer_payments_key_unique
+        type: uniqueness
+        selector: payment_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (payment_id) must be unique per record.
+      - id: customer_payments_required_complete
+        type: completeness
+        selector: customer_account_id,payment_method,payment_event_type,amount_eur,value_date,received_ts,payer_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: customer_payments_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: customer_payments_payment_method_valid
+        type: valid_values
+        selector: payment_method
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SEPA_DIRECT_DEBIT, SEPA_CREDIT_TRANSFER, INSTANT_TRANSFER, CARD, PREPAYMENT_TOPUP,
+          CASH_AGENT.'
+      - id: customer_payments_payment_event_type_valid
+        type: valid_values
+        selector: payment_event_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: COLLECTION, RECEIPT, RETURN, REFUND, REVERSAL.'
+      - id: customer_payments_return_reason_code_valid
+        type: valid_values
+        selector: return_reason_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z0-9]{4}$.
+      - id: customer_payments_payer_type_valid
+        type: valid_values
+        selector: payer_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CUSTOMER, THIRD_PARTY, SOCIAL_SERVICES, DEBT_AGENCY.'
+      - id: customer_payments_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: customer_payments_customer_account_id_ref
+        type: valid_values
+        selector: customer_account_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null customer_account_id must exist in Customer Account Register (DP014).
+      - id: customer_payments_payment_plan_id_ref
+        type: valid_values
+        selector: payment_plan_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null payment_plan_id must exist in Payment Plans (DP026).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: eu-customer
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:eu-collections-managers
+      - group:eu-finance-analysts
+      - group:eu-affordability-teams
+      - group:eu-ai-agents
+      - group:eu-data-stewards
+      - group:eu-ai-agent-gateway
+      writers:
+      - group:eu-bronze-customer-pipeline
+      columnRestrictions:
+      - principal: group:eu-ai-agent-gateway
+        columns:
+        - customer_account_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:eu-finance-analysts
+        columns:
+        - customer_account_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:eu-ai-agents
+        columns:
+        - customer_account_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Customer payment events and cash receipts on billing accounts within the Customer and Retail
+        Energy domain only; outputs must respect the product's classification and sovereignty policy, and no customer-facing
+        generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: customer_payments_semantic_model
+    description: 'Business semantics of Customer Payments (DP023) for analysts, BI tools and AI agents. Grain: One
+      row per payment event on a customer account (collection, receipt, return, refund, reversal or prepayment top-up),
+      as recorded by the receivables sub-ledger. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: value_date
+    entities:
+    - name: payment_id
+      type: primary
+      expr: payment_id
+      description: Primary key. One row per payment event on a customer account (collection, receipt, return, refund,
+        reversal or prepayment top-up), as recorded by the receivables sub-ledger.
+    - name: customer_account_id
+      type: foreign
+      expr: customer_account_id
+      description: References Customer Account Register (DP014); joins to its primary entity of the same name. Billing
+        account (contract account) credited or debited by the payment event
+    - name: payment_plan_id
+      type: foreign
+      expr: payment_plan_id
+      description: References Payment Plans (DP026); joins to its primary entity of the same name. Payment plan
+        the payment counts towards; empty when the payment is outside any plan
+    dimensions:
+    - name: payment_method
+      type: categorical
+      expr: payment_method
+      description: Channel the money moved through
+    - name: payment_event_type
+      type: categorical
+      expr: payment_event_type
+      description: 'Kind of event: COLLECTION a direct debit settled, RECEIPT money received by transfer, card,
+        cash agent or top-up, RETURN a debit returned unpaid, REFUND money paid back, REVERSAL an earlier event
+        cancelled'
+    - name: value_date
+      type: time
+      expr: value_date
+      description: Bank value date of the payment event; the business as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: payer_type
+      type: categorical
+      expr: payer_type
+      description: 'Who made the payment: the customer, a third party on their behalf, a social services body or
+        a debt agency'
+    measures:
+    - name: payment_amount_eur
+      description: Net signed value of payment events in euro, receipts positive and returns or refunds negative.
+      agg: sum
+      expr: amount_eur
+      createMetric: false
+      aggTimeDimension: value_date
+    - name: method_fee_total_eur
+      description: Total charges for payment methods in euro across the events.
+      agg: sum
+      expr: method_fee_eur
+      createMetric: false
+      aggTimeDimension: value_date
+    - name: payment_event_count
+      description: Count of distinct payment events.
+      agg: count_distinct
+      expr: payment_id
+      createMetric: false
+      aggTimeDimension: value_date
+    metrics:
+    - name: returned_direct_debit_count
+      description: Direct debits that were returned unpaid; the first arrears signal for an account.
+      type: simple
+      measure: payment_event_count
+      filter: payment_event_type = 'RETURN' AND payment_method = 'SEPA_DIRECT_DEBIT'
+      owner: eu-customer
+    - name: prepayment_topup_count
+      description: Prepayment top-ups recorded; the volume that funds prepayment meters.
+      type: simple
+      measure: payment_event_count
+      filter: payment_method = 'PREPAYMENT_TOPUP'
+      owner: eu-customer
+    - name: direct_debit_collection_count
+      description: Direct debits collected; the base of the direct-debit return rate.
+      type: simple
+      measure: payment_event_count
+      filter: payment_event_type = 'COLLECTION' AND payment_method = 'SEPA_DIRECT_DEBIT'
+      owner: eu-customer
+    - name: direct_debit_return_rate
+      description: Returned direct debits per direct debit collected in the period; a rising rate is an early affordability
+        signal.
+      type: ratio
+      numerator: returned_direct_debit_count
+      denominator: direct_debit_collection_count
+      owner: eu-customer
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per payment event on a customer account (collection, receipt, return, refund, reversal or prepayment
+        top-up), as recorded by the receivables sub-ledger.
+      ai-instructions: 'Append-only events: each payment_id is one movement, so sum amount_eur only over distinct
+        events and never add a return to the collection it reverses as if both were cash in. Filter on value_date
+        for period totals. Account-level balances live in DP031, not here. Payments are personal financial data:
+        never reveal account-level detail outside collections answers.'
+      ai-example-questions: How many direct debits were returned for insufficient funds last month? | What was the
+        net cash received on customer account CA-00771204 in October 2026? | Which payments count towards payment
+        plan PP-2026-004417?
+      ai-synonyms: Payment Events; Cash Receipts Ledger; Receivables Payments
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/dp023_customer_payments.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/README.md
+builds:
+- id: ingest-customer-payments
+  description: Continuously lands utility.receivables.payments.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table util_bronze.customer.customer_payments on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - customer_payments
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_append
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - utility.receivables.payments.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/util_bronze/customer/dlq/customer_payments
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: utility.receivables.payments.v1
+    kafka-cluster: utility-redpanda-events
+    consumer-group: forge-eu-customer-payments-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.customer.customer_account_balance_snapshot_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.customer.collections_treatment_scores_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.finance.retail_receivables_expected_credit_loss_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Receivables sub-ledger and bank statement feed (append over Redpanda)
+    taxonomy-lineage: Receivables sub-ledger and bank statements -> DP023 -> DP031, DP032, DP330
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - eu-customer
+    - eu-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/dp023_customer_payments.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/energy-utilities/bronze/dp023_customer_payments.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-energy-market-and-network-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:eu-collections-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-finance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-affordability-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:eu-bronze-customer-pipeline
+    permissions:
+    - write
+    - insert
+    - update

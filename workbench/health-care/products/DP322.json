@@ -1,0 +1,274 @@
+{
+  "ref": "DP322",
+  "name": "Primary Care Capitation Calculation",
+  "layer": "gold",
+  "schema_name": "revenue",
+  "table": "primary_care_capitation_calculation",
+  "domain": "Clinical Coding, Costing and Revenue",
+  "domain_code": "revenue",
+  "subdomain": "Funder Contracts and International Income",
+  "capability": "monthly capitation due to each primary care centre from its weighted list",
+  "value_stream": "Episode to Payment",
+  "owner_team": "hc-revenue-cycle",
+  "grain": "One row per primary care centre, funder capitation contract and capitation month (last calendar day of the month), with the list read at that day.",
+  "description": "Monthly capitation calculation for each primary care centre under each funder contract that pays per registered patient: the active registered list at month end, weighted by age band, sex and deprivation quintile, the monthly rate per weighted patient from the contract, the capitation due, and the adjustments that late registrations and failed identity or entitlement checks force. Finance and contract teams check the centre's claim against it before the funder pays.",
+  "business_value": "Without it each centre's monthly claim is built by hand from lists that drift, so late registrations and unverified entries are paid, then clawed back months later when the funder audits the list.",
+  "criticality": "medium",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P10Y",
+  "refresh": "monthly",
+  "consumers": [
+    "revenue-cycle-teams",
+    "contract-managers",
+    "finance-teams",
+    "ai-agents"
+  ],
+  "standards": [
+    "HL7 FHIR R5 Contract",
+    "HL7 FHIR R5 Group"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived from the registered population register, the GP practice registration event log, the health system care contract register, the master patient index and the deprivation reference)",
+  "taxonomy_lineage": "DP250, DP013, DP293, DP010, DP007, DP006 -> DP322 -> monthly capitation claims to funders (no downstream product yet)",
+  "sectors": [
+    "primary-care"
+  ],
+  "derived": true,
+  "build_schedule": "30 4 2 * *",
+  "build_desc": "Monthly dbt model on Databricks, run on the second day of the month, that counts each centre's active registrations at the capitation month's last day, weights them by age band, sex and deprivation quintile, applies the contract's monthly rate, counts late registration events and failed checks, and restates the prior month until the list check closes.",
+  "consumes": [
+    [
+      "DP250",
+      "Active registration periods at the capitation month's last day (valid_from on or before it, valid_to empty or after it, status ACTIVE), with birth year-month, administrative gender, geo_area_id and entitlement_verified_flag, for the weights and the checks."
+    ],
+    [
+      "DP013",
+      "Registration events recorded after the month close for the capitation month's list: the late registrations that adjust the claim."
+    ],
+    [
+      "DP293",
+      "The funder capitation contract (contract_direction FUNDER, payment_mechanism CAPITATION) with unit_price_eur and its term, read through care_contract_id."
+    ],
+    [
+      "DP010",
+      "identity_status of each registered patient, for the unverified count (UNVERIFIED or TEMPORARY)."
+    ],
+    [
+      "DP007",
+      "deprivation_quintile of each registered patient's geo_area_id, for the deprivation weight."
+    ]
+  ],
+  "unique": [
+    "capitation_calculation_id",
+    "organisation_id",
+    "care_contract_id",
+    "capitation_month"
+  ],
+  "partition_by": [
+    "capitation_month"
+  ],
+  "columns": [
+    {
+      "name": "capitation_calculation_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Surrogate key of one row: CAP-, the capitation month as yyyymm, organisation_id and care_contract_id, joined by hyphens; derived from the natural key",
+      "bd": "The reference a contract manager quotes when a funder queries one centre's monthly capitation claim.",
+      "example": "CAP-202610-ORG-000512-HCC-000214",
+      "syn": "capitation row key; capitation claim key",
+      "pk": true,
+      "semanticType": "identifier",
+      "regex": "^CAP-[0-9]{6}-ORG-[0-9]{6}-HCC-[0-9]{6}$"
+    },
+    {
+      "name": "capitation_month",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "desc": "Last calendar day of the capitation month the payment covers (local calendar); the time dimension and the partition key",
+      "bd": "Fixes the month the list is read and paid, so claims for different months are never mixed.",
+      "example": "2026-10-31",
+      "syn": "capitation month; payment month",
+      "tdim": true,
+      "granularity": "month"
+    },
+    {
+      "name": "organisation_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Organisation Register (DP006) key of the primary care centre whose registered list is paid",
+      "bd": "Compares the centres' lists and claims, and finds the centre whose list drifts.",
+      "example": "ORG-000512",
+      "syn": "primary care centre; registered practice",
+      "dim": true,
+      "fk": "DP006.organisation_id",
+      "semanticType": "identifier",
+      "regex": "^ORG-[0-9]{6}$"
+    },
+    {
+      "name": "care_contract_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Health System Care Contract Register (DP293) key of the funder capitation contract that pays this centre for the month",
+      "bd": "Ties the claim to the contract terms in force; a centre may hold several funder contracts, each with its own row.",
+      "example": "HCC-000214",
+      "syn": "funder contract; capitation contract",
+      "fk": "DP293.care_contract_id",
+      "semanticType": "identifier",
+      "regex": "^HCC-[0-9]{6}$"
+    },
+    {
+      "name": "registered_list_size",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Active registered patients of the centre under this contract at the capitation month's last day (DP250 population_registration_status ACTIVE)",
+      "bd": "The unweighted list the claim starts from; the list the funder audits first.",
+      "example": "5230",
+      "syn": "raw list size; registered patients",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    },
+    {
+      "name": "weighted_list_size",
+      "type": "DECIMAL(14,4)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Sum over the registered patients of their age, sex and deprivation weights from the weight table in weighting_method_version, in weighted patients",
+      "bd": "The list size the rate is paid on, so older and more deprived lists are paid their share.",
+      "example": "5488.2750",
+      "syn": "weighted patients; adjusted list",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    },
+    {
+      "name": "weighting_method_version",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Version label of the age, sex and deprivation weight table applied to the list, as the finance team names it",
+      "bd": "Keeps claims made under different weight tables apart, so a weight change is traceable to the month it began.",
+      "example": "WM-2026.1",
+      "syn": "weight table version; weighting version"
+    },
+    {
+      "name": "rate_per_weighted_patient_eur",
+      "type": "DECIMAL(18,6)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Monthly contract rate per weighted registered patient in euro: the annual unit_price_eur of DP293 under CAPITATION, divided by twelve",
+      "bd": "The price the funder pays for each weighted patient each month, the rate the claim is priced at.",
+      "example": "9.166667",
+      "syn": "capitation rate; monthly rate",
+      "range": ">= 0",
+      "range_msg": "A rate cannot be negative"
+    },
+    {
+      "name": "capitation_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Capitation due in euro before adjustments: weighted_list_size times rate_per_weighted_patient_eur",
+      "bd": "The money the centre bills the funder for the month, the base of the claim.",
+      "example": "50308.25",
+      "syn": "capitation due; base payment",
+      "range": ">= 0",
+      "range_msg": "A value cannot be negative"
+    },
+    {
+      "name": "adjustments_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Signed correction in euro for registrations recorded after the month close and for entries failing identity, residence or entitlement checks; positive adds, negative removes",
+      "bd": "The money that late list changes move, which the funder recovers if the list is not corrected.",
+      "example": "-412.50",
+      "syn": "list corrections; capitation adjustment"
+    },
+    {
+      "name": "unverified_registration_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Active registrations at the month end whose identity is UNVERIFIED or TEMPORARY (DP010) or whose entitlement is not verified (DP250 entitlement_verified_flag false)",
+      "bd": "The entries that fail a list check and are most likely to be paid in error; a rising count is a payment risk.",
+      "example": "63",
+      "syn": "unverified registrations; failed checks",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    },
+    {
+      "name": "late_registration_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Registration events for the month's list recorded after the month close (DP013 recorded_at after the capitation month's last day)",
+      "bd": "The lag between a registration and its recording; the late changes that create the adjustments.",
+      "example": "17",
+      "syn": "late registrations; late list changes",
+      "range": ">= 0",
+      "range_msg": "A count cannot be negative"
+    }
+  ],
+  "measures": [
+    {
+      "name": "capitation_amount_total",
+      "agg": "sum",
+      "expr": "capitation_amount_eur",
+      "desc": "Capitation due in euro before adjustments, across centres and contracts in the selection; adds across centres and months."
+    },
+    {
+      "name": "adjustments_total",
+      "agg": "sum",
+      "expr": "adjustments_eur",
+      "desc": "Signed list corrections in euro in the selection."
+    },
+    {
+      "name": "registered_list_total",
+      "agg": "sum",
+      "expr": "registered_list_size",
+      "non_additive": true,
+      "desc": "Registered patients at the month end, summed across centres within one capitation month only; never added across months."
+    },
+    {
+      "name": "unverified_registration_total",
+      "agg": "sum",
+      "expr": "unverified_registration_count",
+      "non_additive": true,
+      "desc": "Unverified active registrations at the month end, summed across centres within one capitation month only."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "adjustment_share",
+      "type": "ratio",
+      "numerator": "adjustments_total",
+      "denominator": "capitation_amount_total",
+      "desc": "Signed list corrections over capitation due: how much the month's claim moves once the list is corrected."
+    },
+    {
+      "name": "unverified_list_share",
+      "type": "ratio",
+      "numerator": "unverified_registration_total",
+      "denominator": "registered_list_total",
+      "desc": "Share of the registered list whose identity or entitlement is unverified at the month end, within one month."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "primary_care_capitation_calculation_amount_reconciles",
+      "type": "accuracy",
+      "selector": "capitation_amount_eur,weighted_list_size,rate_per_weighted_patient_eur",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "capitation_amount_eur equals weighted_list_size times rate_per_weighted_patient_eur to the cent, so the claim can be rebuilt from its list and contract rate."
+    }
+  ],
+  "ai_instructions": "Read one capitation month at a time: list sizes and unverified counts are month-end stocks, summed across centres within one month only. Amounts add across centres and months; shares are ratios of sums. Answer by centre and contract, never by patient: registrations are personal data and only counts leave the product.",
+  "ai_questions": "What was the capitation due to each primary care centre under its funder contract for October 2026? | Which centres had the highest share of unverified registrations at the end of the last quarter? | How much did late registration adjustments move each centre's capitation claim in 2026?",
+  "ai_synonyms": "Capitation Calculation; Weighted List Payment; Primary Care Capitation Claim"
+}

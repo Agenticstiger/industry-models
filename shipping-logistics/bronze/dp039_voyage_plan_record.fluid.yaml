@@ -1,0 +1,817 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP039 | Voyage Operations and Performance
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.voyage-mgmt.voyage-plan.v1 -> Databricks Unity Catalog sl_bronze.voyage_operations.voyage_plan_record (Delta)
+# Lineage   : Voyage management system -> DP039 -> plan against actual with DP045, DP046 and DP047; no product reads it yet
+# Grain     : One row per planned leg of one voyage per plan version, as the voyage management system holds the operator's voyage plan; a re-plan saves a new version and marks the previous one SUPERSEDED
+# Standards : UN/LOCODE
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_voyage_operations.voyage_plan_record_v1
+name: Voyage Plan Record
+description: 'The operational plan of each voyage the group operates: one row per planned leg per plan version,
+  with the ports, planned departure and arrival, distance, speed, fuel and cargo, and why the voyage was re-planned.
+  It is the operator''s commercial and fuel plan, not the passage plan the master draws up on the bridge for safe
+  navigation and not chartering''s pre-fixture Voyage Estimate Register (DP070). Plan-against-actual reviews, re-plan
+  counts and voyage results read it.'
+domain: Voyage Operations and Performance
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- voyage-operations
+- class-internal
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp039
+  taxonomy-domain: voyage_operations
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-voyage
+  business-value: 'Without the plan, voyages are judged only after the fact: nobody can show the speed, fuel, cargo
+    and arrival a voyage was planned on, how often it was re-planned, or what each change cost against the plan.'
+  grain: One row per planned leg of one voyage per plan version, as the voyage management system holds the operator's
+    voyage plan; a re-plan saves a new version and marks the previous one SUPERSEDED
+  consumers: vessel-operators, voyage-performance-analysts, liner-network-planners, post-fixture-operators, ai-agents
+  generated-by: industry-models
+  standards: UN/LOCODE
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-voyage
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-voyage'
+    oncall: sl-voyage-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Voyage Operations and Performance
+    subdomain: Voyage Master and Legs
+    businessCapability: hold each voyage's operational plan, leg by leg and version by version
+    valueStream: Fleet
+exposes:
+- exposeId: voyage_plan_record
+  title: Voyage Plan Record
+  description: 'Without the plan, voyages are judged only after the fact: nobody can show the speed, fuel, cargo
+    and arrival a voyage was planned on, how often it was re-planned, or what each change cost against the plan.
+    Grain: One row per planned leg of one voyage per plan version, as the voyage management system holds the operator''s
+    voyage plan; a re-plan saves a new version and marks the previous one SUPERSEDED'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - voyage-operations
+  - class-internal
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: voyage_operations
+      table: voyage_plan_record
+      region: eu-central-1
+      partitionBy: &id001
+      - plan_issued_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: plan_record_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one planned leg in one plan version, minted when the version is saved
+        in the voyage management system; format VPL plus eight digits
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Plan Record ID
+      businessDefinition: Lets a plan-against-actual review cite one leg of one version, so legs of a superseded
+        plan are never compared with the actual voyage.
+      validationRules:
+      - type: regex
+        constraint: ^VPL-[0-9]{8}$
+        message: Value must match pattern ^VPL-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: VPL-00412771
+        synonyms: plan record id; planned leg key
+    - name: voyage_id
+      type: STRING
+      required: true
+      description: Voyage Register (DP032) key of the voyage planned
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Voyage ID
+      businessDefinition: Ties every version and leg to one voyage, so the plan in force is read against that voyage's
+        actual legs (DP046), fuel and result.
+      tags:
+      - foreign-key
+      labels:
+        example: VOY-0004127
+        synonyms: voyage key; voyage id
+        references: bronze.sl_voyage_operations.voyage_register_v1.voyage_id
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Vessel Register (DP001) key of the ship the plan version is made for
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: A plan is made with one ship's speed and consumption; a change of ship is a new plan version,
+        and planned fuel is compared per ship.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: ship id; vessel key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: plan_version
+      type: INTEGER
+      required: true
+      description: Version number of the voyage plan, 1 for the first plan saved and one higher for each re-plan
+      sensitivity: internal
+      businessName: Plan Version
+      businessDefinition: 'Counts re-plans: a voyage that needs many versions signals port, schedule or charterer
+        changes worth a review of how it was sold and run.'
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Plan versions start at 1
+      labels:
+        example: '3'
+        synonyms: plan version; plan revision
+    - name: leg_sequence
+      type: INTEGER
+      required: true
+      description: Order of the leg within the plan version, from 1, as the plan lists it
+      sensitivity: none
+      businessName: Leg Sequence
+      businessDefinition: Orders the legs of one version; plan and actual legs are matched on voyage and ports,
+        because an omitted or added call shifts the sequence.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Leg sequence starts at 1
+      labels:
+        example: '2'
+        synonyms: leg number; leg order
+    - name: voyage_plan_status_code
+      type: STRING
+      required: true
+      description: Status of the plan version the leg belongs to, the same on every leg of the version
+      sensitivity: internal
+      businessName: Voyage Plan Status Code
+      businessDefinition: DRAFT being worked on; APPROVED the plan in force, one version per voyage; SUPERSEDED
+        replaced by a later approved version, kept as history and never added to it.
+      validationRules:
+      - type: enum
+        constraint: DRAFT,APPROVED,SUPERSEDED
+        message: 'Value must be one of: DRAFT, APPROVED, SUPERSEDED'
+      tags:
+      - dimension
+      labels:
+        example: APPROVED
+        synonyms: plan status; plan state
+    - name: replan_reason_code
+      type: STRING
+      required: true
+      description: Why the plan version was made, from the list this product owns, the same on every leg of the
+        version
+      sensitivity: internal
+      businessName: Replan Reason Code
+      businessDefinition: INITIAL_PLAN version 1; then PORT_ROTATION_CHANGE, SCHEDULE_CHANGE, CHARTERER_ORDER, CARGO_CHANGE,
+        WEATHER_OR_ROUTING, SPEED_POLICY or OTHER, so re-plans can be counted by cause.
+      validationRules:
+      - type: enum
+        constraint: INITIAL_PLAN,PORT_ROTATION_CHANGE,SCHEDULE_CHANGE,CHARTERER_ORDER,CARGO_CHANGE,WEATHER_OR_ROUTING,SPEED_POLICY,OTHER
+        message: 'Value must be one of: INITIAL_PLAN, PORT_ROTATION_CHANGE, SCHEDULE_CHANGE, CHARTERER_ORDER, CARGO_CHANGE,
+          WEATHER_OR_ROUTING, SPEED_POLICY, OTHER'
+      tags:
+      - dimension
+      labels:
+        example: PORT_ROTATION_CHANGE
+        synonyms: re-plan reason; plan change reason
+    - name: from_port_unlocode
+      type: STRING
+      required: true
+      description: UN/LOCODE of the port the planned leg departs from
+      sensitivity: none
+      businessName: From Port Unlocode
+      businessDefinition: Where the planned leg starts; with to_port_unlocode it matches the plan leg to the actual
+        leg in DP046 and previews the leg's EU scope in planning.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}[A-Z2-9]{3}$
+        message: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$
+      tags:
+      - dimension
+      labels:
+        example: NLRTM
+        synonyms: departure port; from port
+    - name: to_port_unlocode
+      type: STRING
+      required: true
+      description: UN/LOCODE of the port the planned leg arrives at
+      sensitivity: none
+      businessName: To Port Unlocode
+      businessDefinition: Where the planned leg ends; a changed port between versions shows a re-routing, which
+        re-runs the fuel, arrival and emissions plans.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}[A-Z2-9]{3}$
+        message: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$
+      tags:
+      - dimension
+      labels:
+        example: ESALG
+        synonyms: arrival port; to port
+    - name: planned_departure_at
+      type: TIMESTAMP
+      required: true
+      description: Departure time (UTC) the plan version sets for the leg from its departure port
+      sensitivity: internal
+      businessName: Planned Departure At
+      businessDefinition: The start the leg was planned on; a late departure against it is the first sign the voyage
+        will not run as planned.
+      labels:
+        example: '2026-12-09T18:00:00Z'
+        synonyms: planned departure; ETD in plan
+    - name: planned_arrival_at
+      type: TIMESTAMP
+      required: true
+      description: Arrival time (UTC) the plan version sets for the leg at its arrival port
+      sensitivity: internal
+      businessName: Planned Arrival At
+      businessDefinition: The arrival promised to terminals, charterers and cargo; actual arrival against it is
+        the operator's schedule measure for the voyage.
+      labels:
+        example: '2026-12-12T06:00:00Z'
+        synonyms: planned arrival; ETA in plan
+    - name: planned_distance_nm
+      type: DECIMAL(10,2)
+      required: false
+      description: Sea distance of the leg in nautical miles along the planned route
+      sensitivity: internal
+      businessName: Planned Distance Nm
+      businessDefinition: With the speed it sets time and fuel; an actual distance well above plan shows a routing
+        or weather deviation worth explaining.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Distance cannot be negative
+      labels:
+        example: '1240.00'
+        synonyms: planned distance; route distance
+    - name: planned_speed_kn
+      type: DECIMAL(5,2)
+      required: false
+      description: Average speed in knots the plan sets for the sea passage of the leg
+      sensitivity: internal
+      businessName: Planned Speed Kn
+      businessDefinition: The speed the voyage was planned on; speed instructions (DP037) and the speed actually
+        sailed (DP051) are measured against it.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 40'
+        message: Speed must be between 0 and 40 knots
+      labels:
+        example: '13.50'
+        synonyms: planned speed; plan speed
+    - name: planned_fuel_t
+      type: DECIMAL(12,2)
+      required: false
+      description: Fuel in tonnes the plan expects the sea passage of the leg to burn, all fuel types and consumers
+        together
+      sensitivity: internal
+      businessName: Planned Fuel T
+      businessDefinition: 'The fuel budget of the leg: fuel burnt (DP045) against it shows whether the voyage ran
+        as planned and what the gap cost in fuel and emissions.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Planned fuel cannot be negative
+      labels:
+        example: '86.40'
+        synonyms: planned fuel; fuel budget
+    - name: planned_cargo_t
+      type: DECIMAL(12,2)
+      required: false
+      description: Cargo in tonnes the plan expects on board during the leg; zero for a ballast leg
+      sensitivity: internal
+      businessName: Planned Cargo T
+      businessDefinition: 'The intake the voyage was planned on: less cargo than planned cuts freight and raises
+        fuel and emissions per tonne carried.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Planned cargo cannot be negative
+      labels:
+        example: '8200.00'
+        synonyms: planned cargo; planned intake
+    - name: plan_issued_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the plan version was saved in the voyage management system; the time key and partition
+        of the record
+      sensitivity: internal
+      businessName: Plan Issued At
+      businessDefinition: Dates each re-plan, so reviews see how close to sailing the plan changed and which version
+        was in force on a given day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-04T11:20:00Z'
+        synonyms: plan date; version saved at
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: voyage_plan_record_key_unique
+        type: uniqueness
+        selector: plan_record_id,voyage_id,plan_version,leg_sequence
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (plan_record_id, voyage_id, plan_version, leg_sequence) must be unique per record.
+      - id: voyage_plan_record_required_complete
+        type: completeness
+        selector: voyage_id,vessel_id,plan_version,leg_sequence,voyage_plan_status_code,replan_reason_code,from_port_unlocode,to_port_unlocode,planned_departure_at,planned_arrival_at,plan_issued_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: voyage_plan_record_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: voyage_plan_record_plan_record_id_valid
+        type: valid_values
+        selector: plan_record_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VPL-[0-9]{8}$.
+      - id: voyage_plan_record_voyage_plan_status_code_valid
+        type: valid_values
+        selector: voyage_plan_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DRAFT, APPROVED, SUPERSEDED.'
+      - id: voyage_plan_record_replan_reason_code_valid
+        type: valid_values
+        selector: replan_reason_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INITIAL_PLAN, PORT_ROTATION_CHANGE, SCHEDULE_CHANGE, CHARTERER_ORDER,
+          CARGO_CHANGE, WEATHER_OR_ROUTING, SPEED_POLICY, OTHER.'
+      - id: voyage_plan_record_from_port_unlocode_valid
+        type: valid_values
+        selector: from_port_unlocode
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$.
+      - id: voyage_plan_record_to_port_unlocode_valid
+        type: valid_values
+        selector: to_port_unlocode
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$.
+      - id: voyage_plan_record_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: voyage_plan_record_voyage_id_ref
+        type: valid_values
+        selector: voyage_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null voyage_id must exist in Voyage Register (DP032).
+      - id: voyage_plan_record_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-voyage
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-vessel-operators
+      - group:sl-voyage-performance-analysts
+      - group:sl-liner-network-planners
+      - group:sl-post-fixture-operators
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-voyage_operations-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Hold each voyage's operational plan, leg by leg and version by version within the Voyage
+        Operations and Performance domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: voyage_plan_record_semantic_model
+    description: 'Business semantics of Voyage Plan Record (DP039) for analysts, BI tools and AI agents. Grain:
+      One row per planned leg of one voyage per plan version, as the voyage management system holds the operator''s
+      voyage plan; a re-plan saves a new version and marks the previous one SUPERSEDED Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: plan_issued_at
+    entities:
+    - name: plan_record_id
+      type: primary
+      expr: plan_record_id
+      description: Primary key. One row per planned leg of one voyage per plan version, as the voyage management
+        system holds the operator's voyage plan; a re-plan saves a new version and marks the previous one SUPERSEDED
+    - name: voyage_id
+      type: foreign
+      expr: voyage_id
+      description: References Voyage Register (DP032); joins to its primary entity of the same name. Voyage Register
+        (DP032) key of the voyage planned
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Vessel Register
+        (DP001) key of the ship the plan version is made for
+    dimensions:
+    - name: voyage_plan_status_code
+      type: categorical
+      expr: voyage_plan_status_code
+      description: Status of the plan version the leg belongs to, the same on every leg of the version
+    - name: replan_reason_code
+      type: categorical
+      expr: replan_reason_code
+      description: Why the plan version was made, from the list this product owns, the same on every leg of the
+        version
+    - name: from_port_unlocode
+      type: categorical
+      expr: from_port_unlocode
+      description: UN/LOCODE of the port the planned leg departs from
+    - name: to_port_unlocode
+      type: categorical
+      expr: to_port_unlocode
+      description: UN/LOCODE of the port the planned leg arrives at
+    - name: plan_issued_at
+      type: time
+      expr: plan_issued_at
+      description: Time (UTC) the plan version was saved in the voyage management system; the time key and partition
+        of the record
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: planned_leg_count
+      description: Count of distinct planned legs in the selection; filter on APPROVED to count the legs of the
+        plans in force.
+      agg: count_distinct
+      expr: plan_record_id
+      createMetric: false
+      aggTimeDimension: plan_issued_at
+    - name: planned_voyage_count
+      description: Count of distinct voyages with a plan in the selection.
+      agg: count_distinct
+      expr: voyage_id
+      createMetric: false
+      aggTimeDimension: plan_issued_at
+    - name: planned_fuel_total_t
+      description: Planned fuel of the selected legs, in tonnes; sum only APPROVED legs, as versions repeat the
+        same voyage.
+      agg: sum
+      expr: planned_fuel_t
+      createMetric: false
+      aggTimeDimension: plan_issued_at
+    - name: planned_distance_total_nm
+      description: Planned sea distance of the selected legs, in nautical miles; sum only APPROVED legs, as versions
+        repeat the same voyage.
+      agg: sum
+      expr: planned_distance_nm
+      createMetric: false
+      aggTimeDimension: plan_issued_at
+    metrics:
+    - name: voyages_with_approved_plan_count
+      description: Voyages with a plan in force; a voyage under way without one has no fuel or arrival budget to
+        be judged against.
+      type: simple
+      measure: planned_voyage_count
+      filter: voyage_plan_status_code = 'APPROVED'
+      owner: sl-voyage
+    - name: replanned_voyage_count
+      description: Voyages whose plan in force is a re-plan; with replan_reason_code it shows whether ports, schedules
+        or charterers drive the changes.
+      type: simple
+      measure: planned_voyage_count
+      filter: voyage_plan_status_code = 'APPROVED' AND plan_version > 1
+      owner: sl-voyage
+    - name: replanned_voyage_share
+      description: Share of planned voyages that were re-planned at least once; a rising share points to unstable
+        rotations or late charterer orders.
+      type: ratio
+      numerator: replanned_voyage_count
+      denominator: voyages_with_approved_plan_count
+      owner: sl-voyage
+    - name: approved_plan_fuel_t
+      description: Fuel in tonnes the plans in force expect to burn; the budget bunker buyers stem against and burnt
+        fuel is compared with.
+      type: simple
+      measure: planned_fuel_total_t
+      filter: voyage_plan_status_code = 'APPROVED'
+      owner: sl-voyage
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per planned leg of one voyage per plan version, as the voyage management system holds the operator's
+        voyage plan; a re-plan saves a new version and marks the previous one SUPERSEDED
+      ai-instructions: 'Read the plan in force with voyage_plan_status_code = ''APPROVED'': one version per voyage.
+        Never sum fuel, distance or cargo across versions; SUPERSEDED rows are history and DRAFT rows work in progress.
+        Match plan legs to actual legs (DP046) on voyage and ports, not on leg_sequence alone. This is the operator''s
+        plan, not the bridge passage plan or chartering''s estimate (DP070).'
+      ai-example-questions: What is the approved plan for voyage VOY-0004127, leg by leg, with planned speed and
+        fuel? | How many voyages were re-planned last quarter, and for which reasons? | How much fuel do the approved
+        plans of voyages departing next week expect to burn?
+      ai-synonyms: voyage plan; operational voyage plan; voyage plan versions; leg plan
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp039_voyage_plan_record.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-voyage-plan-record
+  description: Continuously lands sl.voyage-mgmt.voyage-plan.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_bronze.voyage_operations.voyage_plan_record on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - voyage_plan_record
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.voyage-mgmt.voyage-plan.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/voyage_operations/dlq/voyage_plan_record
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.voyage-mgmt.voyage-plan.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-voyage-plan-record-v1
+lineage:
+  granularity: table_level
+  labels:
+    upstream-systems: Voyage management system voyage plan module (incremental merge over Redpanda, hourly)
+    taxonomy-lineage: Voyage management system -> DP039 -> plan against actual with DP045, DP046 and DP047; no product
+      reads it yet
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-voyage
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp039_voyage_plan_record.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp039_voyage_plan_record.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-vessel-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-voyage-performance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-liner-network-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-post-fixture-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-voyage_operations-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: voyage_plan_record
+    rules:
+    - id: voyage_plan_one_approved_version
+      type: accuracy
+      selector: voyage_id,plan_version,voyage_plan_status_code
+      threshold: 0.999
+      operator: '>='
+      severity: error
+      description: Per voyage_id, all APPROVED rows share one plan_version; two approved versions double the planned
+        fuel, distance and cargo.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: voyage_id (STRING), voyage_plan_status_code
+        (STRING)'
+    - id: voyage_plan_arrival_after_departure
+      type: accuracy
+      selector: planned_departure_at,planned_arrival_at
+      threshold: 0.999
+      operator: '>='
+      severity: error
+      description: planned_arrival_at is after planned_departure_at on every leg; a leg that arrives before it departs
+        breaks speed and fuel plans.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: planned_departure_at (TIMESTAMP), planned_arrival_at
+        (TIMESTAMP)'

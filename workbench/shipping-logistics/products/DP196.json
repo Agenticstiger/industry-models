@@ -1,0 +1,378 @@
+{
+  "ref": "DP196",
+  "name": "Shipment Leg Predicted Arrival",
+  "layer": "gold",
+  "schema_name": "shipments_visibility",
+  "table": "shipment_leg_predicted_arrival",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Arrival Prediction and Performance",
+  "capability": "predicted arrival per shipment leg, with a stated window, for customer service",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per shipment leg per prediction run that issued a forecast for it: each re-forecast of a leg's arrival is a new row, keyed on leg_prediction_id with shipment_leg_id and issued_at (the run time).",
+  "description": "The group's predicted arrival per shipment leg: one row each time a leg's forecast is re-issued, with the predicted time, its stated plus-or-minus window, the point predicted (berth, terminal gate-out, terminal arrival or delivery), the live signal it rests on and the model version. Sea legs take the single vessel ETA (DP052) plus discharge and terminal time, rail legs read train running, others the carrier's DCSA Track and Trace estimates. Customer service quotes it; the error is added when the leg ends.",
+  "business_value": "Without a stated window per leg, customer service answers where-is-my-cargo calls by chasing carriers, planners book trucks against stale vessel times, and nobody can show whether the arrival times quoted to customers are getting better or worse.",
+  "criticality": "high",
+  "classification": "internal",
+  "ai_tier": "controlled",
+  "retention": "P2Y",
+  "refresh": "hourly",
+  "consumers": [
+    "customer-service-agents",
+    "control-tower-analysts",
+    "forwarding-operators",
+    "transport-planners",
+    "ai-agents"
+  ],
+  "standards": [
+    "DCSA Track and Trace 2.2.0",
+    "UN/ECE Recommendation 19",
+    "Implementing Regulation (EU) 2026/253 (TEL TSI)"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived, hourly dbt) from the vessel ETA, the port call register, shipment milestones, train running events and the leg plan",
+  "taxonomy_lineage": "DP052, DP126, DP179, DP180, DP189, DP284 -> DP196 -> DP198, DP195; also read by DP439",
+  "sectors": [
+    "forwarding-customs",
+    "liner-shipping",
+    "cross-industry",
+    "air-cargo",
+    "road-freight",
+    "rail-intermodal",
+    "short-sea-roro"
+  ],
+  "derived": true,
+  "build_schedule": "20 * * * *",
+  "build_desc": "Hourly dbt model on Databricks. For each live leg (DP180 not DELETE, of a job not CANCELLED or deleted in DP179) with no actual arrival yet whose inputs changed since its last forecast, it issues a forecast from inputs held at that instant: sea legs take the latest DP052 ETA for the discharge call plus modelled discharge and terminal time; rail legs the last DP284 event; others the carrier's latest DP189 estimate. A leg not yet started departs no earlier than the previous leg's forecast (PREVIOUS_LEG); with no live signal at all, the plan. A merge fills actual_arrival_at and absolute_error_hours when the leg ends.",
+  "consumes": [
+    [
+      "DP052",
+      "Vessel ETA for sea legs: the latest prediction issued for the discharge port call at or before the run, the single vessel ETA the fleet, ports and liner reviews agreed."
+    ],
+    [
+      "DP126",
+      "The discharge call of a sea leg (the leg's vessel at its destination port, still PLANNED) to pick its DP052 ETA, and ata_berth_at, the actual outcome of BERTH forecasts."
+    ],
+    [
+      "DP189",
+      "Latest milestones on the leg as known at issue: actual departure, the carrier's estimated arrival (EST) and, once the leg ends, the actual (ACT) arrival the error is measured on."
+    ],
+    [
+      "DP284",
+      "Last train run event of a rail leg's train before issue: where it is on the path and its delay against the working timetable, the rail forecast's live features."
+    ],
+    [
+      "DP179",
+      "Job status, so legs of CANCELLED or deleted jobs get no forecast and open jobs are re-forecast."
+    ]
+  ],
+  "columns": [
+    {
+      "name": "leg_prediction_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Group surrogate of one forecast for one shipment leg: LPR, the year issued and a nine-digit sequence; minted when the run writes the row, never reused",
+      "bd": "Reference customer service or the control tower quotes when an arrival time given to a customer is challenged, so the exact forecast, its basis and its model can be traced.",
+      "example": "LPR-2026-000412771",
+      "syn": "leg prediction id; leg ETA key",
+      "pk": true,
+      "semanticType": "identifier",
+      "regex": "^LPR-[0-9]{4}-[0-9]{9}$"
+    },
+    {
+      "name": "shipment_leg_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Shipment Leg Register (DP180) key of the leg forecast; its mode, carrier, vessel, destination and plan are read from there at issue",
+      "bd": "The unit the customer's arrival question is answered on: each leg has its own forecast, and the last leg's forecast becomes the shipment's in DP198.",
+      "example": "LEG-00412771-02",
+      "syn": "leg id; transport leg",
+      "fk": "DP180.shipment_leg_id",
+      "semanticType": "identifier",
+      "regex": "^LEG-[0-9]{8}-[0-9]{2}$"
+    },
+    {
+      "name": "shipment_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Shipment Master (DP179) key of the shipment the leg moves, copied from DP180 at issue so one job's legs are read together",
+      "bd": "Lets customer service pull every leg forecast of one customer job at once, and keeps an answer within the asking customer's own shipments.",
+      "example": "SHP-00412771",
+      "syn": "house shipment id; job number",
+      "fk": "DP179.shipment_id",
+      "semanticType": "identifier",
+      "regex": "^SHP-[0-9]{8}$"
+    },
+    {
+      "name": "issued_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "internal",
+      "desc": "Time (UTC) the prediction run issued this forecast; every input is taken as known at this instant, so no later milestone, vessel ETA or train event is used",
+      "bd": "The as-of time: agents quote the latest forecast per leg, and the accuracy review groups forecasts by how long before arrival they were made.",
+      "example": "2026-12-07T06:20:00Z",
+      "syn": "prediction run time; forecast time; as-of time",
+      "tdim": true,
+      "granularity": "hour"
+    },
+    {
+      "name": "model_version",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Name and version of the leg arrival model that produced the forecast; only the production version writes here, challengers are scored offline",
+      "bd": "Ties every forecast to the model in use when it was made, so accuracy is compared release by release and a release that worsens customer windows is rolled back.",
+      "example": "LETA-1.4",
+      "syn": "model release; model version"
+    },
+    {
+      "name": "transport_mode_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "none",
+      "fk": "DP418.transport_mode_code",
+      "desc": "Mode of transport of the leg as a UN/ECE Recommendation 19 one-digit code, copied from DP180 at issue",
+      "bd": "1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known. Accuracy is judged per mode, as sea and road legs err in hours of a different scale.",
+      "example": "1",
+      "syn": "leg mode; mode of transport",
+      "dim": true,
+      "enum": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ]
+    },
+    {
+      "name": "prediction_basis_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Live signal the forecast rests on, set by the run from the inputs held at issue: the vessel ETA, train running, the carrier's estimate, the previous leg, or the plan",
+      "bd": "VESSEL_ETA: DP052 ETA plus discharge and terminal time. TRAIN_RUN: last train event. CARRIER_ESTIMATE: carrier's estimate. PREVIOUS_LEG: not started, chained to the prior leg's forecast. PLAN: no live signal.",
+      "example": "VESSEL_ETA",
+      "syn": "forecast basis; ETA basis",
+      "dim": true,
+      "enum": [
+        "VESSEL_ETA",
+        "TRAIN_RUN",
+        "CARRIER_ESTIMATE",
+        "PREVIOUS_LEG",
+        "PLAN"
+      ]
+    },
+    {
+      "name": "predicted_location_type_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Point at the leg's end the forecast is for, set per leg from its destination and its handover to the next leg in DP180",
+      "bd": "BERTH: ship alongside at discharge. TERMINAL_GATE_OUT: cargo out of the terminal gate for on-carriage. TERMINAL_ARRIVAL: train, flight or truck at the end terminal or hub. PLACE_OF_DELIVERY: at the consignee.",
+      "example": "TERMINAL_GATE_OUT",
+      "syn": "predicted point; arrival point type",
+      "dim": true,
+      "enum": [
+        "BERTH",
+        "TERMINAL_GATE_OUT",
+        "TERMINAL_ARRIVAL",
+        "PLACE_OF_DELIVERY"
+      ]
+    },
+    {
+      "name": "predicted_arrival_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "internal",
+      "desc": "Predicted time (UTC) the leg reaches the point in predicted_location_type_code; compared later with actual_arrival_at",
+      "bd": "The arrival customer service quotes and planners book on-carriage, delivery slots and customs release around; the stated window says how firmly to plan on it.",
+      "example": "2026-12-16T14:00:00Z",
+      "syn": "leg ETA; predicted arrival; forecast arrival"
+    },
+    {
+      "name": "confidence_band_hours",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Half-width in hours of the forecast's prediction interval around predicted_arrival_at, at the coverage its model version documents",
+      "bd": "The stated plus-or-minus window given to the customer: plus or minus 4 hours lets a haulier book a slot, plus or minus 36 hours means waiting for a firmer forecast.",
+      "example": "6.00",
+      "syn": "stated window; ETA tolerance; uncertainty band",
+      "range": ">= 0",
+      "range_msg": "A window width cannot be negative"
+    },
+    {
+      "name": "lead_time_hours",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Hours from issued_at to predicted_arrival_at, the forecast horizon; computed at issue and never updated",
+      "bd": "Groups forecasts by how far ahead they were made: a week-out forecast sets the customer's expectation, a day-ahead one books the delivery truck; accuracy is judged per horizon.",
+      "example": "52.50",
+      "syn": "forecast horizon; hours to arrival",
+      "range": ">= 0",
+      "range_msg": "A forecast is issued before the arrival it predicts"
+    },
+    {
+      "name": "eta_prediction_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "ETA Prediction (DP052) row read for a VESSEL_ETA forecast: the latest prediction issued for the discharge port call at or before issued_at; null on other bases",
+      "bd": "Proves the sea leg rests on the group's single vessel ETA, not a carrier's guess, and lets a poor leg forecast be traced back to the ship's own estimate.",
+      "example": "ETA-2026-000412771",
+      "syn": "vessel ETA used; ship ETA input",
+      "fk": "DP052.eta_prediction_id",
+      "semanticType": "identifier",
+      "regex": "^ETA-[0-9]{4}-[0-9]{9}$"
+    },
+    {
+      "name": "train_run_event_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Train Run Event Stream (DP284) key of the last departure, passage or arrival of the leg's train read before issue; null on other bases",
+      "bd": "Shows where the train was and how late when the rail forecast was made, so a missed connection at the terminal is explained by the running record.",
+      "example": "TRE-000412771",
+      "syn": "train event used; rail running input",
+      "fk": "DP284.train_run_event_id",
+      "semanticType": "identifier",
+      "regex": "^TRE-[0-9]{9}$"
+    },
+    {
+      "name": "basis_milestone_event_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Shipment Milestone Events (DP189) key of the latest milestone on the leg read before issue: the carrier's estimate on CARRIER_ESTIMATE rows, else the last actual",
+      "bd": "Audit trail of the event the forecast moved on, such as a departure or a carrier's revised estimate, so a jump in the quoted arrival can be explained to the customer.",
+      "example": "MEV-2026-000412771",
+      "syn": "basis milestone; last milestone used",
+      "fk": "DP189.milestone_event_id",
+      "semanticType": "identifier",
+      "regex": "^MEV-[0-9]{4}-[0-9]{9}$"
+    },
+    {
+      "name": "actual_arrival_at",
+      "type": "TIMESTAMP",
+      "req": false,
+      "sens": "internal",
+      "desc": "Actual time (UTC) the leg reached the predicted point, merged in when it ends: DP126 ata_berth_at for BERTH, else the leg's actual (ACT) milestone in DP189",
+      "bd": "The observed outcome every forecast of the leg is scored against; null while the leg is under way, so open legs never enter accuracy figures.",
+      "example": "2026-12-16T17:20:00Z",
+      "syn": "actual arrival; ATA"
+    },
+    {
+      "name": "absolute_error_hours",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "internal",
+      "desc": "Absolute difference in hours between predicted_arrival_at and actual_arrival_at, written with the outcome; with it, the only columns set after issue",
+      "bd": "What the leg model is judged and retrained on: mean error per horizon and mode shows whether the windows quoted to customers can be trusted.",
+      "example": "3.33",
+      "syn": "leg ETA error; absolute forecast error",
+      "range": ">= 0",
+      "range_msg": "An absolute error cannot be negative"
+    }
+  ],
+  "partition_by": [
+    "issued_at"
+  ],
+  "unique": [
+    "leg_prediction_id",
+    "shipment_leg_id",
+    "issued_at"
+  ],
+  "measures": [
+    {
+      "name": "leg_prediction_count",
+      "agg": "count_distinct",
+      "expr": "leg_prediction_id",
+      "desc": "Distinct forecasts in the selection; a leg has many, one per issue."
+    },
+    {
+      "name": "predicted_leg_count",
+      "agg": "count_distinct",
+      "expr": "shipment_leg_id",
+      "desc": "Distinct legs with at least one forecast in the selection."
+    },
+    {
+      "name": "mean_absolute_error_hours",
+      "agg": "avg",
+      "expr": "absolute_error_hours",
+      "desc": "Mean absolute error in hours over forecasts whose leg has ended; never summed."
+    },
+    {
+      "name": "median_absolute_error_hours",
+      "agg": "median",
+      "expr": "absolute_error_hours",
+      "desc": "Median absolute error in hours, robust to a few legs hit by strikes, storms or closures no model sees."
+    },
+    {
+      "name": "mean_confidence_band_hours",
+      "agg": "avg",
+      "expr": "confidence_band_hours",
+      "desc": "Mean stated half-window in hours; set beside the error to check the windows quoted are honest."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "day_ahead_leg_mean_absolute_error_hours",
+      "desc": "Mean absolute error in hours of forecasts made 20 to 28 hours before predicted arrival; the day-ahead accuracy delivery and on-carriage bookings rely on.",
+      "type": "simple",
+      "measure": "mean_absolute_error_hours",
+      "filter": "lead_time_hours >= 20 AND lead_time_hours <= 28"
+    },
+    {
+      "name": "forecasts_within_stated_window",
+      "desc": "Forecasts of ended legs whose actual arrival fell inside the stated plus-or-minus window.",
+      "type": "simple",
+      "measure": "leg_prediction_count",
+      "filter": "absolute_error_hours <= confidence_band_hours"
+    },
+    {
+      "name": "forecasts_with_outcome",
+      "desc": "Forecasts whose leg has ended and been scored, the base of the window hit share.",
+      "type": "simple",
+      "measure": "leg_prediction_count",
+      "filter": "absolute_error_hours IS NOT NULL"
+    },
+    {
+      "name": "stated_window_hit_share",
+      "desc": "Share of scored forecasts whose actual arrival fell inside the window quoted to the customer; well below the documented coverage means the windows are too narrow.",
+      "type": "ratio",
+      "numerator": "forecasts_within_stated_window",
+      "denominator": "forecasts_with_outcome"
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "leg_eta_basis_input_present",
+      "type": "accuracy",
+      "selector": "prediction_basis_code,eta_prediction_id,train_run_event_id,basis_milestone_event_id",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "error",
+      "description": "VESSEL_ETA rows carry eta_prediction_id, TRAIN_RUN rows train_run_event_id and CARRIER_ESTIMATE rows basis_milestone_event_id; a forecast without the input its basis names cannot be traced."
+    },
+    {
+      "id": "leg_eta_horizon_and_error_consistent",
+      "type": "accuracy",
+      "selector": "issued_at,predicted_arrival_at,lead_time_hours,actual_arrival_at,absolute_error_hours",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "error",
+      "description": "lead_time_hours equals the hours from issued_at to predicted_arrival_at; absolute_error_hours is set exactly when actual_arrival_at is, and equals the hours between it and predicted_arrival_at."
+    }
+  ],
+  "ai_instructions": "Many rows per leg: quote the latest issued_at per shipment_leg_id with its window (plus or minus confidence_band_hours); never average one leg's forecasts. Average error and window hours, never sum them; compare accuracy within one mode and lead-time band. PLAN rows have no live signal: say so. Staff and internal agents answer within one customer's own shipments; never quote vessel positions.",
+  "ai_questions": "What is the latest predicted arrival and stated window for each open leg of shipment SHP-00412771? | Which sea legs due next week still rest on the plan alone, with no vessel ETA or carrier estimate? | What was last month's day-ahead mean absolute error of leg forecasts, by transport mode?",
+  "ai_synonyms": "Leg ETA; Predicted Arrival per Leg; Leg Arrival Forecast; Shipment Leg ETA"
+}

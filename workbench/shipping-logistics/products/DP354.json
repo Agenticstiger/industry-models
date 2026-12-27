@@ -1,0 +1,261 @@
+{
+ "ref": "DP354",
+ "name": "Parcel Charge and Re-weigh Ledger",
+ "layer": "silver",
+ "schema_name": "parcel_last_mile",
+ "table": "parcel_charge_and_re_weigh_ledger",
+ "domain": "Parcel, Express and Last Mile",
+ "domain_code": "parcel_last_mile",
+ "subdomain": "Parcels and Events",
+ "capability": "each parcel's charge lines, declared against measured weight, and the re-weigh adjustments",
+ "value_stream": "Customer",
+ "owner_team": "sl-parcel",
+ "grain": "One row per charge line per parcel, with the declared, measured and billable weight and the measured volume behind it",
+ "description": "Ledger of the charge lines rated on each parcel: base, fuel, peak, oversize, remote area, redelivery, return and re-weigh adjustments. Each line holds the declared weight from the label, the weight and volume the hub scanners measured, the billable weight, the gap between declared and measured weight, the amount in euro and the adjustment status (none, re-billed, disputed or waived). It is the group's record of the under-declared weight recovered as revenue, rated from the parcel register and shipper account terms.",
+ "business_value": "Under-declared weight and surcharges not applied are the parcel unit's largest revenue leak; without a per-parcel ledger, the re-weigh revenue cannot be shown to a shipper that disputes it or audited against the rate card.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "finance-controllers",
+  "freight-auditors",
+  "parcel-network-managers",
+  "pricing-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EU) 2018/644 (parcel delivery)"
+ ],
+ "upstream_systems": "Parcel platform rating engine and hub dimension and weight scanners, with the shipper account rate cards (daily batch rating)",
+ "taxonomy_lineage": "Hub scanners, DP340, DP343, DP348 -> DP354 -> DP360",
+ "sectors": [
+  "parcel-last-mile"
+ ],
+ "partition_by": [
+  "charge_date"
+ ],
+ "derived": true,
+ "build_schedule": "30 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that rates each parcel's charge lines from the parcel register and the shipper account terms, takes the measured weight and volume from the hub scans, computes billable weight and, on the BASE line, the weight variance, and holds the adjustment status the billing run sets.",
+ "consumes": [
+  [
+   "DP340",
+   "Hub dimension and weight scans that give the measured weight and volume of each parcel."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "parcel_charge_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^PCG-[0-9]{8}-[0-9]{2}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate for one charge line: PCG- plus the parcel's 8-digit number plus a 2-digit line sequence",
+   "bd": "The one line a charge, a re-weigh or a dispute is settled on, so a parcel with a base charge and a re-weigh line is two lines, never one overwritten total.",
+   "example": "PCG-00412771-01",
+   "syn": "charge line id; ledger line"
+  },
+  {
+   "name": "parcel_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP348.parcel_id",
+   "sens": "internal",
+   "regex": "^PCL-[0-9]{9}$",
+   "semanticType": "identifier",
+   "desc": "Parcel the charge line is rated on, from the Parcel Register",
+   "bd": "Ties every charge to the parcel it was rated on, so a re-weigh is traced to the physical parcel that was weighed.",
+   "example": "PCL-000412771",
+   "syn": "parcel key; item id"
+  },
+  {
+   "name": "shipper_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP343.shipper_account_id",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^SHA-[0-9]{6}$",
+   "semanticType": "identifier",
+   "desc": "Shipper account the charge is billed to, from the Parcel Shipper Account Register",
+   "bd": "Applies the rate card and peak cap of the account, so a surcharge is charged only where the contract allows it.",
+   "example": "SHA-004127",
+   "syn": "shipper account; customer account"
+  },
+  {
+   "name": "charge_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BASE",
+    "FUEL",
+    "PEAK",
+    "OVERSIZE",
+    "REMOTE_AREA",
+    "REDELIVERY",
+    "RETURN",
+    "RE_WEIGH_ADJUSTMENT"
+   ],
+   "desc": "Kind of charge line: base rate, fuel surcharge, peak surcharge, oversize, remote area, redelivery, return, or a re-weigh adjustment (a code list this product owns)",
+   "bd": "Separates the price of the service from the surcharges, and isolates the re-weigh adjustments that recover under-declared weight.",
+   "example": "RE_WEIGH_ADJUSTMENT",
+   "syn": "charge type; surcharge type"
+  },
+  {
+   "name": "charge_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the charge line was rated, the business as-of date and the partition key",
+   "bd": "Dates each charge to the billing period it is invoiced in, and to the day of the hub weighing that produced a re-weigh.",
+   "example": "2026-12-04",
+   "syn": "rating date; charge date"
+  },
+  {
+   "name": "declared_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weight cannot be negative",
+   "desc": "Weight the shipper declared on the label, in kilograms; null when none was declared",
+   "bd": "The weight the parcel was priced on before a hub measured it; the gap to the measured weight is what a re-weigh recovers.",
+   "example": "2.400",
+   "syn": "declared weight; label weight"
+  },
+  {
+   "name": "measured_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weight cannot be negative",
+   "desc": "Weight the hub dimension and weight scanner measured, in kilograms; null until the parcel passes a scanner",
+   "bd": "The physical weight that settles a re-weigh with the shipper, so it must come from the scanner that weighed the parcel.",
+   "example": "3.150",
+   "syn": "scanned weight; actual weight"
+  },
+  {
+   "name": "measured_volume_l",
+   "type": "DECIMAL(18,3)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Volume cannot be negative",
+   "desc": "Volume the scanner measured, in litres, from the parcel's measured dimensions; null when not measured",
+   "bd": "Volumetric weight prices bulky, light parcels; an oversize charge without a measured volume cannot be defended.",
+   "example": "18.500",
+   "syn": "measured volume; dimensional volume"
+  },
+  {
+   "name": "billable_weight_kg",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weight cannot be negative",
+   "desc": "Weight the line is charged on: the higher of declared and measured weight, or the volumetric weight where the rate card uses it, in kilograms",
+   "bd": "The basis of the base charge and the re-weigh; the billable figure is what the shipper sees on the invoice.",
+   "example": "3.150",
+   "syn": "chargeable weight; billed weight"
+  },
+  {
+   "name": "weight_variance_kg",
+   "type": "DECIMAL(18,3)",
+   "req": false,
+   "sens": "internal",
+   "desc": "Measured minus declared weight in kilograms, set on the parcel's BASE line only (null on its other lines); positive when the parcel was under-declared",
+   "bd": "Shows how much weight shippers under-declare, by account; held once per parcel so that summing lines never counts a parcel's gap twice. Drives re-weigh revenue and label quality.",
+   "example": "0.750",
+   "syn": "weight gap; re-weigh difference"
+  },
+  {
+   "name": "amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Amount of the charge line in euro, before VAT, as rated",
+   "bd": "The revenue the line earns or recovers, summed for the period's billing and reconciled to the invoice.",
+   "example": "4.20",
+   "syn": "charge amount; line value"
+  },
+  {
+   "name": "adjustment_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NONE",
+    "RE_BILLED",
+    "DISPUTED",
+    "WAIVED"
+   ],
+   "desc": "Status of the line after the billing run: no adjustment, re-billed to the shipper, disputed by the shipper, or waived by the group (a code list this product owns)",
+   "bd": "A disputed line is held out of recovered revenue until it is settled; a waived line is kept for the audit trail but earns nothing.",
+   "example": "RE_BILLED",
+   "syn": "billing status; adjustment state"
+  }
+ ],
+ "measures": [
+  {
+   "name": "charge_line_count",
+   "agg": "count_distinct",
+   "expr": "parcel_charge_id",
+   "desc": "Count of distinct charge lines in the selection."
+  },
+  {
+   "name": "amount_eur_total",
+   "agg": "sum",
+   "expr": "amount_eur",
+   "desc": "Euro amount of the selected charge lines, before VAT."
+  },
+  {
+   "name": "net_gap_kg_total",
+   "agg": "sum",
+   "expr": "weight_variance_kg",
+   "desc": "Net kilograms measured above the declared weight across the selected parcels (BASE lines carry the gap once per parcel); over-declared parcels net off."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "re_weigh_adjustment_count",
+   "type": "simple",
+   "measure": "charge_line_count",
+   "filter": "charge_type_code = 'RE_WEIGH_ADJUSTMENT'",
+   "desc": "Re-weigh adjustment lines raised in the period."
+  },
+  {
+   "name": "re_weigh_revenue_eur",
+   "type": "simple",
+   "measure": "amount_eur_total",
+   "filter": "charge_type_code = 'RE_WEIGH_ADJUSTMENT' AND adjustment_status_code <> 'WAIVED'",
+   "desc": "Euro recovered from re-weigh adjustments, waived lines left out."
+  },
+  {
+   "name": "disputed_charge_count",
+   "type": "simple",
+   "measure": "charge_line_count",
+   "filter": "adjustment_status_code = 'DISPUTED'",
+   "desc": "Charge lines the shipper has disputed and that are not yet settled."
+  },
+  {
+   "name": "disputed_charge_share",
+   "type": "ratio",
+   "numerator": "disputed_charge_count",
+   "denominator": "charge_line_count",
+   "desc": "Share of charge lines in dispute; a rate, by shipper account or depot, never summed."
+  }
+ ],
+ "ai_instructions": "One row per charge line per parcel. Sum amount_eur across lines; weight_variance_kg sits on BASE lines only, so its sum counts each parcel once. Take shares and rates only as ratio metrics, never by summing them. Re-weigh revenue excludes WAIVED lines. Shipper account terms are confidential: use them for billing and dispute handling only.",
+ "ai_questions": "How much euro was recovered from re-weigh adjustments in November 2026, by shipper account? | How many charge lines are disputed, and what is the share of all lines in the month? | What was the net weight variance of the parcels from shipper account SHA-004127 last week?",
+ "ai_synonyms": "Parcel Charge Ledger; Re-weigh Ledger; Parcel Rating Ledger"
+}

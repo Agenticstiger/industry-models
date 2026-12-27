@@ -1,0 +1,304 @@
+{
+ "ref": "DP026",
+ "name": "Seafarer Crew Change Register",
+ "layer": "silver",
+ "domain": "Fleet and Technical Management",
+ "domain_code": "fleet_technical",
+ "subdomain": "Crew Certification and Manning",
+ "schema_name": "fleet_technical",
+ "table": "seafarer_crew_change_register",
+ "capability": "seafarer joinings and sign-offs per ship, with certificate and rest checks",
+ "value_stream": "Fleet",
+ "owner_team": "sl-fleet",
+ "grain": "One row per joining or sign-off event per worker per vessel, planned or done, in its current state (a planned change is updated when it happens, moves or is cancelled)",
+ "description": "The register of crew changes on the ships the group crews: one row per seafarer joining or signing off a ship, planned or done, with the date first planned and the actual date, the port call, the crewing agreement that placed the seafarer, rank, watchkeeping duty, whether the change was outside the rotation plan, the pre-joining certificate check and rest-hour breaches in the first week on board. Seafarers appear only as worker_id; the register is personal data under GDPR.",
+ "business_value": "Without crew changes as data, crewing books joinings without seeing certificate gaps or slipped reliefs, and the rest breaches that follow a joining are never tied to the change behind them, so ships sail short or with tired watchkeepers.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "crewing-managers",
+  "designated-person-ashore",
+  "maritime-safety-officers",
+  "fleet-managers"
+ ],
+ "standards": [
+  "MLC 2006 (ILO, not IMO)",
+  "STCW (Manila 2010)",
+  "GDPR, Regulation (EU) 2016/679"
+ ],
+ "topic": "sl.crew-mgmt.crew-change.v1",
+ "acquisition_mode": "incremental_merge",
+ "consumes": [
+  [
+   "DP011",
+   "Seafarer certificates valid on the joining date, to reconcile the crewing system's pre-joining document check."
+  ],
+  [
+   "DP012",
+   "Rest periods of the joining seafarer on the ship in the first seven days, counted for rest-hour breaches after joining."
+  ]
+ ],
+ "upstream_systems": "Crew management system crew change records (planned and actual joinings and sign-offs over Redpanda), merged per change and keyed to the HR worker master through worker_id, joined to the Vessel, Port Call and Crew Manager Agreement registers; first-week rest breaches counted from the Seafarer Rest Hours Ledger",
+ "taxonomy_lineage": "Crew management system, DP001, DP011, DP012, DP019, DP126 -> DP026 -> crew rest-hour and crew change planning use cases (no product reads it yet)",
+ "sectors": [
+  "liner-shipping",
+  "bulk-tanker-shipping",
+  "short-sea-roro"
+ ],
+ "partition_by": [
+  "crew_change_date"
+ ],
+ "columns": [
+  {
+   "name": "crew_change_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CCH-[0-9]{9}$",
+   "desc": "Group surrogate for one joining or sign-off of one seafarer on one ship, format CCH plus nine digits, minted when the change is first planned; never reused",
+   "bd": "The handle crewing, travel and audits cite for one change, so a planned change that moves or is cancelled keeps one record.",
+   "example": "CCH-000412771",
+   "syn": "crew change id; joining id; sign-off id"
+  },
+  {
+   "name": "worker_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "regex": "^WRK-[A-Z0-9]{8}$",
+   "desc": "Seafarer key from the HR worker master, format WRK followed by eight characters; the only personal identifier in this product",
+   "bd": "Ties the change to one person, so certificates and rest are checked for the seafarer who joins; the name and personal details stay in HR.",
+   "example": "WRK-7F3A9C21",
+   "syn": "seafarer id; worker key; crew member id"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.vessel_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Vessel Register (DP001) key of the ship the seafarer joins or leaves",
+   "bd": "Puts the change on the ship whose crew list, flag rules and manning it affects, so changes are planned and counted per ship.",
+   "example": "VSL-000412",
+   "syn": "ship id; vessel key"
+  },
+  {
+   "name": "crew_change_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "JOINING",
+    "SIGN_OFF"
+   ],
+   "desc": "Whether the seafarer joins or signs off the ship; a list this product owns",
+   "bd": "JOINING starts a tour of duty and triggers the certificate and rest checks; SIGN_OFF ends it. A relief at a port is one SIGN_OFF and one JOINING row.",
+   "example": "JOINING",
+   "syn": "change type; joining or sign-off"
+  },
+  {
+   "name": "crew_change_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "PLANNED",
+    "COMPLETED",
+    "CANCELLED"
+   ],
+   "desc": "State of the change at the last refresh, from the crew management system; a list this product owns",
+   "bd": "PLANNED booked, not yet done; COMPLETED the seafarer joined or left; CANCELLED dropped or replaced. Only COMPLETED rows say who was on board.",
+   "example": "COMPLETED",
+   "syn": "change status; crew change state"
+  },
+  {
+   "name": "crew_change_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "pii",
+   "desc": "Date of the change in ship's time: the actual date once COMPLETED, the planned date while PLANNED or when CANCELLED; the as-of date and partition key",
+   "bd": "When the seafarer's tour starts or ends: rest periods, certificate validity and the crew list on a day are all read from this date.",
+   "example": "2026-11-21",
+   "syn": "change date; joining date; sign-off date"
+  },
+  {
+   "name": "first_planned_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "pii",
+   "desc": "Date the change was first planned for when it was booked; kept when the plan moves",
+   "bd": "Set against crew_change_date it shows reliefs that slipped, which keep seafarers on board past their tour and ships waiting for crew.",
+   "example": "2026-11-18",
+   "syn": "first planned date; original plan date"
+  },
+  {
+   "name": "port_call_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP126.port_call_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PC-[0-9]{4}-[0-9]{7}$",
+   "desc": "Port Call Register (DP126) key of the call at which the change takes place; null where no call is recorded for it",
+   "bd": "Ties the change to the call, so crew-change calls are traced and a call's cargo work is weighed against the handover and the joiners' rest.",
+   "example": "PC-2026-0004127",
+   "syn": "port call; change call"
+  },
+  {
+   "name": "change_port_unlocode",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "regex": "^[A-Z]{2}[A-Z2-9]{3}$",
+   "desc": "UN/LOCODE of the port where the change takes place, as the crew management system records it",
+   "bd": "Shows where crew changes happen, which ports allow them and where travel delays and costs run highest.",
+   "example": "NLRTM",
+   "syn": "change port; crew change port"
+  },
+  {
+   "name": "crew_agreement_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP019.crew_agreement_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CMA-[0-9]{8}$",
+   "desc": "Crew Manager Agreement Register (DP019) agreement under which the seafarer was placed on the ship; null for seafarers the group employs directly",
+   "bd": "Ties each change to the agency that supplied the seafarer, so agency performance and placements under an ended agreement or a lapsed licence are found.",
+   "example": "CMA-00412771",
+   "syn": "crewing agreement; manning agency agreement"
+  },
+  {
+   "name": "rank_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Rank the seafarer joins or leaves in, as the group's rank list in the crew management system codes it, for example CHIEF_OFFICER or ABLE_SEAFARER_DECK",
+   "bd": "Says which certificates the seafarer needs and whom the change relieves; analysis counts changes by rank, never by person.",
+   "example": "SECOND_OFFICER",
+   "syn": "rank; capacity"
+  },
+  {
+   "name": "watchkeeping_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the seafarer joins or leaves in a deck or engine watchkeeping duty, to which the STCW A-VIII/1 rest minima apply alongside MLC 2006",
+   "bd": "Watchkeepers' rest after joining is the fatigue risk the designated person checks first; their changes are planned to give rest before the first watch.",
+   "example": "true",
+   "syn": "watchkeeper; watch duty"
+  },
+  {
+   "name": "unplanned_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "pii",
+   "desc": "True when the change was outside the rotation plan: an early sign-off or the joining that replaces one; the reason stays in the crew management system",
+   "bd": "Unplanned changes cost short-notice travel and leave gaps; their share per ship points at manning or welfare problems the crewing manager follows up.",
+   "example": "false",
+   "syn": "unplanned change; early sign-off"
+  },
+  {
+   "name": "certificate_check_passed_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "dim": true,
+   "sens": "pii",
+   "desc": "Joining rows only: true when the crewing system's pre-joining check found the certificates the rank needs valid to the planned end of the tour; null on sign-offs and before the check",
+   "bd": "A joining with a failed check is stopped or waits for a renewal; one that goes ahead with a gap sails the ship short of qualified crew.",
+   "example": "true",
+   "syn": "certificate check; documents verified"
+  },
+  {
+   "name": "first_7d_rest_non_conformity_count",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "a count of rest breaches cannot be negative",
+   "desc": "Joining rows only: DP012 rest periods with non_conformity_flag true for the seafarer on this ship in the 7 days from crew_change_date; set once the 7 days have passed",
+   "bd": "Rest breaches in the first week, during handover and port work, show where crew changes are planned without rest; reported per joining, never per person.",
+   "example": "0",
+   "syn": "first-week rest breaches; early rest non-conformities"
+  }
+ ],
+ "measures": [
+  {
+   "name": "crew_change_count",
+   "agg": "count_distinct",
+   "expr": "crew_change_id",
+   "desc": "Count of distinct crew changes; filter on type and status, as planned and cancelled changes stay in the register."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "joinings_past_first_week_count",
+   "type": "simple",
+   "measure": "crew_change_count",
+   "filter": "crew_change_type_code = 'JOINING' AND crew_change_status_code = 'COMPLETED' AND first_7d_rest_non_conformity_count IS NOT NULL",
+   "desc": "Joinings done at least seven days ago, whose first-week rest has been counted: the base of the early rest breach share."
+  },
+  {
+   "name": "joinings_with_early_rest_breach_count",
+   "type": "simple",
+   "measure": "crew_change_count",
+   "filter": "crew_change_type_code = 'JOINING' AND crew_change_status_code = 'COMPLETED' AND first_7d_rest_non_conformity_count > 0",
+   "desc": "Joinings followed by at least one rest-hour breach in the seafarer's first seven days on board, per ship and month."
+  },
+  {
+   "name": "early_rest_breach_joining_share",
+   "type": "ratio",
+   "numerator": "joinings_with_early_rest_breach_count",
+   "denominator": "joinings_past_first_week_count",
+   "desc": "Share of joinings followed by a rest breach in the first week: how often crew changes are planned without rest, read by ship and port."
+  },
+  {
+   "name": "joinings_failed_certificate_check_count",
+   "type": "simple",
+   "measure": "crew_change_count",
+   "filter": "crew_change_type_code = 'JOINING' AND certificate_check_passed_flag = false",
+   "desc": "Joinings whose pre-joining check found a certificate missing or expiring before the end of the tour: changes stopped, delayed or sailed short."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "crew_change_joining_checks_only_on_joinings",
+   "type": "accuracy",
+   "selector": "crew_change_type_code,certificate_check_passed_flag,first_7d_rest_non_conformity_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "certificate_check_passed_flag and first_7d_rest_non_conformity_count are null on every SIGN_OFF row; a value there would be counted as a joining."
+  },
+  {
+   "id": "crew_change_check_reconciles_with_dp011",
+   "type": "accuracy",
+   "selector": "worker_id,crew_change_date,certificate_check_passed_flag",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "A COMPLETED joining with certificate_check_passed_flag true has VALID COMPETENCY and MEDICAL_FITNESS certificates for the worker in DP011 on crew_change_date; a gap means the crewing check and the certificate records disagree."
+  }
+ ],
+ "pii_readers": [
+  "crewing-managers",
+  "designated-person-ashore"
+ ],
+ "ai_instructions": "One row per joining or sign-off; PLANNED rows later become COMPLETED or CANCELLED, so use COMPLETED rows for what happened. Count changes with count distinct crew_change_id. Personal data under GDPR: worker_id is a pseudonymous key; return counts by ship, port, rank and month, never one seafarer's history outside crewing and the designated person ashore.",
+ "ai_questions": "How many seafarers joined each ship in November 2026, by rank? | What share of joinings were followed by a rest-hour breach in the first seven days, by ship? | How many planned joinings failed the pre-joining certificate check this quarter, by crewing agreement?",
+ "ai_synonyms": "Crew Change Register; Joining and Sign-off Log; Crew Rotation Register; Seafarer Crew Changes"
+}

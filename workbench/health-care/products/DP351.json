@@ -1,0 +1,309 @@
+{
+ "ref": "DP351",
+ "name": "Incurred Claims Development Triangle",
+ "layer": "gold",
+ "schema_name": "payer",
+ "table": "incurred_claims_development_triangle",
+ "domain": "Coverage, Claims and Reimbursement",
+ "domain_code": "payer",
+ "subdomain": "Actuarial, Risk Equalisation and Returns",
+ "capability": "claims reserving triangle for year-end accruals and provisions",
+ "value_stream": "Fund Care Fairly",
+ "owner_team": "hc-payer-operations",
+ "grain": "One row per valuation date per benefit category per calendar incurred month per development month.",
+ "description": "The fund's incurred claims development triangle: for each valuation date, benefit category, incurred month and development month, the cumulative paid amount and claim count, the case reserve for open claims, the IBNR estimate, the amount the development pattern expected and the variance to it, with the method used and whether an actuary has signed it off. Year-end accruals and technical provisions start from it, and reserving reviews read it.",
+ "business_value": "Without a signed-off triangle the fund cannot accrue for care already given but not yet paid, cannot test its development pattern against actual claims, and cannot show the provision it holds at a valuation date.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "finance-controllers",
+  "regulatory-reporting",
+  "claims-operations",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 ClaimResponse"
+ ],
+ "upstream_systems": "Payer claims book, claims register and claim audit register, read from the Databricks lakehouse at each monthly valuation",
+ "taxonomy_lineage": "DP339, DP341, DP337, DP329 -> DP351 -> year-end accruals and technical provisions reporting (no downstream product yet)",
+ "derived": true,
+ "build_schedule": "0 6 3 * *",
+ "build_desc": "Monthly dbt model on Databricks, run at each month-end valuation: it takes decided claim lines of DP339 and their benefit category through DP329, counts claims by incurred month in DP341, and adds audits on DP337 with no settled date to the case reserve as open liabilities. It fills one row per benefit category, incurred month and development month, computes the IBNR estimate and the expected paid from the prior valuation's pattern, and records the method and the actuary's sign-off. Earlier valuations are kept, never overwritten.",
+ "consumes": [
+  [
+   "DP339",
+   "Decided claim lines with service date, paid amount and benefit rule, summed by incurred month and development month."
+  ],
+  [
+   "DP341",
+   "Claims register for claim counts by incurred month and for the pended, disputed and under-audit claims that form the case reserve."
+  ],
+  [
+   "DP337",
+   "Claim audits with no settled date, held as open liabilities in the case reserve until settled."
+  ],
+  [
+   "DP329",
+   "Benefit rules, read by benefit_rule_id for the benefit category of each line."
+  ]
+ ],
+ "sectors": [
+  "payers"
+ ],
+ "partition_by": [
+  "valuation_date"
+ ],
+ "unique": [
+  "triangle_cell_id",
+  "valuation_date",
+  "benefit_category",
+  "incurred_month",
+  "development_month"
+ ],
+ "columns": [
+  {
+   "name": "triangle_cell_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Key of one cell of the claims development triangle: one valuation date, benefit category, incurred month and development month; minted by the reserving build; owned by this product",
+   "bd": "The cell an actuary, an auditor or a provision calculation cites, so a valuation can be reproduced cell by cell.",
+   "example": "TRC-000418772301",
+   "syn": "triangle cell; cell key; reserving cell",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^TRC-[0-9]{12}$"
+  },
+  {
+   "name": "valuation_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Date at which the claims were valued (a month-end), one per reserving run; every valuation is kept; the time dimension and partition key",
+   "bd": "Lets reserving compare the same cell as it developed across valuations, which shows whether the last estimate was too low or too high.",
+   "example": "2026-11-30",
+   "syn": "valuation date; as-at date; reserving date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "benefit_category",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Area of care the claims belong to, from the benefit rule each line was paid under (the benefit catalogue's benefit category)",
+   "bd": "Reserves and trends differ by care area, because an inpatient claim and a dental claim develop at different speeds, so the triangle is kept per area.",
+   "example": "INPATIENT",
+   "syn": "benefit category; area of care; benefit area",
+   "dim": true,
+   "enum": [
+    "INPATIENT",
+    "OUTPATIENT",
+    "PRIMARY_CARE",
+    "PHARMACY",
+    "MEDICAL_AIDS",
+    "REHABILITATION",
+    "DENTAL",
+    "PATIENT_TRANSPORT",
+    "PREVENTION",
+    "LONG_TERM_CARE"
+   ]
+  },
+  {
+   "name": "incurred_month",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "First day of the calendar month in which the care was given (the service date of the claim line), the row of the triangle",
+   "bd": "Places a claim in the month the cost arose, so the year-end accrual covers care delivered in the year, however late the claim arrives.",
+   "example": "2026-09-01",
+   "syn": "incurred month; accident month; service month",
+   "granularity": "month"
+  },
+  {
+   "name": "development_month",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Whole months from the incurred month to the valuation date, 0 for the incurred month itself; the column of the triangle",
+   "bd": "Shows how far a cell has developed: the later columns hold the claims that arrive late, which is where the estimate of what is still to come is made.",
+   "example": "3",
+   "syn": "development month; lag; months since incurred",
+   "range": ">= 0",
+   "range_msg": "Development months start at 0 for the incurred month"
+  },
+  {
+   "name": "paid_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Cumulative benefit paid in euro for the cell up to the valuation date, the paid amount of DP339 lines decided in the cell's incurred month and benefit category",
+   "bd": "The money already spent on the cell, the base from which the chain-ladder method projects the rest.",
+   "example": "2418550.75",
+   "syn": "cumulative paid; paid to date; paid",
+   "range": ">= 0",
+   "range_msg": "Paid cannot be negative"
+  },
+  {
+   "name": "reported_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Cumulative number of claims received for the cell up to the valuation date, counted from DP341 by incurred month and benefit category",
+   "bd": "A count of claims seen so far; the gap between reported and expected claims is an early sign of a late-arriving backlog.",
+   "example": "418",
+   "syn": "reported claims; claims count",
+   "range": ">= 0",
+   "range_msg": "A claim count cannot be negative"
+  },
+  {
+   "name": "case_reserve_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Known liability in euro for open claims in the cell: lines pended, under audit or disputed on DP341 and DP339, and audits on DP337 with no settled date",
+   "bd": "What the fund already knows it will owe on claims in progress, held as a reserve until each claim is settled or refused.",
+   "example": "62300.00",
+   "syn": "case reserve; known liability",
+   "range": ">= 0",
+   "range_msg": "A reserve cannot be negative"
+  },
+  {
+   "name": "ibnr_estimate_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Estimated liability in euro for claims for care in the cell that are not yet reported at the valuation date, from the method recorded on the row (incurred but not reported)",
+   "bd": "The amount accrued for claims not yet received, the second part of the year-end provision the fund must hold.",
+   "example": "41870.25",
+   "syn": "IBNR; unreported liability",
+   "range": ">= 0",
+   "range_msg": "An IBNR estimate cannot be negative"
+  },
+  {
+   "name": "expected_paid_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Cumulative paid in euro the method expected for the cell at the valuation date, from the prior valuation's development pattern, the benchmark for the actual-versus-expected test",
+   "bd": "The benchmark each cell is measured against: a paid amount far above or below it flags a claims surge, a processing backlog or a change in price.",
+   "example": "2390000.00",
+   "syn": "expected paid; benchmark paid",
+   "range": ">= 0",
+   "range_msg": "Expected paid cannot be negative"
+  },
+  {
+   "name": "paid_minus_expected_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Cumulative paid less expected paid for the cell in euro, the actual-versus-expected variance: positive where the cell paid more than the pattern expected",
+   "bd": "Shows which cells develop faster or slower than planned, so actuaries re-check a pattern before it misstates the provision.",
+   "example": "28550.75",
+   "syn": "variance; actual less expected"
+  },
+  {
+   "name": "method",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Projection method behind the cell's IBNR estimate: CHAIN_LADDER on the paid pattern, BORNHUETTER_FERGUSON with an a priori expectation, or OTHER where the actuary recorded another method",
+   "bd": "Tells a reader which estimate the provision rests on, so a change of method is seen as a change of method, not as a change in the claims experience.",
+   "example": "CHAIN_LADDER",
+   "syn": "projection method; reserving method",
+   "dim": true,
+   "enum": [
+    "CHAIN_LADDER",
+    "BORNHUETTER_FERGUSON",
+    "OTHER"
+   ]
+  },
+  {
+   "name": "actuary_signoff_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the responsible actuary has signed off the cell's estimates at this valuation date; false while the estimate is a working draft",
+   "bd": "Only signed-off valuations may feed the year-end accrual and the technical provisions, so a draft cell never reaches the accounts.",
+   "example": "true",
+   "syn": "signed off; actuary approved",
+   "dim": true
+  }
+ ],
+ "measures": [
+  {
+   "name": "triangle_cell_count",
+   "agg": "count_distinct",
+   "expr": "triangle_cell_id",
+   "desc": "Count of distinct triangle cells in the selected valuations."
+  },
+  {
+   "name": "paid_cumulative_total_eur",
+   "agg": "sum",
+   "expr": "paid_amount_eur",
+   "non_additive": true,
+   "desc": "Cumulative paid in euro; sum only across cells of one valuation date and one development month, never across development months, as each cell already holds its paid to date."
+  },
+  {
+   "name": "case_reserve_total_eur",
+   "agg": "sum",
+   "expr": "case_reserve_eur",
+   "non_additive": true,
+   "desc": "Case reserve in euro at one valuation date; a stock, so it never adds across valuations."
+  },
+  {
+   "name": "ibnr_total_eur",
+   "agg": "sum",
+   "expr": "ibnr_estimate_eur",
+   "non_additive": true,
+   "desc": "IBNR estimate in euro at one valuation date; a stock, so it never adds across valuations."
+  },
+  {
+   "name": "paid_minus_expected_total_eur",
+   "agg": "sum",
+   "expr": "paid_minus_expected_eur",
+   "non_additive": true,
+   "desc": "Variance to expected paid in euro across cells of one valuation date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "signed_off_cell_count",
+   "type": "simple",
+   "measure": "triangle_cell_count",
+   "filter": "actuary_signoff_flag = true",
+   "desc": "Triangle cells an actuary has signed off at the valuation date."
+  },
+  {
+   "name": "signed_off_cell_share",
+   "type": "ratio",
+   "numerator": "signed_off_cell_count",
+   "denominator": "triangle_cell_count",
+   "desc": "Share of triangle cells signed off at the valuation date; read per valuation, never averaged across valuations."
+  },
+  {
+   "name": "signed_off_ibnr_eur",
+   "type": "simple",
+   "measure": "ibnr_total_eur",
+   "filter": "actuary_signoff_flag = true",
+   "desc": "IBNR in euro on signed-off cells only, the part that may feed the year-end accrual."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "triangle_variance_consistent",
+   "type": "accuracy",
+   "selector": "paid_amount_eur,expected_paid_amount_eur,paid_minus_expected_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "paid_minus_expected_eur equals paid_amount_eur less expected_paid_amount_eur on every cell, to the cent, so the variance always matches its parts."
+  }
+ ],
+ "ai_instructions": "One row per valuation, benefit category, incurred month and development month. paid_amount_eur is cumulative: never add it across development months. Case reserve and IBNR are stocks at one valuation date. Read only signed-off cells for provisions. Amounts are euro; no person or claim is identified.",
+ "ai_questions": "What share of triangle cells were signed off at the latest valuation date, by benefit category? | What was the IBNR estimate in euro on signed-off cells at the latest valuation date? | Which benefit category paid furthest above its expected cumulative amount at the latest valuation date?",
+ "ai_synonyms": "Claims Development Triangle; Reserving Triangle; Incurred but Not Reported Triangle; Claims Run-Off Triangle"
+}

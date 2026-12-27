@@ -1,0 +1,331 @@
+{
+ "ref": "DP094",
+ "name": "SIM and Number Change Signal",
+ "layer": "gold",
+ "schema_name": "subscriptions",
+ "table": "sim_and_number_change_signal",
+ "domain": "Subscriptions, Numbers and SIMs",
+ "domain_code": "subscriptions",
+ "subdomain": "SIMs, Devices and Network Profiles",
+ "capability": "a minute-fresh answer to whether a number's SIM or provider just changed",
+ "value_stream": "Product",
+ "owner_team": "tc-inventory",
+ "grain": "One row per mobile number assigned to an operator line, current: its latest SIM or eSIM change, recent change requests, any open port-out and its latest port-in, refreshed within a minute of each event.",
+ "description": "Current SIM and number change position of every mobile number in use: when its SIM or eSIM last changed, how and with what identity check, recent completed and refused changes, any change still on hold, an open port-out, the latest port-in and when the number reached its line. Rebuilt within a minute of each SIM, request, porting or number event, it feeds the fraud engine, the contact centre's risk check and the network API answer to banks, which says only whether a swap fell in the period asked.",
+ "business_value": "Without a fresh signal, a SIM swapped by social engineering or a fraudulent port-out passes a bank's one-time-passcode check minutes later, and the operator has no record to settle the customer's or the bank's complaint about when the number changed hands.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P13M",
+ "refresh": "streaming",
+ "consumers": [
+  "fraud-analysts",
+  "customer-operations",
+  "digital-services-operations",
+  "data-protection-officers",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "fraud-analysts",
+  "customer-operations"
+ ],
+ "restricted_readers": [
+  "fraud-analysts"
+ ],
+ "standards": [
+  "Directive (EU) 2018/1972 (EECC) Article 106",
+  "GSMA SGP.22 v3.1",
+  "ITU-T E.164"
+ ],
+ "upstream_systems": "SIM management (SIM events streaming, SIM change requests by CDC), the number portability system and number management (CDC over Redpanda)",
+ "taxonomy_lineage": "SIM management, porting and number management -> DP079, DP078, DP075, DP073, DP065, DP066 -> DP094 -> fraud engine (DP167), network API platform (DP405) and the contact-centre risk check",
+ "derived": true,
+ "build_sql": "APPLY CHANGES INTO tc_gold.subscriptions.sim_and_number_change_signal\nFROM (\n  SELECT CONCAT('CSG-', SUBSTRING(n.number_id, 5)) AS change_signal_id, n.number_id, n.msisdn,\n    n.subscription_id, n.number_state_code, s.sim_form_code, sw.last_sim_change_at,\n    COALESCE(r.sim_change_type_code, CASE sw.last_event_type WHEN 'REPLACEMENT' THEN 'PHYSICAL_REPLACEMENT'\n      WHEN 'DEVICE_CHANGE' THEN 'ESIM_DEVICE_CHANGE' ELSE 'ESIM_DOWNLOAD' END) AS last_sim_change_type_code,\n    sw.sim_change_request_id, r.verification_method_code AS last_verification_method_code,\n    COALESCE(sw.sim_change_count_30d, 0) AS sim_change_count_30d,\n    COALESCE(rq.rejected_sim_change_count_30d, 0) AS rejected_sim_change_count_30d, rq.cooling_off_until,\n    pt.last_port_in_at, pt.open_port_out_request_id, n.state_since_at AS number_assigned_at,\n    current_timestamp() AS refreshed_at\n  FROM (SELECT subscription_id, CAST(NULL AS STRING) AS number_id FROM STREAM(tc_bronze.subscriptions.sim_and_esim_lifecycle_event_stream)\n        UNION ALL SELECT subscription_id, NULL FROM STREAM(tc_bronze.subscriptions.sim_change_request_register)\n        UNION ALL SELECT NULL, number_id FROM STREAM(tc_bronze.subscriptions.number_portability_request_register)\n        UNION ALL SELECT NULL, number_id FROM STREAM(tc_bronze.subscriptions.number_inventory)) trg\n  JOIN tc_bronze.subscriptions.number_inventory n ON n.current_version_flag AND n.number_type_code = 'MOBILE'\n    AND (n.number_id = trg.number_id OR (trg.number_id IS NULL AND n.subscription_id = trg.subscription_id))\n  LEFT JOIN tc_bronze.subscriptions.sim_and_esim_profile_register s\n    ON s.subscription_id = n.subscription_id AND s.current_version_flag AND s.sim_state_code = 'ACTIVE'\n  LEFT JOIN (SELECT subscription_id, MAX(event_at) AS last_sim_change_at, MAX_BY(sim_event_type_code, event_at) AS last_event_type,\n               MAX_BY(sim_change_request_id, event_at) AS sim_change_request_id,\n               COUNT_IF(event_at >= current_timestamp() - INTERVAL 30 DAYS) AS sim_change_count_30d\n             FROM tc_bronze.subscriptions.sim_and_esim_lifecycle_event_stream WHERE sim_swap_flag GROUP BY subscription_id) sw\n    ON sw.subscription_id = n.subscription_id\n  LEFT JOIN tc_bronze.subscriptions.sim_change_request_register r\n    ON r.sim_change_request_id = sw.sim_change_request_id AND r.current_version_flag\n  LEFT JOIN (SELECT subscription_id,\n               COUNT_IF(request_outcome_code = 'REJECTED' AND requested_at >= current_timestamp() - INTERVAL 30 DAYS) AS rejected_sim_change_count_30d,\n               MAX(CASE WHEN request_outcome_code = 'PENDING' THEN cooling_off_until END) AS cooling_off_until\n             FROM tc_bronze.subscriptions.sim_change_request_register WHERE current_version_flag GROUP BY subscription_id) rq\n    ON rq.subscription_id = n.subscription_id\n  LEFT JOIN (SELECT number_id,\n               MAX(CASE WHEN port_direction = 'PORT_IN' AND port_status = 'COMPLETED' THEN activated_at END) AS last_port_in_at,\n               MAX(CASE WHEN port_direction = 'PORT_OUT' AND port_status IN ('REQUESTED', 'VALIDATED', 'SCHEDULED') THEN port_request_id END) AS open_port_out_request_id\n             FROM tc_bronze.subscriptions.number_portability_request_register WHERE current_version_flag GROUP BY number_id) pt\n    ON pt.number_id = n.number_id\n)\nKEYS (change_signal_id)\nAPPLY AS DELETE WHEN number_state_code <> 'ASSIGNED' OR subscription_id IS NULL\nSEQUENCE BY refreshed_at\nCOLUMNS * EXCEPT (number_state_code)\nSTORED AS SCD TYPE 1",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks (Delta Live Tables): every SIM event, SIM change request, port request or number change re-computes the row of the number concerned and upserts it, and a number that leaves ASSIGNED is deleted. A nightly pass re-emits every row so 30-day counts and expired holds stay right between events; lines from before the event stream fall back to the DP065 activation time.",
+ "consumes": [
+  [
+   "DP079",
+   "SIM and eSIM events flagged as swaps, for the latest change, its type and the 30-day count."
+  ],
+  [
+   "DP078",
+   "Current SIM change requests, for the identity check behind the latest change, pending holds and refused requests."
+  ],
+  [
+   "DP075",
+   "Current port requests per number, for the latest completed port-in and any port-out in flight."
+  ],
+  [
+   "DP065",
+   "The SIM now active on the line, for its form (plastic card or eSIM profile)."
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "business"
+ ],
+ "masking": [
+  {
+   "column": "msisdn",
+   "strategy": "tokenize"
+  }
+ ],
+ "columns": [
+  {
+   "name": "change_signal_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^CSG-[0-9]{10}$",
+   "desc": "Key of one number's current signal: CSG and the digits of its number_id, so the row keeps its key across every refresh.",
+   "bd": "One signal per number in use; each refresh replaces the row, so the fraud engine and the API never see two answers for one number.",
+   "example": "CSG-0004823117",
+   "syn": "signal key; number signal id"
+  },
+  {
+   "name": "number_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP073.number_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Number Inventory (DP073) key of the mobile number, in state ASSIGNED to an operator line; hosted MVNO and M2M numbers are out of scope.",
+   "bd": "The number whose takeover risk the row states; the join to porting records and to the number's history in the inventory.",
+   "example": "NUM-0004823117",
+   "syn": "number; telephone number id"
+  },
+  {
+   "name": "msisdn",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "The number in ITU-T E.164 format with a leading plus, from DP073 msisdn; tokenised for every reader outside fraud and customer operations.",
+   "bd": "How a bank or the API platform asks about a number: the API tokenises the number it receives with the same key and matches the token, never the clear value.",
+   "example": "+999700012345",
+   "syn": "phone number; mobile number; MSISDN"
+  },
+  {
+   "name": "subscription_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP066.subscription_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Subscription Register (DP066) key of the line the number is assigned to, through which SIM events and change requests are joined.",
+   "bd": "Links the signal to the customer's line, so a fraud case or a contact-centre check lands on the right account.",
+   "example": "SUB-0004823117",
+   "syn": "line; subscription"
+  },
+  {
+   "name": "sim_form_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "UICC",
+    "ESIM_CONSUMER",
+    "ESIM_IOT"
+   ],
+   "desc": "Form of the SIM now active on the line, as DP065 sim_form_code: UICC (a physical card) or an eSIM profile.",
+   "bd": "An eSIM can move to a new device without a shop visit, so eSIM lines are where device-change takeovers are watched most closely.",
+   "example": "ESIM_CONSUMER",
+   "syn": "SIM form; eSIM or physical"
+  },
+  {
+   "name": "last_sim_change_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) a different SIM or eSIM profile was last attached to the line (DP079 events with sim_swap_flag); null if the line has kept its first SIM.",
+   "bd": "The fact a bank's SIM swap check asks about: a change minutes before a payment or a login is the classic takeover signature.",
+   "example": "2026-11-30T21:47:12Z",
+   "syn": "last SIM swap; latest SIM change"
+  },
+  {
+   "name": "last_sim_change_type_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PHYSICAL_REPLACEMENT",
+    "ESIM_DOWNLOAD",
+    "ESIM_DEVICE_CHANGE",
+    "ESIM_TO_PHYSICAL"
+   ],
+   "desc": "Kind of the latest SIM change in DP078 sim_change_type_code terms, mapped from the DP079 event type when no request lies behind it; null with no change.",
+   "bd": "PHYSICAL_REPLACEMENT new plastic SIM; ESIM_DOWNLOAD new eSIM profile; ESIM_DEVICE_CHANGE eSIM moved to another device; ESIM_TO_PHYSICAL eSIM swapped for a plastic SIM.",
+   "example": "ESIM_DEVICE_CHANGE",
+   "syn": "SIM change type; swap type"
+  },
+  {
+   "name": "sim_change_request_id",
+   "type": "STRING",
+   "fk": "DP078.sim_change_request_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "SIM Change Request Register (DP078) key of the request behind the latest SIM change; null when the change came with no request.",
+   "bd": "Opens the request a fraud analyst reviews: channel, shop or dealer, and whether the holder was alerted before the swap.",
+   "example": "SCR-2026-11-0041221",
+   "syn": "SIM change request; swap request"
+  },
+  {
+   "name": "last_verification_method_code",
+   "type": "STRING",
+   "sens": "restricted",
+   "enum": [
+    "ONE_TIME_CODE_TO_CURRENT_SIM",
+    "ID_DOCUMENT_IN_STORE",
+    "E_ID",
+    "CALL_BACK",
+    "ACCOUNT_CREDENTIALS",
+    "NONE"
+   ],
+   "desc": "Identity check applied to the request behind the latest SIM change, as DP078 verification_method_code; null when there was no request.",
+   "bd": "ONE_TIME_CODE_TO_CURRENT_SIM, ID_DOCUMENT_IN_STORE, E_ID, CALL_BACK, ACCOUNT_CREDENTIALS or NONE, as DP078 defines them; a swap made with NONE raises the fraud engine's risk on the next payment.",
+   "example": "ID_DOCUMENT_IN_STORE",
+   "syn": "verification method; identity check"
+  },
+  {
+   "name": "sim_change_count_30d",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A change count is never negative",
+   "desc": "Completed SIM or eSIM changes on the line in the 30 days before refreshed_at (DP079 events with sim_swap_flag).",
+   "bd": "Several swaps in a month are unusual for a genuine customer, so the fraud engine weighs the count together with the latest change.",
+   "example": "1",
+   "syn": "SIM changes in 30 days; swap count"
+  },
+  {
+   "name": "rejected_sim_change_count_30d",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A request count is never negative",
+   "desc": "SIM change requests on the line refused in the 30 days before refreshed_at (DP078 request_outcome_code REJECTED, by requested_at).",
+   "bd": "Refused attempts show someone is trying to move the number; a refusal followed by a completed swap is the pattern to stop.",
+   "example": "0",
+   "syn": "refused SIM changes; rejected swap attempts"
+  },
+  {
+   "name": "cooling_off_until",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "End (UTC) of the hold on a SIM change request still pending on the line, from DP078 cooling_off_until; null when no request is held.",
+   "bd": "While this time is in the future a swap has been asked for but not made: the holder can still stop it, and payments relying on the number should be stepped up.",
+   "example": "2026-12-01T21:47:00Z",
+   "syn": "hold until; cooling-off end"
+  },
+  {
+   "name": "last_port_in_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the number was last activated on the operator's network by a completed port-in (DP075 PORT_IN, COMPLETED, activated_at); null if never ported in.",
+   "bd": "A number that just changed provider also has a new SIM, and checks made by the old provider no longer apply; banks weigh it like a swap.",
+   "example": "2025-04-03T08:12:44Z",
+   "syn": "last port-in; ported in at"
+  },
+  {
+   "name": "open_port_out_request_id",
+   "type": "STRING",
+   "fk": "DP075.port_request_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Number Portability Request Register (DP075) key of a port-out of the number still in flight (REQUESTED, VALIDATED or SCHEDULED); null when none.",
+   "bd": "A port-out in flight is the other route to take over a number; the holder can still be alerted and a suspected fraud escalated before execution.",
+   "example": "PRT-2026-11-0004412",
+   "syn": "open port-out; pending port-out request"
+  },
+  {
+   "name": "number_assigned_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the number entered ASSIGNED on its current line, from DP073 state_since_at; a recycled or newly ported number shows a recent time.",
+   "bd": "A number reassigned after quarantine belongs to a new person, so a bank must not trust an old enrolment on it; the date matters as much as a swap.",
+   "example": "2019-06-03T10:21:09Z",
+   "syn": "assigned at; number assignment time"
+  },
+  {
+   "name": "refreshed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Time (UTC) the row was last recomputed: within a minute of the latest SIM, request, porting or number event on the line, or by the nightly pass.",
+   "bd": "Shows how fresh the answer is; during an event backlog an old refresh must not be read as 'no recent change'.",
+   "example": "2026-11-30T21:47:31Z",
+   "syn": "refresh time; as of time; signal time"
+  }
+ ],
+ "measures": [
+  {
+   "name": "number_count",
+   "agg": "count_distinct",
+   "expr": "number_id",
+   "desc": "Count of distinct mobile numbers in use with a current signal."
+  },
+  {
+   "name": "sim_changes_30d_total",
+   "agg": "sum",
+   "expr": "sim_change_count_30d",
+   "desc": "SIM changes in the 30 days before each row's refresh, summed over the selected numbers (one current row per number)."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "recent_sim_change_number_count",
+   "type": "simple",
+   "measure": "number_count",
+   "filter": "last_sim_change_at >= current_timestamp - INTERVAL 7 DAYS",
+   "desc": "Numbers whose SIM or eSIM changed in the last seven days: the population banks and the fraud engine treat as at risk."
+  },
+  {
+   "name": "unverified_recent_sim_change_number_count",
+   "type": "simple",
+   "measure": "number_count",
+   "filter": "last_sim_change_at >= current_timestamp - INTERVAL 30 DAYS AND last_verification_method_code = 'NONE'",
+   "desc": "Numbers whose SIM changed in the last 30 days with no identity check: each should be explained or reviewed by the fraud team."
+  },
+  {
+   "name": "open_port_out_number_count",
+   "type": "simple",
+   "measure": "number_count",
+   "filter": "open_port_out_request_id IS NOT NULL",
+   "desc": "Numbers with a port-out in flight right now, the porting route to a takeover; read with the fraud case register."
+  },
+  {
+   "name": "held_sim_change_number_count",
+   "type": "simple",
+   "measure": "number_count",
+   "filter": "cooling_off_until > current_timestamp",
+   "desc": "Numbers with a SIM change request on hold right now, which the holder can still stop before the swap is made."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "sim_and_number_change_signal_one_row_per_number",
+   "type": "uniqueness",
+   "selector": "number_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "Each number_id has exactly one current signal; a second row would let the API give two answers about one number."
+  },
+  {
+   "id": "sim_and_number_change_signal_count_matches_last_change",
+   "type": "accuracy",
+   "selector": "last_sim_change_at,sim_change_count_30d,refreshed_at",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "sim_change_count_30d is at least 1 whenever last_sim_change_at falls in the 30 days before refreshed_at, and 0 when last_sim_change_at is null."
+  }
+ ],
+ "ai_instructions": "One current row per mobile number in use; check refreshed_at first. Outside fraud and customer operations, answer only whether a SIM or provider change fell in the period asked: never give ICCID, IMSI, exact times or the verification method, and never tell a caller how a change was verified. Use only for fraud prevention and account security, never for retention, win-back, churn or marketing. Number, msisdn and line are personal data.",
+ "ai_questions": "How many numbers had a SIM or eSIM change in the last 30 days with no identity check? | How many numbers have a port-out in flight right now? | How many numbers have a SIM change request on hold at the moment?",
+ "ai_synonyms": "SIM swap signal; number takeover signal; SIM change status; port-out risk signal"
+}

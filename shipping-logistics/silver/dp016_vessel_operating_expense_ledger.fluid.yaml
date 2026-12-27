@@ -1,0 +1,738 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP016 | Fleet and Technical Management
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.fleet-finance.opex-line.v1 -> Databricks Unity Catalog sl_silver.fleet_technical.vessel_operating_expense_ledger (Delta)
+# Lineage   : Fleet accounting -> DP016 -> DP030
+# Grain     : One row per vessel per month per cost category per amount type (budget, actual, accrual)
+# Standards : ISM Code (SOLAS IX)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_fleet_technical.vessel_operating_expense_ledger_v1
+name: Vessel Operating Expense Ledger
+description: 'One row per managed ship, month, cost category and amount type: the running cost of each ship as approved
+  budget, actual and accrued amounts in euro across crew, victualling, stores, spares, lubricants, repairs, insurance,
+  the management fee and other costs. Running cost per ship-day against budget is the first number an owner reviews,
+  and it sets the breakeven that the chartering desk prices against. Crew pay detail stays in the HR horizontal,
+  so only the cost line is held here, under the approved budget version.'
+domain: Fleet and Technical Management
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- fleet-technical
+- class-confidential
+- monthly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp016
+  taxonomy-domain: fleet_technical
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-fleet
+  business-value: Without one ledger per ship and month, running cost per ship-day is rebuilt by hand each quarter,
+    the chartering desk prices against an unverified breakeven, and overspend on spares or repairs shows only at
+    year end.
+  grain: One row per vessel per month per cost category per amount type (budget, actual, accrual)
+  consumers: fleet-managers, finance-controllers, chartering-managers, ai-agents
+  generated-by: industry-models
+  standards: ISM Code (SOLAS IX)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-fleet
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-fleet'
+    oncall: sl-fleet-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Fleet and Technical Management
+    subdomain: Running Costs and Fleet KPIs
+    businessCapability: running cost per ship and month, budget against actual, per ship-day
+    valueStream: Fleet
+exposes:
+- exposeId: vessel_operating_expense_ledger
+  title: Vessel Operating Expense Ledger
+  description: 'Without one ledger per ship and month, running cost per ship-day is rebuilt by hand each quarter,
+    the chartering desk prices against an unverified breakeven, and overspend on spares or repairs shows only at
+    year end. Grain: One row per vessel per month per cost category per amount type (budget, actual, accrual)'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - fleet-technical
+  - class-confidential
+  - monthly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: monthly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: fleet_technical
+      table: vessel_operating_expense_ledger
+      region: eu-central-1
+      partitionBy: &id001
+      - month_start
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: vessel_opex_id
+      type: STRING
+      required: true
+      description: Group surrogate for one running-cost line, unique on vessel, month, cost category, amount type
+        and budget version
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel Opex ID
+      businessDefinition: The key a cost line is reviewed and corrected by; a month-end accrual is reversed to zero
+        when the invoice posts as ACTUAL, so incurred cost (actual plus accrual) is never counted twice.
+      validationRules:
+      - type: regex
+        constraint: ^OPX-[0-9]{8}$
+        message: Value must match pattern ^OPX-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: OPX-00412771
+        synonyms: cost line id; opex line key
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Vessel Register (DP001) key of the ship the cost is booked to
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Vessel ID
+      businessDefinition: Puts the cost on its ship, so running cost per ship-day is compared across the managed
+        fleet and against sister ships of one class.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: ship id; vessel key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: ownership_period_id
+      type: STRING
+      required: true
+      description: Ownership and management period of the Vessel Ownership and Management Register (DP017) the cost
+        falls under
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ownership Period ID
+      businessDefinition: Shows which manager carried the cost when a ship changed hands or manager, so a budget
+        is judged against the arrangement that was in force.
+      validationRules:
+      - type: regex
+        constraint: ^OWN-[0-9]{8}$
+        message: Value must match pattern ^OWN-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: OWN-00412771
+        synonyms: management period; ownership period
+        references: silver.sl_fleet_technical.vessel_ownership_and_management_register_v1.ownership_period_id
+    - name: month_start
+      type: DATE
+      required: true
+      description: First calendar day of the month the cost is booked to; the as-of date and partition key
+      sensitivity: internal
+      businessName: Month Start
+      businessDefinition: Dates each cost to its month, so budget and actual are compared for the same period and
+        a month that closes late is still read correctly.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-01'
+        synonyms: month; period start; as of date
+    - name: cost_category_code
+      type: STRING
+      required: true
+      description: 'Group running-cost category of the line: crew, victualling, stores, spares, lubricants, repairs,
+        insurance, management fee or other'
+      sensitivity: internal
+      businessName: Cost Category Code
+      businessDefinition: Shows which cost drives the overspend; CREW covers crew cost lines only, with pay detail
+        kept in the HR horizontal, and OTHER is reviewed each month.
+      validationRules:
+      - type: enum
+        constraint: CREW,VICTUALLING,STORES,SPARES,LUBRICANTS,REPAIRS,INSURANCE,MANAGEMENT_FEE,OTHER
+        message: 'Value must be one of: CREW, VICTUALLING, STORES, SPARES, LUBRICANTS, REPAIRS, INSURANCE, MANAGEMENT_FEE,
+          OTHER'
+      tags:
+      - dimension
+      labels:
+        example: SPARES
+        synonyms: cost category; OPEX code
+    - name: amount_type
+      type: STRING
+      required: true
+      description: Whether the amount is the approved budget, the actual cost booked, or a cost accrued and not
+        yet invoiced
+      sensitivity: internal
+      businessName: Amount Type
+      businessDefinition: BUDGET is the plan, ACTUAL what was paid or booked, ACCRUAL what is owed but not invoiced;
+        they are never added together, so filter on this column first.
+      validationRules:
+      - type: enum
+        constraint: BUDGET,ACTUAL,ACCRUAL
+        message: 'Value must be one of: BUDGET, ACTUAL, ACCRUAL'
+      tags:
+      - dimension
+      labels:
+        example: ACTUAL
+        synonyms: amount basis; line type
+    - name: amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Amount of the running-cost line in euro for the month, category and amount type; negative only
+        for a credit
+      sensitivity: confidential
+      businessName: Amount Eur
+      businessDefinition: The money the ship costs the group each month, the figure that is set against budget and
+        divided by ship-days for the breakeven.
+      labels:
+        example: '48210.75'
+        synonyms: cost in euro; opex amount
+    - name: budget_version
+      type: STRING
+      required: false
+      description: Version of the approved budget the BUDGET line belongs to; null for actual and accrual lines
+      sensitivity: internal
+      businessName: Budget Version
+      businessDefinition: Lets a re-forecast be compared with the budget that was approved first, so the owner sees
+        whether the variance was known at approval.
+      labels:
+        example: BUD-2026-V2
+        synonyms: budget edition; plan version
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on every ACTUAL and ACCRUAL line and on the BUDGET lines of the budget version in force
+        for the month; false on BUDGET lines of a superseded version
+      sensitivity: internal
+      businessName: Current Version Flag
+      businessDefinition: 'Lets a re-forecast sit beside the approved budget without double counting: budget, variance
+        and the monthly KPI view read only current lines.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current line; version in force
+    - name: ship_days
+      type: DECIMAL(10,2)
+      required: true
+      description: Days the ship was in the group's operation in the month, repeated on each cost line of the vessel-month
+        for cost per ship-day
+      sensitivity: internal
+      businessName: Ship Days
+      businessDefinition: The denominator of running cost per ship-day, which lets an owner compare a ship's cost
+        with its breakeven however many days it sailed.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Ship-days in a month must be zero or more
+      labels:
+        example: '30.00'
+        synonyms: operating days; ship days
+    - name: management_party_id
+      type: STRING
+      required: true
+      description: Party Register (DP398) key of the technical manager the cost is incurred under
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Management Party ID
+      businessDefinition: Names the manager accountable for the cost, so management fees and repair spend are traced
+        to the party that approved them.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000412771
+        synonyms: technical manager; manager party
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: vessel_operating_expense_ledger_key_unique
+        type: uniqueness
+        selector: vessel_opex_id,vessel_id,month_start,cost_category_code,amount_type,budget_version
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (vessel_opex_id, vessel_id, month_start, cost_category_code, amount_type, budget_version)
+          must be unique per record.
+      - id: vessel_operating_expense_ledger_required_complete
+        type: completeness
+        selector: vessel_id,ownership_period_id,month_start,cost_category_code,amount_type,amount_eur,current_version_flag,ship_days,management_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: vessel_operating_expense_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: P35D
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than P35D (monthly refresh class).
+      - id: vessel_operating_expense_ledger_vessel_opex_id_valid
+        type: valid_values
+        selector: vessel_opex_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^OPX-[0-9]{8}$.
+      - id: vessel_operating_expense_ledger_ownership_period_id_valid
+        type: valid_values
+        selector: ownership_period_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^OWN-[0-9]{8}$.
+      - id: vessel_operating_expense_ledger_cost_category_code_valid
+        type: valid_values
+        selector: cost_category_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CREW, VICTUALLING, STORES, SPARES, LUBRICANTS, REPAIRS, INSURANCE, MANAGEMENT_FEE,
+          OTHER.'
+      - id: vessel_operating_expense_ledger_amount_type_valid
+        type: valid_values
+        selector: amount_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: BUDGET, ACTUAL, ACCRUAL.'
+      - id: vessel_operating_expense_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: vessel_operating_expense_ledger_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      - id: vessel_operating_expense_ledger_ownership_period_id_ref
+        type: valid_values
+        selector: ownership_period_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null ownership_period_id must exist in Vessel Ownership and Management Register (DP017).
+      - id: vessel_operating_expense_ledger_management_party_id_ref
+        type: valid_values
+        selector: management_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null management_party_id must exist in Party Register (DP398).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-fleet
+  qos:
+    availability: 99.0%
+    freshnessSLO: P35D
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT30S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-fleet-managers
+      - group:sl-finance-controllers
+      - group:sl-chartering-managers
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-fleet_technical-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Running cost per ship and month, budget against actual, per ship-day within the Fleet and
+        Technical Management domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: vessel_operating_expense_ledger_semantic_model
+    description: 'Business semantics of Vessel Operating Expense Ledger (DP016) for analysts, BI tools and AI agents.
+      Grain: One row per vessel per month per cost category per amount type (budget, actual, accrual) Exports to
+      an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: month_start
+    entities:
+    - name: vessel_opex_id
+      type: primary
+      expr: vessel_opex_id
+      description: Primary key. One row per vessel per month per cost category per amount type (budget, actual,
+        accrual)
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Vessel Register
+        (DP001) key of the ship the cost is booked to
+    - name: ownership_period_id
+      type: foreign
+      expr: ownership_period_id
+      description: References Vessel Ownership and Management Register (DP017); joins to its primary entity of the
+        same name. Ownership and management period of the Vessel Ownership and Management Register (DP017) the cost
+        falls under
+    - name: management_party_id
+      type: foreign
+      expr: management_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the technical manager the cost is incurred under
+    dimensions:
+    - name: month_start
+      type: time
+      expr: month_start
+      description: First calendar day of the month the cost is booked to; the as-of date and partition key
+      typeParams:
+        timeGranularity: month
+    - name: cost_category_code
+      type: categorical
+      expr: cost_category_code
+      description: 'Group running-cost category of the line: crew, victualling, stores, spares, lubricants, repairs,
+        insurance, management fee or other'
+    - name: amount_type
+      type: categorical
+      expr: amount_type
+      description: Whether the amount is the approved budget, the actual cost booked, or a cost accrued and not
+        yet invoiced
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on every ACTUAL and ACCRUAL line and on the BUDGET lines of the budget version in force
+        for the month; false on BUDGET lines of a superseded version
+    measures:
+    - name: opex_amount_eur
+      description: 'Sum of running-cost lines in euro. Filter on amount_type first: budget, actual and accrual are
+        never added together.'
+      agg: sum
+      expr: amount_eur
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: ship_days
+      description: Ship-days summed over the CREW cost lines only, since ship_days repeats on every line of a vessel-month.
+      agg: sum
+      expr: ship_days
+      createMetric: false
+      aggTimeDimension: month_start
+    metrics:
+    - name: actual_opex_eur
+      description: Running cost booked for the period, the actual side of the budget comparison.
+      type: simple
+      measure: opex_amount_eur
+      filter: amount_type = 'ACTUAL'
+      owner: sl-fleet
+    - name: budget_opex_eur
+      description: Approved running-cost budget of the version in force for the period, the plan that actual cost
+        is judged against.
+      type: simple
+      measure: opex_amount_eur
+      filter: amount_type = 'BUDGET' AND current_version_flag = true
+      owner: sl-fleet
+    - name: actual_ship_days
+      description: Days the ships were in operation in the period, counted once per vessel-month, the denominator
+        of cost per ship-day.
+      type: simple
+      measure: ship_days
+      filter: amount_type = 'ACTUAL' AND cost_category_code = 'CREW'
+      owner: sl-fleet
+    - name: actual_cost_per_ship_day_eur
+      description: Actual running cost per ship-day in euro, the number an owner compares with budget and the chartering
+        breakeven.
+      type: ratio
+      numerator: actual_opex_eur
+      denominator: actual_ship_days
+      owner: sl-fleet
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per vessel per month per cost category per amount type (budget, actual, accrual)
+      ai-instructions: 'One row per vessel, month, cost category, amount type and budget version. Filter current_version_flag
+        = true, then on amount_type: BUDGET, ACTUAL and ACCRUAL are never added together. ship_days repeats on each
+        line of a vessel-month, so sum it on CREW actual lines only. Cost per ship-day is actual cost over actual
+        ship-days. Crew pay detail is not here.'
+      ai-example-questions: What was actual running cost per ship-day for each managed ship in 2026 against budget?
+        | Which cost categories drove the overspend on vessel VSL-000412 in the third quarter? | How much accrued
+        running cost is not yet invoiced across the managed fleet?
+      ai-synonyms: Running Cost Ledger; Vessel OPEX; Ship Budget Ledger
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: P35D
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT30S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp016_vessel_operating_expense_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-vessel-operating-expense-ledger
+  description: Continuously lands sl.fleet-finance.opex-line.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_silver.fleet_technical.vessel_operating_expense_ledger on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - vessel_operating_expense_ledger
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.fleet-finance.opex-line.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/fleet_technical/dlq/vessel_operating_expense_ledger
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.fleet-finance.opex-line.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-vessel-operating-expense-ledger-v1
+consumes:
+- productId: bronze.sl_fleet_technical.vessel_register_v1
+  exposeId: vessel_register
+  versionConstraint: ^1.0.0
+  purpose: Column vessel_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.sl_fleet_technical.vessel_ownership_and_management_register_v1
+  exposeId: vessel_ownership_and_management_register
+  versionConstraint: ^1.0.0
+  purpose: Column ownership_period_id is a foreign key into DP017, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column management_party_id is a foreign key into DP398, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_fleet_technical.fleet_technical_kpi_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_fleet_technical.vessel_register_v1
+    exposeId: vessel_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.sl_fleet_technical.vessel_ownership_and_management_register_v1
+    exposeId: vessel_ownership_and_management_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Fleet accounting and ship budget system, monthly close (batch extract, incremental merge),
+      joined to the vessel and ownership registers
+    taxonomy-lineage: Fleet accounting -> DP016 -> DP030
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-fleet
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp016_vessel_operating_expense_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp016_vessel_operating_expense_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-fleet-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-finance-controllers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-chartering-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-fleet_technical-pipeline
+    permissions:
+    - write
+    - insert
+    - update

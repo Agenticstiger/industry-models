@@ -1,0 +1,791 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP162 | Medicines and Pharmacy
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_silver.medicines.medicine_stock_positions (Delta)
+# Lineage   : DP152, DP143, DP001, DP006 -> DP162 -> DP161
+# Grain     : One row per pack per stock location per day (end-of-day position on position_date, local calendar day)
+# Standards : HL7 FHIR R5 InventoryReport; Regulation (EU) 2022/123
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_medicines.medicine_stock_positions_v1
+name: Medicine Stock Positions
+description: 'The end-of-day stock position of every medicine pack at every stock location of the health system:
+  pharmacy stores, ward stock, cabinets and quarantine stores. Each row gives packs on hand, the earliest batch
+  expiry, packs expiring within 90 days, the 28-day average daily issue, days of cover, quarantined packs and stock
+  value. It is the running balance of the stock ledger, taken each night, never a separate count. Medicine shortage
+  early warning and requests for stock of critical medicines read it.'
+domain: Medicines and Pharmacy
+tags:
+- health-care
+- silver
+- domain-aggregated
+- medicines
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp162
+  taxonomy-domain: medicines
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: hc-medicines
+  business-value: Without a daily cover position per pack and location, a critical medicine runs out on a ward before
+    anyone sees the fall, expiring packs are written off at year end, and the stock data a competent authority asks
+    for take weeks to assemble.
+  grain: One row per pack per stock location per day (end-of-day position on position_date, local calendar day)
+  consumers: pharmacists, supply-chain-teams, regulatory-reporting, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 InventoryReport; Regulation (EU) 2022/123
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-medicines
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-medicines'
+    oncall: hc-medicines-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Medicines and Pharmacy
+    subdomain: Formulary, Stock and Supply
+    businessCapability: daily cover and expiry position of each medicine pack at each stock location
+    valueStream: Medicines Optimisation
+exposes:
+- exposeId: medicine_stock_positions
+  title: Medicine Stock Positions
+  description: 'Without a daily cover position per pack and location, a critical medicine runs out on a ward before
+    anyone sees the fall, expiring packs are written off at year end, and the stock data a competent authority asks
+    for take weeks to assemble. Grain: One row per pack per stock location per day (end-of-day position on position_date,
+    local calendar day)'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - medicines
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P7Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: medicines
+      table: medicine_stock_positions
+      region: eu-central-1
+      partitionBy:
+      - position_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: stock_position_id
+      type: STRING
+      required: true
+      description: Key of one pack's end-of-day position at one stock location on one day, minted once per location,
+        pack and day and never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Stock Position ID
+      businessDefinition: The row a stock report, a cover alert or an expiry list points at, so each pack at each
+        location is counted once on each day.
+      validationRules:
+      - type: regex
+        constraint: ^SPO-[0-9]{12}$
+        message: Value must match pattern ^SPO-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: SPO-000418722001
+        synonyms: stock position id; stock position key
+    - name: position_date
+      type: DATE
+      required: true
+      description: Local calendar day the position is taken at the close of, the as-of date of the row and the partition
+        key
+      sensitivity: internal
+      businessName: Position Date
+      businessDefinition: Shows what stock stood at each day's close, so a shortage can be dated and the cover trend
+        read day by day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-23'
+        synonyms: position date; as of date
+    - name: location_id
+      type: STRING
+      required: true
+      description: Care location holding the stock (pharmacy store, ward, cabinet or quarantine store) from the
+        Care Location Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Location ID
+      businessDefinition: Shows where the stock sits, so a cover shortfall is found at the ward or store that will
+        run out first.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: LOC-0021450
+        synonyms: stock location; store id
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: organisation_id
+      type: STRING
+      required: true
+      description: Organisation that manages the stock location on the position date, as the Organisation Register
+        holds it
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Organisation ID
+      businessDefinition: Lets cover and expiry be totalled by the organisation that holds the stock, the level
+        at which pharmacy reports to its board.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: ORG-000147
+        synonyms: holding organisation; pharmacy organisation
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: medicine_pack_id
+      type: STRING
+      required: true
+      description: 'Pack held at the location, from the Medicine Pack Catalogue: the unit whose quantity this row
+        counts'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Medicine Pack ID
+      businessDefinition: Counts stock in the packs the ward orders and the supplier invoices, so the cover of one
+        product is read in one unit.
+      validationRules:
+      - type: regex
+        constraint: ^PCK-[0-9]{8}$
+        message: Value must match pattern ^PCK-[0-9]{8}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: PCK-00418722
+        synonyms: pack id; medicine pack
+        references: bronze.hc_medicines.medicine_pack_catalogue_v1.medicine_pack_id
+    - name: union_critical_list_flag
+      type: BOOLEAN
+      required: true
+      description: True when the pack's medicine is on the Union list of critical medicinal products, as the Medicine
+        Pack Catalogue records it on the position date
+      sensitivity: internal
+      businessName: Union Critical List Flag
+      businessDefinition: Marks the packs whose shortage must be reported and mitigated first, so the early-warning
+        view ranks critical stock ahead of the rest.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: critical medicine flag; Union critical list
+    - name: quantity_on_hand_packs
+      type: DECIMAL(18,4)
+      required: true
+      description: 'Packs of the pack on hand at the location at the close of the position date: the signed running
+        total of stock movements, excluding quarantined packs'
+      sensitivity: internal
+      businessName: Quantity On Hand Packs
+      businessDefinition: The stock a ward or pharmacy can issue today. Zero means nothing can be issued from that
+        location, and it is the base of days of cover.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '48.0000'
+        synonyms: packs on hand; stock on hand
+    - name: earliest_expiry_date
+      type: DATE
+      required: false
+      description: Earliest expiry date of a batch with usable packs on hand at the location on the position date,
+        from the batch recorded on each receipt
+      sensitivity: internal
+      businessName: Earliest Expiry Date
+      businessDefinition: 'Starts the expiry clock: a pack that expires before it is used is wasted money and a
+        patient-safety risk.'
+      labels:
+        example: '2027-06-30'
+        synonyms: earliest expiry; first expiry date
+    - name: packs_expiring_90d
+      type: DECIMAL(18,4)
+      required: true
+      description: Usable packs at the location whose batch expires within 90 days of the position date, a parameter
+        of the build
+      sensitivity: internal
+      businessName: Packs Expiring 90D
+      businessDefinition: Sizes the write-off risk early enough to move stock to a ward that will use it before
+        it expires.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '12.0000'
+        synonyms: packs expiring soon; packs expiring within 90 days
+    - name: avg_daily_issue_packs
+      type: DECIMAL(18,4)
+      required: false
+      description: Average packs issued or used on patients per day over the 28 days to the position date, from
+        ISSUE and USE_ON_PATIENT movements with the ledger sign reversed
+      sensitivity: internal
+      businessName: Avg Daily Issue Packs
+      businessDefinition: The demand rate that turns stock into days of cover, so each ward's use of a pack is planned
+        from its real issues.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '3.2500'
+        synonyms: daily issue rate; average daily use
+    - name: days_of_cover
+      type: DECIMAL(10,2)
+      required: false
+      description: Packs on hand divided by avg_daily_issue_packs, in days; null when nothing was issued in the
+        28 days, since cover is then undefined
+      sensitivity: internal
+      businessName: Days Of Cover
+      businessDefinition: The number of days the location can supply the pack at its current use. Shortage action
+        is triggered on this figure.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: days of cover must not be negative
+      labels:
+        example: '14.77'
+        synonyms: days of cover; cover days
+    - name: cover_alert_days
+      type: INTEGER
+      required: true
+      description: 'Cover alert level in days applied to the row: the build parameter set by hc-medicines (default
+        7), stored per row so a changed level never rewrites past alerts'
+      sensitivity: internal
+      businessName: Cover Alert Days
+      businessDefinition: The cover below which a pack position needs action; a parameter, not a constant, so a
+        pharmacy can set a longer level for critical medicines with long lead times.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: the alert level is at least one day
+      labels:
+        example: '7'
+        synonyms: alert level in days; cover threshold
+    - name: below_cover_alert_flag
+      type: BOOLEAN
+      required: true
+      description: True when days_of_cover is below cover_alert_days on the position date; false when cover is at
+        or above it or undefined (nothing issued in 28 days)
+      sensitivity: internal
+      businessName: Below Cover Alert Flag
+      businessDefinition: 'The position the shortage team acts on first: the pack will run out at this location
+        before a normal resupply arrives.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: low cover; below alert level
+    - name: quarantined_packs
+      type: DECIMAL(18,4)
+      required: true
+      description: 'Packs held in quarantine at the location (recall, falsified-medicine alert or quality hold):
+        the net of QUARANTINE and RELEASE_FROM_QUARANTINE lines'
+      sensitivity: internal
+      businessName: Quarantined Packs
+      businessDefinition: Stock that cannot be issued but still has to be recovered or destroyed. It counts against
+        the supply plan, not against the shelf.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Value must be >= 0
+      labels:
+        example: '0.0000'
+        synonyms: quarantined packs; packs on hold
+    - name: stock_value_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Value in euro of the packs on hand at the location on the position date, at the pack's contract
+        price in force, as a positive amount
+      sensitivity: confidential
+      businessName: Stock Value Eur
+      businessDefinition: The working capital tied up in stock by store, read beside the expiry write-off value
+        to show where waste arises.
+      labels:
+        example: '617.10'
+        synonyms: stock value; stock at contract price
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: medicine_stock_positions_key_unique
+        type: uniqueness
+        selector: stock_position_id,location_id,medicine_pack_id,position_date
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (stock_position_id, location_id, medicine_pack_id, position_date) must be unique
+          per record.
+      - id: medicine_stock_positions_required_complete
+        type: completeness
+        selector: position_date,location_id,organisation_id,medicine_pack_id,union_critical_list_flag,quantity_on_hand_packs,packs_expiring_90d,cover_alert_days,below_cover_alert_flag,quarantined_packs,stock_value_eur
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: medicine_stock_positions_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: medicine_stock_positions_stock_position_id_valid
+        type: valid_values
+        selector: stock_position_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPO-[0-9]{12}$.
+      - id: medicine_stock_positions_location_id_valid
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: medicine_stock_positions_organisation_id_valid
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: medicine_stock_positions_medicine_pack_id_valid
+        type: valid_values
+        selector: medicine_pack_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PCK-[0-9]{8}$.
+      - id: medicine_stock_positions_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: medicine_stock_positions_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Care Location Register (DP001).
+      - id: medicine_stock_positions_organisation_id_ref
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null organisation_id must exist in Organisation Register (DP006).
+      - id: medicine_stock_positions_medicine_pack_id_ref
+        type: valid_values
+        selector: medicine_pack_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null medicine_pack_id must exist in Medicine Pack Catalogue (DP143).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-medicines
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-pharmacists
+      - group:hc-supply-chain-teams
+      - group:hc-regulatory-reporting
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-medicines-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Daily cover and expiry position of each medicine pack at each stock location within the
+        Medicines and Pharmacy domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: medicine_stock_positions_semantic_model
+    description: 'Business semantics of Medicine Stock Positions (DP162) for analysts, BI tools and AI agents. Grain:
+      One row per pack per stock location per day (end-of-day position on position_date, local calendar day) Exports
+      to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: position_date
+    entities:
+    - name: stock_position_id
+      type: primary
+      expr: stock_position_id
+      description: Primary key. One row per pack per stock location per day (end-of-day position on position_date,
+        local calendar day)
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        location holding the stock (pharmacy store, ward, cabinet or quarantine store) from the Care Location Register
+    - name: organisation_id
+      type: foreign
+      expr: organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        that manages the stock location on the position date, as the Organisation Register holds it
+    - name: medicine_pack_id
+      type: foreign
+      expr: medicine_pack_id
+      description: 'References Medicine Pack Catalogue (DP143); joins to its primary entity of the same name. Pack
+        held at the location, from the Medicine Pack Catalogue: the unit whose quantity this row counts'
+    dimensions:
+    - name: position_date
+      type: time
+      expr: position_date
+      description: Local calendar day the position is taken at the close of, the as-of date of the row and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: union_critical_list_flag
+      type: categorical
+      expr: union_critical_list_flag
+      description: True when the pack's medicine is on the Union list of critical medicinal products, as the Medicine
+        Pack Catalogue records it on the position date
+    - name: below_cover_alert_flag
+      type: categorical
+      expr: below_cover_alert_flag
+      description: True when days_of_cover is below cover_alert_days on the position date; false when cover is at
+        or above it or undefined (nothing issued in 28 days)
+    measures:
+    - name: position_count
+      description: Stock positions (pack, location and day rows) in the selection.
+      agg: count_distinct
+      expr: stock_position_id
+      createMetric: false
+      aggTimeDimension: position_date
+    - name: packs_on_hand
+      description: Packs on hand summed over the selected rows; meaningful only within one position_date.
+      agg: sum
+      expr: quantity_on_hand_packs
+      createMetric: false
+      aggTimeDimension: position_date
+      nonAdditiveDimension:
+        name: position_date
+        windowChoice: max
+    - name: packs_expiring_within_90d
+      description: Usable packs expiring within 90 days, summed over the selected rows of one position_date.
+      agg: sum
+      expr: packs_expiring_90d
+      createMetric: false
+      aggTimeDimension: position_date
+      nonAdditiveDimension:
+        name: position_date
+        windowChoice: max
+    - name: stock_value
+      description: Euro value of stock on hand, summed over the selected rows of one position_date.
+      agg: sum
+      expr: stock_value_eur
+      createMetric: false
+      aggTimeDimension: position_date
+      nonAdditiveDimension:
+        name: position_date
+        windowChoice: max
+    - name: pack_count
+      description: Distinct medicine packs in the selection.
+      agg: count_distinct
+      expr: medicine_pack_id
+      createMetric: false
+      aggTimeDimension: position_date
+    metrics:
+    - name: critical_position_count
+      description: Stock positions of Union-critical medicine packs on the selected day.
+      type: simple
+      measure: position_count
+      filter: union_critical_list_flag = true
+      owner: hc-medicines
+    - name: critical_zero_stock_count
+      description: 'Critical pack positions with no usable stock at the location: the stock-out count.'
+      type: simple
+      measure: position_count
+      filter: union_critical_list_flag = true AND quantity_on_hand_packs <= 0
+      owner: hc-medicines
+    - name: critical_low_cover_count
+      description: Critical pack positions below the cover alert level on the selected day (cover_alert_days, default
+        7, set by hc-medicines).
+      type: simple
+      measure: position_count
+      filter: union_critical_list_flag = true AND below_cover_alert_flag = true
+      owner: hc-medicines
+    - name: critical_low_cover_share
+      description: Share of critical pack positions below the cover alert level on one day, by organisation.
+      type: ratio
+      numerator: critical_low_cover_count
+      denominator: critical_position_count
+      owner: hc-medicines
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per pack per stock location per day (end-of-day position on position_date, local calendar day)
+      ai-instructions: 'Read one position_date at a time: the latest date gives today''s stock. Balances are not
+        additive across dates, so never sum stock or expiring packs over days. Packs add across locations on one
+        date. Days of cover is blank when nothing was issued; never average it; low cover is below_cover_alert_flag.
+        No personal data.'
+      ai-example-questions: How many Union-critical medicine packs were below the cover alert level at each hospital
+        on the latest position date? | Which organisations held critical medicine packs with no usable stock at
+        the latest position date? | How many packs are expiring within 90 days at each organisation on the latest
+        position date?
+      ai-synonyms: Medicine Stock Levels; Pharmacy Stock Position; Days of Cover Register; Medicine Stock on Hand
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp162_medicine_stock_positions.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+consumes:
+- productId: bronze.hc_medicines.medicine_stock_movements_v1
+  exposeId: medicine_stock_movements
+  versionConstraint: ^1.0.0
+  purpose: 'Stock movement ledger: every receipt, issue, transfer, use, return, write-off, count and quarantine
+    line by location, pack and batch; the source of every balance and expiry.'
+  tags:
+  - derivation-input
+- productId: bronze.hc_medicines.medicine_pack_catalogue_v1
+  exposeId: medicine_pack_catalogue
+  versionConstraint: ^1.0.0
+  purpose: 'Pack catalogue: the pack''s unit of presentation, contract price and Union critical list flag, for stock
+    value, cover and the critical filter.'
+  tags:
+  - derivation-input
+- productId: bronze.hc_reference.care_location_register_v1
+  exposeId: care_location_register
+  versionConstraint: ^1.0.0
+  purpose: Column location_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column organisation_id is a foreign key into DP006, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.hc_medicines.medicine_shortage_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.hc_medicines.medicine_stock_movements_v1
+    exposeId: medicine_stock_movements
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_medicines.medicine_pack_catalogue_v1
+    exposeId: medicine_pack_catalogue
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_reference.care_location_register_v1
+    exposeId: care_location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived nightly from the hospital pharmacy stock movement ledger, the
+      pack catalogue and the location register)
+    taxonomy-lineage: DP152, DP143, DP001, DP006 -> DP162 -> DP161
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-medicines
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp162_medicine_stock_positions.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp162_medicine_stock_positions.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-pharmacists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-supply-chain-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-regulatory-reporting
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-medicines-pipeline
+    permissions:
+    - write
+    - insert
+    - update

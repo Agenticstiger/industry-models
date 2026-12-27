@@ -1,0 +1,268 @@
+{
+  "ref": "DP255",
+  "name": "Driver Hours Ledger",
+  "layer": "silver",
+  "schema_name": "road_freight",
+  "table": "driver_hours_ledger",
+  "domain": "Road Freight and Fleet",
+  "domain_code": "road_freight",
+  "subdomain": "Drivers, Working Time and Mobility Package",
+  "capability": "each driver's duty periods against the driving, rest and working-time limits",
+  "value_stream": "Operations",
+  "owner_team": "sl-road",
+  "grain": "One row per driver per duty period (start of shift to start of the next daily rest), with week and fortnight running totals",
+  "description": "Ledger of each driver's duty periods under the EU driving and rest rules: one row per driver per duty period, from the start of a shift to the start of the next daily rest. It holds the driving, other-work and working minutes, the closing daily rest and its type, running week and fortnight driving totals, a limit-breach flag, the vehicle and the country of first activity. Built nightly from the tachograph activity stream under Regulation (EC) No 561/2006 and Directive 2002/15/EC.",
+  "business_value": "Without a per-period ledger, a driving or rest breach is found at a roadside check or in a fine rather than before dispatch, and a driver's week cannot be planned against the weekly and fortnightly driving caps.",
+  "criticality": "high",
+  "classification": "restricted",
+  "ai_tier": "restricted",
+  "retention": "P5Y",
+  "refresh": "daily",
+  "consumers": [
+    "driver-compliance-officers",
+    "road-fleet-managers",
+    "transport-planners",
+    "internal-auditors"
+  ],
+  "pii_readers": [
+    "driver-compliance-officers"
+  ],
+  "standards": [
+    "Regulation (EC) No 561/2006 as amended by Regulation (EU) 2020/1054",
+    "Directive 2002/15/EC (road transport working time)",
+    "Regulation (EU) No 165/2014 (tachographs) as amended by Regulation (EU) 2020/1054"
+  ],
+  "upstream_systems": "Tachograph and driver-hours platform (daily build from the tachograph activity stream, DP251)",
+  "taxonomy_lineage": "Tachograph and driver-hours platform, DP250, DP251 -> DP255 -> DP273 (compliance verdicts and the driving left that dispatch must respect, cabotage and posting checks); not a route-optimisation input (Regulation (EU) No 165/2014 Art. 7); also read by DP271",
+  "sectors": [
+    "road-freight",
+    "parcel-last-mile"
+  ],
+  "partition_by": [
+    "duty_date"
+  ],
+  "consumes": [
+    [
+      "DP251",
+      "tachograph activity records, from which the duty periods, minutes and rests are built"
+    ]
+  ],
+  "derived": true,
+  "build_schedule": "0 4 * * *",
+  "build_desc": "dbt model run nightly: segments the tachograph activity stream into driver duty periods, applies the limits of Regulation (EC) No 561/2006 and Directive 2002/15/EC, keeps running week and fortnight driving totals, and rebuilds the last 30 days so late downloads are picked up.",
+  "columns": [
+    {
+      "name": "driver_duty_period_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "desc": "Group surrogate for one driver's duty period (DDP-yyyy-nnnnnnnnn), from the start of a shift to the start of the next daily rest",
+      "bd": "The one key a driver's hours are checked against, so a breach is traced to one duty period, not to a calendar day.",
+      "example": "DDP-2026-000412771",
+      "syn": "duty period; shift key; duty period id",
+      "pk": true,
+      "regex": "^DDP-[0-9]{4}-[0-9]{9}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "worker_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "desc": "HR worker key of the driver (WRK-nnnnnnnn), the reserved key; no name, birth date, licence or card number is held here",
+      "bd": "Ties the duty period to the driver for compliance follow-up; personal data, used for compliance only, never for pay or scoring.",
+      "example": "WRK-7F3A9C21",
+      "syn": "driver key; HR worker; driver worker id",
+      "regex": "^WRK-[A-Z0-9]{8}$"
+    },
+    {
+      "name": "vehicle_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "desc": "Vehicle the driver drove first in the duty period (VEH-nnnnnn), from the Vehicle Register; null where the period had no driving",
+      "bd": "Shows which truck a breach happened in, so a fine or audit is traced to the vehicle and its operator.",
+      "example": "VEH-004127",
+      "syn": "vehicle driven; truck in period; vehicle",
+      "fk": "DP250.vehicle_id",
+      "regex": "^VEH-[0-9]{6}$"
+    },
+    {
+      "name": "duty_date",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "desc": "Calendar day the duty period starts, in the member state time of its first activity",
+      "bd": "Places the duty period in the day a dispatcher and a compliance officer plan and audit it.",
+      "example": "2026-11-30",
+      "syn": "duty date; shift date; duty day",
+      "tdim": true,
+      "granularity": "day"
+    },
+    {
+      "name": "duty_start_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "pii",
+      "desc": "Start of the duty period, UTC: the first activity after the last daily rest",
+      "bd": "Sets the start of the clock for the daily driving and working limits.",
+      "example": "2026-11-30T05:30:00Z",
+      "syn": "duty start; shift start; start of duty"
+    },
+    {
+      "name": "duty_end_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "pii",
+      "desc": "End of the duty period, UTC: the start of the next daily rest that closes it",
+      "bd": "Sets the end of the clock, so the rest that ends a duty period is known before the next shift is planned.",
+      "example": "2026-11-30T16:10:00Z",
+      "syn": "duty end; shift end; end of duty"
+    },
+    {
+      "name": "driving_min",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Driving time in the duty period, minutes, from tachograph activity records under Regulation (EU) No 165/2014",
+      "bd": "The limit the group must not exceed between daily rests; the figure a breach is counted on.",
+      "example": "512.50",
+      "syn": "driving time; drive minutes; driving hours",
+      "range": ">= 0"
+    },
+    {
+      "name": "other_work_min",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Other work in the duty period, minutes: loading, unloading and any work not driving or resting, from the tachograph activity record",
+      "bd": "Other work counts toward working time under Directive 2002/15/EC even though it is not driving.",
+      "example": "95.00",
+      "syn": "other work; non-driving work; loading time",
+      "range": ">= 0"
+    },
+    {
+      "name": "working_min",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Working time in the duty period, minutes: driving plus other work; periods of availability are left out, as Directive 2002/15/EC counts working time",
+      "bd": "The working-time total the 48-hour average and 60-hour weekly maximum are checked on, apart from driving; waiting known in advance is availability, not work.",
+      "example": "607.50",
+      "syn": "working time; work minutes; total working time",
+      "range": ">= 0"
+    },
+    {
+      "name": "daily_rest_min",
+      "type": "DECIMAL(10,2)",
+      "req": true,
+      "sens": "pii",
+      "desc": "Daily rest that closes the duty period, minutes, as recorded",
+      "bd": "Short rests cut the next shift; the group plans a driver's next duty from this figure.",
+      "example": "660.00",
+      "syn": "daily rest; rest minutes; rest time",
+      "range": ">= 0"
+    },
+    {
+      "name": "daily_rest_type_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "desc": "Type of the closing daily rest: REGULAR, REDUCED (a shortened daily rest), SPLIT (taken in two parts) or FERRY_OR_TRAIN (taken on a ferry or train)",
+      "bd": "A reduced or split rest changes how many shifts a driver can work before a regular rest is due, so the type is kept.",
+      "example": "REDUCED",
+      "syn": "rest type; daily rest type; rest class",
+      "enum": [
+        "REGULAR",
+        "REDUCED",
+        "SPLIT",
+        "FERRY_OR_TRAIN"
+      ],
+      "dim": true
+    },
+    {
+      "name": "week_driving_min",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "pii",
+      "desc": "Running total of driving time in the fixed week the duty period falls in, minutes, to the end of this period",
+      "bd": "Shows how close the driver is to the weekly driving limit before the next duty period is planned.",
+      "example": "2880.00",
+      "syn": "week driving total; weekly driving; week driving minutes",
+      "range": ">= 0"
+    },
+    {
+      "name": "fortnight_driving_min",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "pii",
+      "desc": "Running total of driving time in the two-week period the duty period falls in, minutes, to the end of this period",
+      "bd": "Shows how close the driver is to the two-week driving limit, which the weekly limit alone does not catch.",
+      "example": "5400.00",
+      "syn": "fortnight driving total; two week driving; fortnight driving minutes",
+      "range": ">= 0"
+    },
+    {
+      "name": "limit_breach_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "pii",
+      "desc": "True when a driving, rest or working-time limit was exceeded in the duty period; a compliance flag, not a disciplinary finding",
+      "bd": "Shows which drivers' periods need a look before a fine or a roadside check finds the breach.",
+      "example": "false",
+      "syn": "breach flag; limit exceeded; compliance breach"
+    },
+    {
+      "name": "country_code",
+      "type": "STRING",
+      "req": false,
+      "sens": "none",
+      "desc": "ISO 3166-1 alpha-2 code of the country where the duty period's first activity took place",
+      "bd": "Shows which country's cabotage and posting rules apply to the duty period.",
+      "example": "NL",
+      "syn": "country of activity; first activity country; duty country",
+      "regex": "^[A-Z]{2}$",
+      "semanticType": "country_code"
+    }
+  ],
+  "measures": [
+    {
+      "name": "duty_period_count",
+      "agg": "count_distinct",
+      "expr": "driver_duty_period_id",
+      "desc": "Count of distinct driver duty periods in the selection; never a count of drivers from this table alone."
+    },
+    {
+      "name": "driving_total_min",
+      "agg": "sum",
+      "expr": "driving_min",
+      "desc": "Driving minutes across the selected duty periods, for fleet-level driving load."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "breach_period_count",
+      "type": "simple",
+      "measure": "duty_period_count",
+      "filter": "limit_breach_flag = true",
+      "desc": "Duty periods in which a driving, rest or working-time limit was exceeded."
+    },
+    {
+      "name": "reduced_rest_period_count",
+      "type": "simple",
+      "measure": "duty_period_count",
+      "filter": "daily_rest_type_code = 'REDUCED'",
+      "desc": "Duty periods closed by a reduced daily rest, which limits the shifts that can follow."
+    },
+    {
+      "name": "breach_period_share",
+      "type": "ratio",
+      "numerator": "breach_period_count",
+      "denominator": "duty_period_count",
+      "desc": "Share of duty periods with a limit breach: the compliance exposure of the fleet's driving."
+    }
+  ],
+  "ai_instructions": "Compliance use only: tachograph-derived data may not feed driver scoring, pay or marketing (Regulation (EU) No 165/2014, Article 7). One row per duty period; count periods, not drivers, and never rank workers by hours. limit_breach_flag is a compliance flag, not a finding of fault. Use worker_id only for compliance follow-up by the named readers.",
+  "ai_questions": "How many duty periods in November 2026 carried a limit breach, by country? | How many duty periods closed on a reduced daily rest last week? | What were the driving, working and rest minutes of duty period DDP-2026-000412771?",
+  "ai_synonyms": "Driver Hours; Working Time Ledger; Tachograph Duty Periods; Drivers Hours Record"
+}

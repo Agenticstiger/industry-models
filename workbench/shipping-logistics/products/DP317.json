@@ -1,0 +1,295 @@
+{
+  "ref": "DP317",
+  "name": "ULD Register",
+  "layer": "silver",
+  "schema_name": "air_cargo",
+  "table": "uld_register",
+  "domain": "Air Cargo",
+  "domain_code": "air_cargo",
+  "subdomain": "Air Waybills, Acceptance and ULDs",
+  "capability": "airline ULDs the group holds for build-up and break-down, custody and free time",
+  "value_stream": "Operations",
+  "owner_team": "sl-air",
+  "grain": "One row per unit load device the group holds or has handled, in its current custody status (the current or last custody period)",
+  "description": "Current-state register of the unit load devices (ULDs) the group's air hubs hold or have handled: one row per device, with its identifier and type code, the owning airline, the custody status, where it is and who holds it, when the current or last custody period began and ended, the owner's free time and the hours beyond it, its tare and maximum gross mass, any damage reported and the last flight it served. Airlines own the devices; the group holds them only to build up or break down cargo.",
+  "business_value": "Without it the group cannot see which airline devices it holds, where and for how long, so ULDs go missing, owners' demurrage and loss charges arrive unchallenged and build-ups are planned without the device's weight limit.",
+  "criticality": "medium",
+  "classification": "internal",
+  "ai_tier": "open",
+  "retention": "P5Y",
+  "refresh": "hourly",
+  "consumers": [
+    "air-cargo-operators",
+    "freight-auditors",
+    "control-tower-analysts",
+    "ai-agents"
+  ],
+  "standards": [
+    "IATA ULD Regulations (identification format, field names only)"
+  ],
+  "derived": true,
+  "build_schedule": "20 * * * *",
+  "build_desc": "Hourly dbt model on Databricks: reads the airlines' ULD control receipts for devices issued to and returned by the group, with each owner's free time (a landing-zone input with no product of its own), opens and closes custody periods from them, takes status, location and last flight from the latest DP306 event of each device, resolves owners, custodians and stations to DP398 and DP399 and flights to DP311, recomputes hours beyond free time, and rebuilds every device in custody.",
+  "consumes": [
+    ["DP306", "ULD build-up, break-down and transfer events: the latest event of each device sets its loaded or empty status, its station and the flight it served."]
+  ],
+  "upstream_systems": "Derived hourly in dbt from the ULD Movement Stream (DP306) and the airlines' ULD control receipts (a landing-zone input), conformed to the Party Register (DP398), the Location Register (DP399) and the Air Flight Leg Register (DP311)",
+  "taxonomy_lineage": "Airline ULD control receipts, DP306, DP311, DP398, DP399 -> DP317 -> the ULD utilisation and build-up use case (no product reads it yet)",
+  "sectors": [
+    "air-cargo"
+  ],
+  "partition_by": [
+    "status_changed_at"
+  ],
+  "columns": [
+    {
+      "name": "uld_identifier",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "regex": "^[A-Z]{3}[0-9]{4,5}[A-Z0-9]{2}$",
+      "desc": "Identifier marked on the device: a 3-letter type code, a 4- or 5-digit serial and a 2-character owner code; example owner code fictional",
+      "bd": "Names the physical device the airline will charge the group for, the key every build-up, handover and owner claim is checked against.",
+      "example": "AKE04127XX",
+      "syn": "ULD number; ULD id; unit load device id",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "uld_type_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "regex": "^[A-Z]{3}$",
+      "desc": "The 3-letter ULD type code, the first three characters of the identifier, as marked on the device",
+      "bd": "Tells the build-up team which container or pallet kind it is and which aircraft decks it fits, so cargo is planned onto the right device.",
+      "example": "AKE",
+      "syn": "ULD type; device type"
+    },
+    {
+      "name": "uld_owner_party_id",
+      "type": "STRING",
+      "req": false,
+      "fk": "DP398.party_id",
+      "dim": true,
+      "sens": "internal",
+      "desc": "Party Register key of the airline or pool that owns the device, resolved from the owner code; null until the code is resolved",
+      "bd": "Whose device it is: free time, demurrage, damage and loss claims are settled with this owner, never with the handler.",
+      "example": "PTY-000418830",
+      "syn": "ULD owner; device owner; pool owner",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "custody_status_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "IN_CUSTODY_EMPTY",
+        "IN_CUSTODY_LOADED",
+        "RETURNED",
+        "LOST"
+      ],
+      "desc": "Custody state of the device, from the group's list defined here, set from control receipts and the latest DP306 event",
+      "bd": "IN_CUSTODY_EMPTY held empty by the group; IN_CUSTODY_LOADED held built up or awaiting break-down; RETURNED handed back to the owner or its handler; LOST not found after custody and reported to the owner.",
+      "example": "RETURNED",
+      "syn": "custody status; ULD status"
+    },
+    {
+      "name": "current_location_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP399.location_id",
+      "dim": true,
+      "sens": "internal",
+      "desc": "Location Register key of the station where the device is, or was last recorded: a group hub, a handler's warehouse or an airport",
+      "bd": "Where to find the device; a device in custody at a station with no work for it is the first one to send back before charges start.",
+      "example": "LOC-000871",
+      "syn": "station; current location; last seen at",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "custodian_party_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP398.party_id",
+      "sens": "internal",
+      "desc": "Party Register key of the party holding the device now: a group entity or a handler acting for it while in custody, the owner or its handler once returned",
+      "bd": "Names which group entity answers to the owner for the device, so free-time overruns and damage are charged to the right entity.",
+      "example": "PTY-000400012",
+      "syn": "custodian; holder; responsible entity",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "custody_started_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "internal",
+      "desc": "Time (UTC) the current or last group custody period began: the device issued empty to the group, or received built up for break-down",
+      "bd": "Starts the owner's free-time clock, the base of every demurrage claim the group checks.",
+      "example": "2026-12-06T22:10:00Z",
+      "syn": "custody start; received at; issued at"
+    },
+    {
+      "name": "custody_ended_at",
+      "type": "TIMESTAMP",
+      "req": false,
+      "sens": "internal",
+      "desc": "Time (UTC) the device was handed back to the owner or its handler, built up or empty; null while in custody or lost",
+      "bd": "Stops the free-time clock and proves return, the evidence against a loss or demurrage claim.",
+      "example": "2026-12-07T08:30:00Z",
+      "syn": "custody end; returned at; handed back at"
+    },
+    {
+      "name": "free_time_hours",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "Free time cannot be negative",
+      "desc": "Hours of custody the owner allows before it charges for the device, from the owner's terms on the control receipt; null where none are held",
+      "bd": "The window the hub has to build up, tender or return the device without cost.",
+      "example": "48.00",
+      "syn": "free time; free hours"
+    },
+    {
+      "name": "hours_beyond_free_time",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "Hours beyond free time cannot be negative",
+      "desc": "Custody hours of the current or last period beyond free_time_hours, zero within it, growing hourly while in custody; null when free time is unknown",
+      "bd": "The exposure to owner demurrage: devices with hours here are costing money now and should be returned or used first.",
+      "example": "0.00",
+      "syn": "overtime hours; hours over free time; ULD demurrage hours"
+    },
+    {
+      "name": "tare_mass_kg",
+      "type": "DECIMAL(10,1)",
+      "req": false,
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "Tare mass cannot be negative",
+      "desc": "Empty mass of the device in kilograms, as marked on it or given by the owner",
+      "bd": "Taken off the built-up gross weight to give the cargo weight, so payload use per device is not overstated.",
+      "example": "82.0",
+      "syn": "tare; empty weight; tare mass"
+    },
+    {
+      "name": "max_gross_mass_kg",
+      "type": "DECIMAL(10,1)",
+      "req": false,
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "Maximum gross mass cannot be negative",
+      "desc": "Maximum gross mass of the loaded device in kilograms, as marked on it or given by the owner",
+      "bd": "The limit no build-up may exceed and the ceiling against which payload use per device is measured.",
+      "example": "1588.0",
+      "syn": "max gross weight; MGW; maximum gross mass"
+    },
+    {
+      "name": "damage_reported_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "desc": "True when damage to the device was found at receipt or during custody and reported to the owner",
+      "bd": "Damage found at receipt and reported shields the group from the owner's repair charge; damage found later is the group's to answer for.",
+      "example": "false",
+      "syn": "damage flag; damaged device"
+    },
+    {
+      "name": "dated_flight_leg_id",
+      "type": "STRING",
+      "req": false,
+      "fk": "DP311.dated_flight_leg_id",
+      "sens": "internal",
+      "desc": "Dated flight leg the device was last built up for or arrived on, from its latest DP306 event; null where no event ties it to a flight",
+      "bd": "Links the device to its last flight, so a missing device is traced to the airline and station that last had it.",
+      "example": "DFL-20261207-000412",
+      "syn": "last flight; flight leg; dated flight",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "status_changed_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Time (UTC) the device moved into its current custody status, from the receipt or DP306 event that set it; the partition key",
+      "bd": "Shows how long a device has sat in one state, so an empty device idle at a hub is spotted before it overruns free time.",
+      "example": "2026-12-07T08:30:00Z",
+      "syn": "status time; last status change; as-of time"
+    }
+  ],
+  "measures": [
+    {
+      "name": "uld_count",
+      "agg": "count_distinct",
+      "expr": "uld_identifier",
+      "desc": "Count of distinct unit load devices in the selection."
+    },
+    {
+      "name": "hours_beyond_free_time_total",
+      "agg": "sum",
+      "expr": "hours_beyond_free_time",
+      "desc": "Custody hours beyond the owners' free time across the selected devices, each device's current or last period once."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "in_custody_uld_count",
+      "type": "simple",
+      "measure": "uld_count",
+      "filter": "custody_status_code IN ('IN_CUSTODY_EMPTY', 'IN_CUSTODY_LOADED')",
+      "desc": "Airline devices the group holds now, empty or loaded, the pool its hubs answer to the owners for."
+    },
+    {
+      "name": "beyond_free_time_uld_count",
+      "type": "simple",
+      "measure": "uld_count",
+      "filter": "custody_status_code IN ('IN_CUSTODY_EMPTY', 'IN_CUSTODY_LOADED') AND hours_beyond_free_time > 0",
+      "desc": "Devices held past the owner's free time, each one accruing owner charges now."
+    },
+    {
+      "name": "uld_beyond_free_time_share",
+      "type": "ratio",
+      "numerator": "beyond_free_time_uld_count",
+      "denominator": "in_custody_uld_count",
+      "desc": "Share of devices in custody held beyond free time; tracked per hub and owner to cut demurrage on airline ULDs."
+    },
+    {
+      "name": "lost_uld_count",
+      "type": "simple",
+      "measure": "uld_count",
+      "filter": "custody_status_code = 'LOST'",
+      "desc": "Devices lost after group custody and reported to their owners, each one a loss claim the group must answer."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "uld_custody_end_follows_status",
+      "type": "accuracy",
+      "selector": "custody_status_code,custody_started_at,custody_ended_at",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Only RETURNED devices carry a custody end, and it is after the custody start; otherwise free-time hours and owner claims are computed on the wrong period."
+    },
+    {
+      "id": "uld_tare_below_max_gross",
+      "type": "accuracy",
+      "selector": "tare_mass_kg,max_gross_mass_kg",
+      "threshold": 0.999,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Where both are held, tare mass is below maximum gross mass; otherwise payload use per device cannot be computed."
+    }
+  ],
+  "ai_instructions": "One row per device in its current custody state; count devices with count distinct. hours_beyond_free_time covers the current or last custody period only and grows while held; history is in DP306. Owner charges come on airline invoices: never price them from hours alone. Payload use is DP306 gross weight less tare_mass_kg, against max_gross_mass_kg less tare.",
+  "ai_questions": "How many airline ULDs does each hub hold today, and how many are beyond the owner's free time? | Which devices owned by a given airline were reported lost after group custody in 2026? | Which empty ULDs have sat at the main European hub for more than 24 hours since their last status change?",
+  "ai_synonyms": "ULD Master; Unit Load Device Register; ULD Custody Register; ULD Pool"
+}

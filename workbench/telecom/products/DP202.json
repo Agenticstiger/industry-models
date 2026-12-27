@@ -1,0 +1,338 @@
+{
+ "ref": "DP202",
+ "name": "Field Appointment Register",
+ "layer": "bronze",
+ "schema_name": "service",
+ "table": "field_appointment_register",
+ "domain": "Service Fulfilment, Inventory and Field Work",
+ "domain_code": "service",
+ "subdomain": "Field Work and Appointments",
+ "capability": "book of record of customer visit appointments and who missed them",
+ "value_stream": "Service",
+ "owner_team": "tc-service",
+ "grain": "One row per customer visit appointment version (TMF646 Appointment) as committed by CDC in field service scheduling; current_version_flag marks each appointment's current state, and a return visit after a failed one is a new appointment.",
+ "description": "Every visit booked with a customer for an installation, repair, equipment swap, disconnection or survey: the work order and service order it serves, the line and premises, TMF646 category and status, the promised window and scheduling territory, when and through which channel it was booked and, at closure, which party missed it. Missed-appointment compensation (EECC Article 106(8)), miss-risk scores, journey views and the contact centre's appointment anchor read it.",
+ "business_value": "Without it the operator cannot tell which of its hundreds of thousands of booked visits a year it missed, pays statutory compensation late or only after a complaint, and cannot target the windows and areas where provider misses repeat.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "field-operations",
+  "customer-operations",
+  "regulatory-affairs",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "field-operations",
+  "customer-operations"
+ ],
+ "standards": [
+  "TM Forum TMF646 Appointment",
+  "Directive (EU) 2018/1972 (EECC) Article 106"
+ ],
+ "topic": "telco.fsm.appointment.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "Field service scheduling and appointment booking (CDC over Redpanda)",
+ "taxonomy_lineage": "Field service scheduling -> DP202 -> DP200, DP206, DP210, DP159, DP218, DP220, DP224, DP225, DP229, DP299 and the contact centre appointment anchor; also read by DP227, DP516",
+ "sectors": [
+  "consumer-fixed",
+  "business"
+ ],
+ "unique": [
+  "appointment_id",
+  "changed_at"
+ ],
+ "columns": [
+  {
+   "name": "appointment_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^APT-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$",
+   "desc": "Appointment key minted by field service scheduling when the visit is first booked (TMF646 Appointment.id): APT-, year and month booked and a seven-digit sequence; kept when the window moves",
+   "bd": "One id per booked visit, so moves stay on one record while a return visit after a failed one gets a new id; missed visits are counted on it, once each.",
+   "example": "APT-2026-11-0004821",
+   "syn": "appointment number; booking id; visit booking"
+  },
+  {
+   "name": "work_order_id",
+   "type": "STRING",
+   "fk": "DP198.work_order_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Work Order Register (DP198) key of the job the visit serves (TMF646 relatedEntity); null while an installation slot is reserved before its work order exists",
+   "bd": "Links the promise to the field work, so a missed window is traced to the dispatch, crew or parts problem behind it and to the visits in the Field Visit Log.",
+   "example": "WO-2026-11-0012384",
+   "syn": "job number; work order"
+  },
+  {
+   "name": "service_order_id",
+   "type": "STRING",
+   "fk": "DP212.service_order_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Service Order Register (DP212) key of the service order an installation or disconnection visit was booked for; null for repairs",
+   "bd": "Places the visit in the order-to-activate journey: a provider-missed install pushes back the agreed completion date and may start a late-start compensation clock as well.",
+   "example": "SORD-20261201-0004412",
+   "syn": "service order; installation order"
+  },
+  {
+   "name": "subscription_id",
+   "type": "STRING",
+   "fk": "DP066.subscription_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Subscription Register (DP066) key of the line the visit serves; null on an installation until the new line exists",
+   "bd": "The line that receives missed-appointment compensation as a bill credit and whose early life a new-connection journey follows; personal data, shown to scheduling and care only.",
+   "example": "SUB-0004823117",
+   "syn": "line id; product instance id"
+  },
+  {
+   "name": "premises_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP246.premises_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Premises and Address Register (DP246) key of the premises to be visited",
+   "bd": "Where the technician must go: misses clustered by area show routing or capacity gaps, and the premises ties home-move and new-connection journeys to the right building.",
+   "example": "PRM-ES-00041278",
+   "syn": "visit address; customer premises"
+  },
+  {
+   "name": "scheduling_territory_code",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Scheduling territory (DP201) the scheduler booked the visit into, set at booking: TER, the member state and four digits; null on versions written before the scheduler recorded it",
+   "bd": "Joins each visit to its own slot capacity in DP201, so an overbooked territory and window can be tied to the provider misses it caused and rebalanced before the next booking.",
+   "example": "TER-ES-0412",
+   "syn": "scheduling territory; dispatch territory",
+   "dim": true,
+   "regex": "^TER-[A-Z]{2}-[0-9]{4}$"
+  },
+  {
+   "name": "appointment_category",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INSTALLATION",
+    "REPAIR",
+    "CPE_SWAP",
+    "DISCONNECTION",
+    "SURVEY"
+   ],
+   "desc": "Purpose of the visit (TMF646 category), on the customer-visit values of DP198 work_type_code: INSTALLATION, REPAIR, CPE_SWAP, DISCONNECTION or SURVEY",
+   "bd": "Misses are read per category: an INSTALLATION miss delays the start of service, a REPAIR or CPE_SWAP miss prolongs an outage, a SURVEY miss delays a build, a DISCONNECTION miss delays a cease.",
+   "example": "INSTALLATION",
+   "syn": "visit type; appointment type"
+  },
+  {
+   "name": "appointment_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INITIALIZED",
+    "CONFIRMED",
+    "CANCELLED",
+    "COMPLETED",
+    "FAILED"
+   ],
+   "desc": "TMF646 Appointment status in this version: INITIALIZED (slot held), CONFIRMED, CANCELLED, COMPLETED (the visit took place) or FAILED (the visit did not happen as booked)",
+   "bd": "INITIALIZED and CONFIRMED are open bookings; COMPLETED and FAILED close a visit and CANCELLED ends a booking; who caused a FAILED or late CANCELLED one is in missed_by_party_code.",
+   "example": "CONFIRMED",
+   "syn": "booking status; appointment state"
+  },
+  {
+   "name": "window_start_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start of the time window promised to the customer, UTC (TMF646 validFor startDateTime), as now booked; earlier windows stay in prior versions",
+   "bd": "The promised arrival window opens here; windows booked for early morning or straight after a move are where provider misses concentrate, so risk scores read it.",
+   "example": "2026-11-24T07:00:00Z",
+   "syn": "slot start; window from"
+  },
+  {
+   "name": "window_end_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "End of the time window promised to the customer, UTC (TMF646 validFor endDateTime), as now booked",
+   "bd": "A technician arriving after it, or not at all, has missed the appointment; its gap from the start shows whether customers get half-day slots or have to wait in all day.",
+   "example": "2026-11-24T11:00:00Z",
+   "syn": "slot end; window to"
+  },
+  {
+   "name": "booked_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Timestamp (UTC) the appointment was first booked (TMF646 creationDate)",
+   "bd": "Lead time from booking to window: very short lead times and same-day rebookings predict misses, and the first booking date anchors how long the customer waited for a visit.",
+   "example": "2026-11-18T16:22:09Z",
+   "syn": "booking time; created at"
+  },
+  {
+   "name": "booking_channel_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WEB",
+    "APP",
+    "AGENT",
+    "FIELD",
+    "WHOLESALE_PARTNER"
+   ],
+   "desc": "Channel the appointment was booked through: WEB, APP, AGENT (contact centre or shop), FIELD (rebooked by the technician on site) or WHOLESALE_PARTNER (an access seeker's system)",
+   "bd": "Self-service, agent and partner bookings confirm differently; misses rising on one channel point to a booking-rule fault, such as slots offered beyond crew capacity.",
+   "example": "WEB",
+   "syn": "booked via; booking source"
+  },
+  {
+   "name": "missed_by_party_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PROVIDER",
+    "CUSTOMER",
+    "NONE"
+   ],
+   "desc": "Party that caused a miss, set at closure: PROVIDER (no arrival in the window, or a move or cancellation at short notice), CUSTOMER (no access), NONE (kept or cancelled in time); null while open",
+   "bd": "PROVIDER misses are owed compensation under national rules for EECC Article 106(8) and are what miss prevention targets; CUSTOMER misses call for reminders, not compensation.",
+   "example": "NONE",
+   "syn": "missed by; fault party"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation field service scheduling emitted for this version of the appointment",
+   "bd": "Rebuilds the appointment book on any date; bookings end as CANCELLED, COMPLETED or FAILED, so a DELETE only retracts a booking made in error.",
+   "example": "UPDATE",
+   "syn": "cdc op; change operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Timestamp (UTC) the change was committed in field service scheduling: booking, confirmation, move, cancellation or closure",
+   "bd": "Orders same-day versions so the last committed change wins; the time of a provider move or cancellation against the window decides whether it counts as short notice.",
+   "example": "2026-11-23T18:05:44Z",
+   "syn": "source commit time; change time"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) of the source change; the as-of date of the appointment version and the partition key",
+   "bd": "Answers what the appointment book held on a given day: take each appointment's latest version on or before it. Appointments are never counted across dates.",
+   "example": "2026-11-23",
+   "syn": "as of date; change date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest version of each appointment that is not a DELETE; the landing job sets it false on every earlier version",
+   "bd": "Filter for today's appointment book: without it a visit booked, moved twice and closed is counted four times and its misses more than once.",
+   "example": "true",
+   "syn": "current version; latest record"
+  }
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "measures": [
+  {
+   "name": "appointment_count",
+   "agg": "count_distinct",
+   "expr": "appointment_id",
+   "desc": "Count of distinct appointments; filter current_version_flag = true so each booked visit counts once."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "closed_appointment_count",
+   "type": "simple",
+   "measure": "appointment_count",
+   "filter": "current_version_flag = true AND missed_by_party_code IS NOT NULL",
+   "desc": "Appointments closed with a missed-by verdict (kept, provider-missed or customer-missed); the base of missed-visit rates, filtered on window_start_at for a period."
+  },
+  {
+   "name": "provider_missed_appointment_count",
+   "type": "simple",
+   "measure": "appointment_count",
+   "filter": "current_version_flag = true AND missed_by_party_code = 'PROVIDER'",
+   "desc": "Appointments the operator missed or moved at short notice; each one is a compensation entitlement where national rules provide one."
+  },
+  {
+   "name": "due_appointment_count",
+   "type": "simple",
+   "measure": "appointment_count",
+   "filter": "current_version_flag = true AND missed_by_party_code IS NOT NULL AND NOT (appointment_status = 'CANCELLED' AND missed_by_party_code = 'NONE')",
+   "desc": "Closed appointments that were due: kept, provider-missed or customer-missed, leaving out appointments cancelled in good time (CANCELLED with missed_by_party_code NONE); the base of the provider miss rate, the same base as DP229."
+  },
+  {
+   "name": "provider_missed_appointment_share",
+   "type": "ratio",
+   "numerator": "provider_missed_appointment_count",
+   "denominator": "due_appointment_count",
+   "desc": "Share of appointments due (timely cancellations left out) that the provider missed (times 100 gives misses per 100 visits due), by category, area and channel; the headline of missed-appointment prevention and the same base as DP229."
+  },
+  {
+   "name": "customer_missed_appointment_count",
+   "type": "simple",
+   "measure": "appointment_count",
+   "filter": "current_version_flag = true AND missed_by_party_code = 'CUSTOMER'",
+   "desc": "Appointments lost because the customer gave no access; a wasted visit with no compensation that reminders and confirmations should reduce."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "field_appointment_register_single_current_version",
+   "type": "accuracy",
+   "selector": "appointment_id,changed_at,change_type,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each appointment_id has at most one version with current_version_flag = true, it is the latest by changed_at and it is not a DELETE; otherwise visits and misses are double counted."
+  },
+  {
+   "id": "field_appointment_register_window_and_closure",
+   "type": "accuracy",
+   "selector": "window_start_at,window_end_at,appointment_status,missed_by_party_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "On current versions window_end_at is after window_start_at, CANCELLED, COMPLETED and FAILED appointments carry missed_by_party_code and open ones (INITIALIZED, CONFIRMED) carry none, so miss counts and compensation read a closed verdict."
+  }
+ ],
+ "ai_instructions": "CDC versions: filter current_version_flag = true for each appointment's state; earlier windows sit in prior versions and every move is in DP200. Count misses once per appointment_id; rates use appointments due, so timely cancellations stay out of the base. subscription_id is personal data: give counts by category, area or channel, never per line. Arrival times are in the Field Visit Log (DP206).",
+ "ai_questions": "How many appointments did the provider miss in November 2026, by category? | What share of closed installation appointments last month were missed by the customer? | How many confirmed appointments with a window tomorrow still have no work order?",
+ "ai_synonyms": "Customer Appointments; Visit Bookings; Engineer Appointments; TMF646 Appointments",
+ "wide_reason": "Appointment master read by ten products and the contact-centre appointment anchor: 13 appointment columns plus the four CDC columns. The scheduling territory was added in R2 so the miss-risk score (DP225) joins each visit to its own slot in DP201."
+}

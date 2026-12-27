@@ -1,0 +1,325 @@
+{
+ "ref": "DP061",
+ "name": "Payment Release Event",
+ "layer": "bronze",
+ "schema_name": "treasury",
+ "table": "payment_release_event",
+ "domain": "Treasury, Cash and Payments",
+ "domain_code": "treasury",
+ "subdomain": "Payments",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "dual release of payment files to the banks with the file fingerprint checked",
+ "value_stream": "Cash in Sight",
+ "owner_team": "fin-treasury",
+ "grain": "One row per release of a payment run's file (one debtor account) to a bank channel, or per release attempt the payment hub blocked, with its preparer, two approvers and the file fingerprint at approval and at transmission, at the latest bank file status.",
+ "description": "Each release of a payment file to a bank and each attempt the payment hub blocked: run, paying entity, debtor account, channel, transaction count and control sum, the SHA-256 fingerprint of the file the two approvers saw and of the file sent, the run's preparer and the two release approvers, the urgent-payment flag and the bank's pain.002 file status. It proves two people released an unchanged file; Payment Integrity Alert (DP107) reads it.",
+ "business_value": "Fraud alters a payment file between approval and transmission, or pushes an urgent one-off payment past the run; without release evidence the group cannot show that two people other than the preparer released exactly the file they approved.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "treasury-teams",
+  "internal-control-teams",
+  "internal-auditors",
+  "external-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "treasury-teams",
+  "internal-control-teams",
+  "internal-auditors"
+ ],
+ "standards": [
+  "ISO 20022 pain.001 and pain.002 (customer credit transfer initiation and payment status report)",
+  "COSO Internal Control - Integrated Framework (2013)"
+ ],
+ "topic": "fp.tms.payment-release.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Treasury payment hub (payment factory) release workflow: dual approval, file fingerprinting and transmission over EBICS, SWIFT or host-to-host, merged with the banks' pain.002 file status reports (change stream over Redpanda)",
+ "taxonomy_lineage": "Payment hub release workflow and pain.002 file status -> DP061 -> DP107; also read by DP174",
+ "columns": [
+  {
+   "name": "payment_release_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^REL-PR-[A-Z0-9]{2,6}-[0-9]{8}-[0-9]{2}-[0-9]{2}$",
+   "desc": "Release key minted by the payment hub: REL-<payment_run_id>-<two-digit release sequence in the run>; a new attempt after a block gets the next sequence",
+   "bd": "Identifies one release of one file, so an auditor, an alert or a bank query cites exactly which file went out, when and on whose approval.",
+   "example": "REL-PR-DE01-20261130-01-01",
+   "syn": "payment release id; file release id; release event id"
+  },
+  {
+   "name": "payment_run_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PR-[A-Z0-9]{2,6}-[0-9]{8}-[0-9]{2}$",
+   "desc": "Payment run the file belongs to, in Payment Instruction (DP060)'s format: PR-<legal entity code>-<run date yyyymmdd>-<two-digit sequence of the day>; an urgent payment has a run of its own",
+   "bd": "Joins the release to the instructions it carried (DP060), so the transactions and amounts released are reconciled to what the run proposed and approved.",
+   "example": "PR-DE01-20261130-01",
+   "syn": "payment run; payment batch; run id"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP184.legal_entity_id",
+   "desc": "Legal Entity Anchor (DP184) key of the entity whose payments the file carries; where an in-house bank pays on behalf of others, the entity paid for, not the account holder",
+   "bd": "Reports releases and urgent payments by paying entity, and separates payments made on behalf of an entity from its own account, which the debtor account alone would hide.",
+   "example": "LE-529900T8BM49AURSDO55",
+   "syn": "paying entity; ultimate debtor; company"
+  },
+  {
+   "name": "debtor_bank_account_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP053.bank_account_id",
+   "desc": "Bank Account Master (DP053) key of the own account the file debits",
+   "bd": "Ties the release to the account, its bank and its mandate (DP056); a release from a DORMANT, BLOCKED or CLOSED account, or by people not on its mandate, is a control failure.",
+   "example": "BA-DE01-0012",
+   "syn": "debtor account; paying account; company bank account"
+  },
+  {
+   "name": "release_channel_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "EBICS",
+    "SWIFT",
+    "HOST_TO_HOST",
+    "BANK_PORTAL",
+    "MANUAL"
+   ],
+   "desc": "Channel the release went over: EBICS, SWIFT, HOST_TO_HOST (other bank file link), BANK_PORTAL (file uploaded to e-banking) or MANUAL (keyed or written instruction outside the hub's file transfer)",
+   "bd": "Automated channels carry the fingerprinted file; BANK_PORTAL and MANUAL releases leave the hub's control and rely on the bank mandate, so they should be rare and reviewed.",
+   "example": "EBICS",
+   "syn": "release channel; bank channel; transmission channel"
+  },
+  {
+   "name": "transaction_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "A released file carries at least one transaction",
+   "desc": "Number of credit transfer transactions in the released file, as its pain.001 group header states it",
+   "bd": "Checked against the run's instructions in DP060: a file with more transactions than the run approved carries a payment nobody proposed.",
+   "example": "412",
+   "syn": "number of transactions; file transaction count"
+  },
+  {
+   "name": "control_sum_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": "> 0",
+   "range_msg": "A control sum is positive",
+   "desc": "The file's control sum as its pain.001 group header states it: the plain total of the instructed amounts, in transaction_currency_code when the file is in one currency",
+   "bd": "The money the approvers authorised; compared with the sum of the run's instructions in DP060, and summed per currency it is the cash released to the banks each day.",
+   "example": "3184520.75",
+   "syn": "control sum; file total; released amount"
+  },
+  {
+   "name": "transaction_currency_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of every transaction in the file; null for a file mixing currencies, whose control sum is then a plain number across currencies",
+   "bd": "Released amounts add up only within one currency; mixed-currency files are totalled per currency from their instructions in DP060 instead.",
+   "example": "EUR",
+   "syn": "file currency; payment currency"
+  },
+  {
+   "name": "file_hash_at_approval",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "regex": "^[0-9a-f]{64}$",
+   "desc": "SHA-256 hex fingerprint the payment hub computed over the payment file (or the MANUAL instruction record) when the second approver approved it",
+   "bd": "Pins down exactly what the two approvers saw; any change to a payee, account or amount after approval gives a different fingerprint at transmission.",
+   "example": "9b1f4c2e7a60d3b58e21f09c4d7a6b3e5c8f12d0a4b97e63f1c25d8a0e4b7f93",
+   "syn": "approval fingerprint; approved file hash"
+  },
+  {
+   "name": "file_hash_at_transmission",
+   "type": "STRING",
+   "sens": "internal",
+   "regex": "^[0-9a-f]{64}$",
+   "desc": "SHA-256 hex fingerprint the payment hub computed over the file it was about to send, at the release moment; null for MANUAL releases, where no file passes through the hub",
+   "bd": "Must equal the approval fingerprint, or the hub blocks the release; a transmitted file whose fingerprint differs means the control failed and the payments need recalling.",
+   "example": "9b1f4c2e7a60d3b58e21f09c4d7a6b3e5c8f12d0a4b97e63f1c25d8a0e4b7f93",
+   "syn": "transmission fingerprint; sent file hash"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id (pseudonymous) of the person who built the run or file and submitted it for release, the preparer DP060 carries for the run's instructions",
+   "bd": "The person the two release approvers must be independent of; a preparer who also releases can change and send a file alone.",
+   "example": "WRK-7F3A9C21",
+   "syn": "preparer; run preparer; submitter"
+  },
+  {
+   "name": "first_approver_worker_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id of the first release approver; never the preparer, never an AI agent",
+   "bd": "First of the two people who must release every file; Payment Integrity Alert (DP107) also tests them against bank-detail changes for payees in the run.",
+   "example": "WRK-2B81E4D7",
+   "syn": "first approver; first releaser; first signatory"
+  },
+  {
+   "name": "second_approver_worker_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id of the second release approver; never the first approver or the preparer, never an AI agent; the approval fingerprint is taken at this approval",
+   "bd": "Completes the dual release; a release whose two approvers are one person, or include whoever changed a payee's bank details, is the fraud path this control closes.",
+   "example": "WRK-9E05C3A6",
+   "syn": "second approver; second releaser; second signatory"
+  },
+  {
+   "name": "urgent_payment_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True for an urgent or one-off payment released outside the scheduled payment runs (same-day, out-of-cycle or manual)",
+   "bd": "Impersonation fraud arrives as an urgent one-off payment; these releases need the same two approvers and a call-back, and their number should stay small and explained.",
+   "example": "false",
+   "syn": "urgent payment; out-of-cycle payment; manual payment"
+  },
+  {
+   "name": "release_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BLOCKED",
+    "TRANSMITTED",
+    "ACCEPTED",
+    "PARTIALLY_ACCEPTED",
+    "REJECTED"
+   ],
+   "desc": "BLOCKED (the hub stopped the release), TRANSMITTED (sent, awaiting the bank), then from the bank's pain.002 file status: ACCEPTED, PARTIALLY_ACCEPTED (some transactions refused) or REJECTED",
+   "bd": "BLOCKED attempts are controls working and need a named person's investigation; PARTIALLY_ACCEPTED and REJECTED files leave suppliers unpaid until treasury acts.",
+   "example": "ACCEPTED",
+   "syn": "release status; file status; bank file status"
+  },
+  {
+   "name": "released_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Timestamp (UTC) of the release: when the hub sent the file, a person gave the MANUAL instruction, or the hub blocked the attempt; the partition key",
+   "bd": "When the money was committed to the bank; releases late in the day, outside business hours or long after approval are the ones reviewers look at first.",
+   "example": "2026-11-30T09:12:05Z",
+   "syn": "release time; transmission time; sent at"
+  }
+ ],
+ "partition_by": [
+  "released_at"
+ ],
+ "measures": [
+  {
+   "name": "release_count",
+   "agg": "count_distinct",
+   "expr": "payment_release_id",
+   "desc": "Count of distinct releases and blocked release attempts in the selection."
+  },
+  {
+   "name": "released_control_sum",
+   "agg": "sum",
+   "expr": "control_sum_amount",
+   "desc": "Sum of file control sums; one transaction_currency_code at a time, and only rows not BLOCKED for money released."
+  },
+  {
+   "name": "released_transaction_total",
+   "agg": "sum",
+   "expr": "transaction_count",
+   "desc": "Total credit transfer transactions in the released files; only rows not BLOCKED for transactions sent."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "transmitted_release_count",
+   "type": "simple",
+   "measure": "release_count",
+   "filter": "release_status_code IN ('TRANSMITTED', 'ACCEPTED', 'PARTIALLY_ACCEPTED', 'REJECTED')",
+   "desc": "Files and manual instructions actually released to a bank; the population release integrity testing covers."
+  },
+  {
+   "name": "urgent_release_count",
+   "type": "simple",
+   "measure": "release_count",
+   "filter": "release_status_code IN ('TRANSMITTED', 'ACCEPTED', 'PARTIALLY_ACCEPTED', 'REJECTED') AND urgent_payment_flag = true",
+   "desc": "Urgent or one-off payments released outside the scheduled runs, where impersonation fraud concentrates."
+  },
+  {
+   "name": "urgent_release_share",
+   "type": "ratio",
+   "numerator": "urgent_release_count",
+   "denominator": "transmitted_release_count",
+   "desc": "Share of releases that were urgent one-offs; payment release integrity tracks it down by entity and channel."
+  },
+  {
+   "name": "blocked_release_count",
+   "type": "simple",
+   "measure": "release_count",
+   "filter": "release_status_code = 'BLOCKED'",
+   "desc": "Release attempts the payment hub stopped (changed file, missing approver, account not open); each needs a named person's investigation."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "payment_release_three_people",
+   "type": "accuracy",
+   "selector": "prepared_by_worker_id,first_approver_worker_id,second_approver_worker_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "On every row prepared_by_worker_id, first_approver_worker_id and second_approver_worker_id are three different people; a file released by its preparer, or twice by one approver, breaks dual release."
+  },
+  {
+   "id": "payment_release_file_unchanged",
+   "type": "accuracy",
+   "selector": "release_status_code,release_channel_code,file_hash_at_approval,file_hash_at_transmission",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "On every row not BLOCKED and not MANUAL, file_hash_at_transmission is set and equals file_hash_at_approval, and transaction_count and control_sum_amount match the run's instructions for that debtor account in Payment Instruction (DP060); a changed file is never sent."
+  }
+ ],
+ "ai_instructions": "One row per release or blocked attempt, at its latest bank status. Money released is control_sum_amount on rows not BLOCKED: sum one currency at a time (a null currency is a mixed file). Worker ids are personal: report counts, never who. No agent approves, releases or recalls a payment: an agent explains a release and may propose a hold; two named people release.",
+ "ai_questions": "How many payment files were transmitted in November 2026 with a fingerprint different from the one approved? | How many urgent payments did each paying entity release in 2026, and on which channels? | Which release attempts did the payment hub block last week, by debtor account and channel?",
+ "ai_synonyms": "Payment File Release; Payment Run Release; Dual Release Log; Bank File Transmission Log"
+}

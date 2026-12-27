@@ -1,0 +1,322 @@
+{
+ "ref": "DP033",
+ "name": "ADT Event Stream",
+ "layer": "bronze",
+ "schema_name": "access",
+ "table": "adt_event_stream",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Encounters and Hospital Stays",
+ "capability": "real-time admission, transfer and discharge events from every hospital PAS",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per ADT event emitted by a hospital PAS (pre-admit, admit, registration, transfer, discharge, class change, update, cancel admit, transfer or discharge, leave of absence start or return), deduplicated on adt_event_id so a resent HL7 v2 message lands once.",
+ "description": "Real-time stream of every admission, transfer, discharge, registration, leave and cancellation the six hospitals' patient administration systems emit as HL7 v2 ADT messages, one row per event: patient, encounter, class, hospital, bed or ward left and entered, responsible specialty and clinician, when the move happened and when it was keyed. Ward stays, inpatient and critical care stays and the command centre's live bed picture are rebuilt from it (IHE PAM, FHIR R5 EncounterHistory).",
+ "business_value": "Without one deduplicated movement stream each hospital's bed board, ward stays and midnight census disagree, late-keyed discharges hide free beds from the command centre, and infection teams cannot trace who shared a bay.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "bed-managers",
+  "patient-administration",
+  "infection-prevention-teams",
+  "capacity-planners",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "bed-managers",
+  "patient-administration",
+  "infection-prevention-teams"
+ ],
+ "standards": [
+  "HL7 v2 ADT messages (EVN and PV1 segments)",
+  "HL7 FHIR R5 EncounterHistory",
+  "IHE ITI Patient Administration Management (PAM)",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.pas.adt-event.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Hospital patient administration systems, HL7 v2 ADT messages through the integration engine (streamed over Redpanda)",
+ "taxonomy_lineage": "Hospital PAS HL7 v2 ADT feed -> DP033 -> DP023, DP025, DP047, DP054, DP061, DP119",
+ "sectors": [
+  "hospitals",
+  "emergency",
+  "mental-health"
+ ],
+ "columns": [
+  {
+   "name": "adt_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ADT-[0-9]{13}$",
+   "desc": "Event key assigned at landing from the sending PAS and its HL7 v2 MSH-10 message control id, so a resent message maps to the same key; never reused",
+   "bd": "Lets ward stays, the census and the command centre take each admission, transfer or discharge once, even when the integration engine resends messages after an outage.",
+   "example": "ADT-2026110400417",
+   "syn": "ADT event id; movement id"
+  },
+  {
+   "name": "adt_event_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRE_ADMIT",
+    "ADMIT",
+    "REGISTER",
+    "TRANSFER",
+    "DISCHARGE",
+    "CHANGE_TO_INPATIENT",
+    "CHANGE_TO_OUTPATIENT",
+    "UPDATE",
+    "CANCEL_ADMIT",
+    "CANCEL_TRANSFER",
+    "CANCEL_DISCHARGE",
+    "LEAVE_START",
+    "LEAVE_RETURN"
+   ],
+   "desc": "Event kind mapped from the HL7 v2 ADT trigger: A05 PRE_ADMIT, A01 ADMIT, A04 REGISTER, A02 TRANSFER, A03 DISCHARGE, A06 and A07 CHANGE_TO_, A08 UPDATE, A11 to A13 CANCEL_, A21 and A22 LEAVE_",
+   "bd": "ADMIT, TRANSFER and DISCHARGE move a patient into, between or out of beds and CANCEL_ events undo one; CHANGE_TO_ events switch class; LEAVE_ pairs hold the bed; PRE_ADMIT, REGISTER and UPDATE move none.",
+   "example": "TRANSFER",
+   "syn": "trigger event; ADT event type"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient, resolved by the integration engine from the HL7 v2 PID-3 patient identifier list",
+   "bd": "Ties every move to one person for ward-stay rebuilds and infection contact tracing; events are never rewritten, so follow DP010 merges to the survivor before linking.",
+   "example": "PT-0004823117",
+   "syn": "patient; subject"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the admission or attendance the event belongs to, from HL7 v2 PV1-19 visit number",
+   "bd": "Groups the events of one stay or attendance, so DP047 builds the stay and DP054 its ward segments; a transfer to another hospital starts a new encounter there.",
+   "example": "EN-20261030417",
+   "syn": "visit number; admission number"
+  },
+  {
+   "name": "encounter_class",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "AMB",
+    "EMER",
+    "IMP",
+    "OBSENC",
+    "PRENC",
+    "SS"
+   ],
+   "desc": "FHIR Encounter.class after the event, mapped from HL7 v2 PV1-2 patient class to the DP028 list (the six of its codes that hospital ADT events use)",
+   "bd": "Separates bed flow (IMP inpatients, SS day cases, OBSENC observation) from EMER emergency, AMB outpatient and PRENC pre-admission events; a CHANGE_TO_ row shows the class moved into.",
+   "example": "IMP",
+   "syn": "patient class; encounter class"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital whose PAS emitted the event, mapped from HL7 v2 MSH-4 sending facility",
+   "bd": "Attributes beds, moves and late entries to the hospital that answers for them; the command centre balances the six hospitals' flow by it.",
+   "example": "ORG-000147",
+   "syn": "hospital; sending facility"
+  },
+  {
+   "name": "from_location_id",
+   "type": "STRING",
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the bed, or ward when no bed was held, the patient left: HL7 v2 PV1-6 prior location, or PV1-3 on DISCHARGE and LEAVE_START",
+   "bd": "Start of a move: with to_location_id it closes one ward segment and opens the next; a place, not a clinical fact, so agents may count moves by ward or unit with counts below 10 suppressed.",
+   "example": "LOC-0021450",
+   "syn": "prior location; ward left"
+  },
+  {
+   "name": "to_location_id",
+   "type": "STRING",
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the bed, or ward when no bed is assigned yet, the patient moved to (HL7 v2 PV1-3); the ward is its WARD ancestor in DP001",
+   "bd": "Where the patient is after the event, the base of occupancy and ward stays; null on DISCHARGE. Rows of restricted-category services are governed by DP022 labels, not by hiding the ward.",
+   "example": "LOC-0021457",
+   "syn": "assigned location; bed; ward entered"
+  },
+  {
+   "name": "specialty_id",
+   "type": "STRING",
+   "fk": "DP008.specialty_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{4}$",
+   "desc": "Service and Specialty Hierarchy (DP008) key of the specialty responsible for the patient after the event, from HL7 v2 PV1-10 hospital service",
+   "bd": "Shows outliers, patients on a ward of another specialty, and who answers for the stay at each move; on a patient's row it reveals the kind of care, so it is health data.",
+   "example": "SPC-0110",
+   "syn": "hospital service; responsible specialty"
+  },
+  {
+   "name": "attending_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the attending clinician after the event, from HL7 v2 PV1-7 attending doctor; null when the PAS sends none",
+   "bd": "Names the consultant responsible at each move for handover, outlier review and incident investigation; personal data, never shown to agents.",
+   "example": "PR-00031477",
+   "syn": "attending doctor; responsible consultant"
+  },
+  {
+   "name": "event_occurred_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the movement actually happened, from HL7 v2 EVN-6 event occurred, or EVN-2 when EVN-6 is empty",
+   "bd": "When the patient really arrived or left: ward stays, bed days and the midnight census use it, never the time the event was keyed.",
+   "example": "2026-11-04T10:52:00Z",
+   "syn": "movement time; event time"
+  },
+  {
+   "name": "event_recorded_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the event was entered in the PAS, from HL7 v2 EVN-2 recorded date/time",
+   "bd": "Shows when the PAS knew of the move; a gap after event_occurred_at is a late or back-entered event that kept real-time occupancy wrong in the meantime.",
+   "example": "2026-11-04T11:31:00Z",
+   "syn": "entry time; recorded time"
+  },
+  {
+   "name": "entry_delay_minutes",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A move cannot be recorded before it happened; a negative lag is a clock or mapping fault.",
+   "desc": "Whole minutes from event_occurred_at to event_recorded_at, computed at landing; 0 when keyed as it happened",
+   "bd": "How live the bed picture is: transfers and discharges keyed hours late, often at shift end or after downtime, leave beds looking full or empty when they are not.",
+   "example": "39",
+   "syn": "entry lag; keying delay"
+  },
+  {
+   "name": "event_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of event_occurred_at in the hospital's local time zone; the partition key",
+   "bd": "Day the move counts in for daily admissions, discharges and midnight census rebuilds; an event keyed late lands on the day it happened, not the day it was entered.",
+   "example": "2026-11-04",
+   "syn": "movement date; event date"
+  },
+  {
+   "name": "message_control_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "HL7 v2 MSH-10 message control id (up to 20 characters) of the message that carried the event, unique within the sending PAS",
+   "bd": "Traces a row back to the interface message for reconciliation and incident review; a resend repeats the id, so it maps to the same adt_event_id and one row.",
+   "example": "PAS1202611040007731",
+   "syn": "MSH-10; message id"
+  }
+ ],
+ "partition_by": [
+  "event_date"
+ ],
+ "measures": [
+  {
+   "name": "adt_event_count",
+   "agg": "count_distinct",
+   "expr": "adt_event_id",
+   "desc": "Count of distinct ADT events; filter on adt_event_type, since cancellations and updates are events too."
+  },
+  {
+   "name": "adt_encounter_count",
+   "agg": "count_distinct",
+   "expr": "encounter_id",
+   "desc": "Count of distinct encounters with an event in the filter; one stay has many events, so never add it across days or event types."
+  },
+  {
+   "name": "median_entry_delay_minutes",
+   "agg": "median",
+   "expr": "entry_delay_minutes",
+   "desc": "Median minutes from a move to its entry in the PAS over the events in the filter; a median, never summed or averaged across hospitals."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "bed_movement_event_count",
+   "type": "simple",
+   "measure": "adt_event_count",
+   "filter": "adt_event_type IN ('ADMIT', 'TRANSFER', 'DISCHARGE')",
+   "desc": "Admissions, transfers and discharges by event_date, later cancellations included; the denominator of the late-entry share."
+  },
+  {
+   "name": "late_movement_entry_count",
+   "type": "simple",
+   "measure": "adt_event_count",
+   "filter": "adt_event_type IN ('ADMIT', 'TRANSFER', 'DISCHARGE') AND entry_delay_minutes > 60",
+   "desc": "Moves keyed more than 60 minutes after they happened (the default threshold, a local parameter); each left the live bed picture wrong for over an hour."
+  },
+  {
+   "name": "late_movement_entry_share",
+   "type": "ratio",
+   "numerator": "late_movement_entry_count",
+   "denominator": "bed_movement_event_count",
+   "desc": "Share of admissions, transfers and discharges keyed late, by hospital and day; the timeliness check the command centre makes before trusting live occupancy."
+  },
+  {
+   "name": "cancelled_movement_event_count",
+   "type": "simple",
+   "measure": "adt_event_count",
+   "filter": "adt_event_type IN ('CANCEL_ADMIT', 'CANCEL_TRANSFER', 'CANCEL_DISCHARGE')",
+   "desc": "Moves undone after they were sent; a high count shows keying errors that flash false admissions, transfers or discharges onto live bed boards."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "adt_event_stream_movement_locations",
+   "type": "accuracy",
+   "selector": "adt_event_type,from_location_id,to_location_id",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "error",
+   "description": "ADMIT and LEAVE_RETURN rows carry to_location_id; TRANSFER rows carry both locations and they differ; DISCHARGE and LEAVE_START rows carry from_location_id and no to_location_id; otherwise ward stays and the census lose or invent bed days."
+  },
+  {
+   "id": "adt_event_stream_late_entry_surge",
+   "type": "anomaly_detection",
+   "selector": "organisation_id,adt_event_type,entry_delay_minutes,event_date",
+   "severity": "warn",
+   "description": "Flag a hospital whose daily share of ADMIT, TRANSFER and DISCHARGE events keyed more than 60 minutes late exceeds twice its 28-day median: usually downtime back-entry or moves keyed at shift end, which distorts live occupancy."
+  }
+ ],
+ "ai_instructions": "One row per ADT event, deduplicated on adt_event_id; count with count_distinct. CANCEL_ events undo a move: read stays and occupancy from DP047, DP054 and DP045. Slice by event_date, never event_recorded_at. Patient, clinician and specialty are personal or health data: answer by hospital, ward, event type and class, suppressing counts below 10; DP022 labels govern restricted-category rows.",
+ "ai_questions": "How many admissions, transfers and discharges did each hospital and ward record yesterday? | What share of admissions, transfers and discharges at each hospital last week was keyed more than an hour after the move? | How many admission, transfer and discharge events were cancelled at each hospital in October 2026?",
+ "ai_synonyms": "ADT Feed; Patient Movement Stream; Admission Transfer Discharge Events; PAS Movement Log"
+}

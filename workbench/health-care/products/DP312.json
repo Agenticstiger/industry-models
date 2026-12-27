@@ -1,0 +1,357 @@
+{
+ "ref": "DP312",
+ "name": "Patient-Level Cost Record",
+ "layer": "silver",
+ "schema_name": "revenue",
+ "table": "patient_level_cost_record",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Patient-Level Costing",
+ "capability": "cost of each patient activity by resource line for costing and margins",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per costed patient activity (episode, attendance or contact) per resource cost line per costing year.",
+ "description": "The costed record of each patient activity: every inpatient episode, outpatient attendance, emergency attendance and community contact, with the cost of each resource it used (ward stay, theatre, critical care, imaging, laboratory, drugs, implants and overhead). Each line holds its driver, quantity, cost centre, ledger account and costing method version. Lines are allocated from the costing ledger reconciliation (DP306) for the costing year and never exceed the amount it allocates to patients.",
+ "business_value": "Without a patient-level cost record, service-line margins and treatment costs are estimated from averages, and the costing returns cannot show what a pathway really costs or where a cost pool is over-allocated.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "costing-teams",
+  "finance-controllers",
+  "revenue-cycle-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "costing-teams",
+  "revenue-cycle-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Encounter",
+  "OMOP CDM v5.5"
+ ],
+ "upstream_systems": "Cost accounting model (resource drivers and allocation keys, approved at each close), fed by ward, theatre, critical care, imaging, laboratory and pharmacy activity and reconciled to the costing ledger (DP306)",
+ "taxonomy_lineage": "DP054, DP119, DP031, DP182, DP189, DP149, DP294, DP305, DP306, DP384, DP385, DP028, DP010 -> DP312 -> (no written reader yet; DP291 and DP323 read it when written); also read by DP320",
+ "consumes": [
+  [
+   "DP305",
+   "Coded episode version in force for each inpatient episode, read on coded_episode_id so the costed episode matches the billed case."
+  ],
+  [
+   "DP306",
+   "Reconciled costing ledger for the costing year, per cost centre and ledger account: the ceiling each cost pool's patient lines may not exceed."
+  ],
+  [
+   "DP054",
+   "Ward stay durations for WARD_STAY drivers, summed per encounter."
+  ],
+  [
+   "DP119",
+   "Critical care stay durations for CRITICAL_CARE drivers, summed per encounter."
+  ],
+  [
+   "DP031",
+   "Theatre case times (time out to sign out) for THEATRE drivers, in minutes."
+  ],
+  [
+   "DP182",
+   "Completed imaging examinations for IMAGING drivers, counted per encounter."
+  ],
+  [
+   "DP189",
+   "Reported laboratory results for LABORATORY drivers, counted per encounter."
+  ],
+  [
+   "DP149",
+   "Drug administrations for DRUGS drivers, counted per encounter."
+  ],
+  [
+   "DP294",
+   "Billable drug and implant charge units, net of reversals, for DRUGS and IMPLANTS drivers, by cost centre."
+  ]
+ ],
+ "sectors": [
+  "hospitals",
+  "outpatient"
+ ],
+ "derived": true,
+ "build_schedule": "0 6 5 * *",
+ "build_desc": "Monthly dbt model on Databricks, run on the fifth for the costing year to date: applies the costing method version to each activity's resource drivers, allocates the posted cost of each cost centre and account in DP306 across the activity in proportion to driver quantity, and writes one line per activity, resource group and cost type.",
+ "partition_by": [
+  "costing_year_end_date"
+ ],
+ "columns": [
+  {
+   "name": "patient_cost_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PCL-[0-9]{10}$",
+   "desc": "Key of one cost line of a patient activity for a costing year, a sequence minted when the line is costed and never reused",
+   "bd": "Service-line margins and the national cost return point at the exact line they costed, so a restated cost can be traced to the costing run that produced it.",
+   "example": "PCL-0004418721",
+   "syn": "patient cost line; costed line"
+  },
+  {
+   "name": "costing_year",
+   "type": "INTEGER",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Financial year the cost is costed for, as a four-digit year (the calendar year in which the financial year ends)",
+   "bd": "Costs are compared and restated by costing year, so next year's weights rest on one year's costs at a time.",
+   "example": "2026",
+   "syn": "costing year; financial year"
+  },
+  {
+   "name": "costing_year_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last day of the costing year the line belongs to, the same date the costing ledger reconciliation (DP306) uses; the partition key",
+   "bd": "Closes each costing year at one date, so costs from different years are never added together.",
+   "example": "2026-12-31",
+   "syn": "year end; costing period end"
+  },
+  {
+   "name": "patient_activity_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INPATIENT_EPISODE",
+    "OUTPATIENT_ATTENDANCE",
+    "ED_ATTENDANCE",
+    "COMMUNITY_CONTACT"
+   ],
+   "desc": "Kind of patient activity the line costs: an inpatient episode, an outpatient attendance, an emergency department attendance or a community contact",
+   "bd": "Separates the cost of a hospital stay from an outpatient visit or a community contact, which are priced and reported under different rules.",
+   "example": "INPATIENT_EPISODE",
+   "syn": "activity type; care type"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the encounter costed; the index encounter for an inpatient episode",
+   "bd": "Ties the cost to the stay or attendance that caused it, so cost per patient activity can be counted once per encounter.",
+   "example": "EN-20261030417",
+   "syn": "encounter; attendance"
+  },
+  {
+   "name": "coded_episode_id",
+   "type": "STRING",
+   "fk": "DP305.coded_episode_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CE-[0-9]{10}$",
+   "desc": "Coded Episode and DRG Register (DP305) key of the coded version the inpatient episode was billed under; null for outpatient, emergency and community activity",
+   "bd": "Lets margins per DRG and service line use the same case the bill used, so a recoded case is costed under its final version.",
+   "example": "CE-0004418721",
+   "syn": "coded episode; DRG case"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient the activity was delivered to",
+   "bd": "Lets a costing review follow one patient's cost across their episodes; it identifies a person, so agents never see it.",
+   "example": "PT-0004823117",
+   "syn": "patient; patient number"
+  },
+  {
+   "name": "cost_centre_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP384.cost_centre_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CC-[0-9]{6}$",
+   "desc": "Cost Centre Register (DP384) key of the cost centre the resource cost comes from",
+   "bd": "Shows which budget holder's spend is consumed by each patient activity, the basis of the cost-centre reconciliation.",
+   "example": "CC-410220",
+   "syn": "cost centre; budget centre"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP385.gl_account_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GL-[0-9]{6}$",
+   "desc": "General Ledger Account Register (DP385) key of the ledger account the resource cost is posted to",
+   "bd": "Ties each patient cost line back to the ledger account it came from, so the costs can be proven against the accounts.",
+   "example": "GL-612100",
+   "syn": "ledger account; GL account"
+  },
+  {
+   "name": "resource_group",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WARD_STAY",
+    "THEATRE",
+    "CRITICAL_CARE",
+    "IMAGING",
+    "LABORATORY",
+    "DRUGS",
+    "IMPLANTS",
+    "OVERHEAD"
+   ],
+   "desc": "Group of resources the cost line belongs to: ward stay, theatre, critical care, imaging, laboratory, drugs, implants or overhead",
+   "bd": "The resource group shows where the money goes within a patient's care, the view clinical teams use to challenge a cost.",
+   "example": "THEATRE",
+   "syn": "resource group; cost group"
+  },
+  {
+   "name": "activity_driver",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MINUTES",
+    "BED_DAYS",
+    "TESTS",
+    "ITEMS",
+    "WEIGHTED_UNITS"
+   ],
+   "desc": "Unit the resource cost is allocated by: theatre minutes, bed days, tests, dispensed items or weighted units of the costing method",
+   "bd": "The driver decides how a shared cost reaches each patient, so a change of driver moves cost between services and must be recorded.",
+   "example": "MINUTES",
+   "syn": "cost driver; allocation driver"
+  },
+  {
+   "name": "driver_quantity",
+   "type": "DECIMAL(14,4)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A driver quantity cannot be negative",
+   "desc": "Units of the activity driver the patient activity consumed in the costing year, in the unit named by activity_driver",
+   "bd": "The units consumed set each patient's share of a shared cost pool; summed over an encounter they give its workload.",
+   "example": "95.0000",
+   "syn": "driver units; workload units"
+  },
+  {
+   "name": "cost_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An allocated cost cannot be negative",
+   "desc": "Cost in euro allocated to the patient activity for this resource line in the costing year, from the cost pool in DP306 by driver share",
+   "bd": "The cost of the care the patient received. Summed over the lines of a service it gives margins; it is confidential commercial information.",
+   "example": "412.37",
+   "syn": "patient cost; allocated cost"
+  },
+  {
+   "name": "cost_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "DIRECT",
+    "INDIRECT",
+    "OVERHEAD"
+   ],
+   "desc": "DIRECT for resources used by the patient activity itself, INDIRECT for shared clinical support, OVERHEAD for estate, administration and other shared costs",
+   "bd": "Separates the cost a clinical decision drives from shared overhead, which managers judge differently.",
+   "example": "DIRECT",
+   "syn": "cost classification; cost behaviour"
+  },
+  {
+   "name": "costing_method_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Version label of the health system's costing method that produced the line, with the costing standard it follows; a new method gets a new label",
+   "bd": "A cost restated under a new method must not be compared with last year's line without knowing the method changed.",
+   "example": "2026.1",
+   "syn": "costing method; method version"
+  }
+ ],
+ "measures": [
+  {
+   "name": "cost_line_count",
+   "agg": "count_distinct",
+   "expr": "patient_cost_line_id",
+   "desc": "Count of distinct patient cost lines for the costing year."
+  },
+  {
+   "name": "patient_cost_total_eur",
+   "agg": "sum",
+   "expr": "cost_amount_eur",
+   "desc": "Allocated patient cost in euro, summed over all cost lines of the activities selected."
+  },
+  {
+   "name": "costed_activity_count",
+   "agg": "count_distinct",
+   "expr": "encounter_id",
+   "desc": "Count of distinct encounters with at least one costed line; each encounter counts once however many lines it has."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "inpatient_cost_total_eur",
+   "type": "simple",
+   "measure": "patient_cost_total_eur",
+   "filter": "patient_activity_type = 'INPATIENT_EPISODE'",
+   "desc": "Allocated cost of inpatient episodes in the costing year, by resource group."
+  },
+  {
+   "name": "overhead_cost_eur",
+   "type": "simple",
+   "measure": "patient_cost_total_eur",
+   "filter": "cost_type = 'OVERHEAD'",
+   "desc": "Overhead cost allocated to patient activity, the part of cost that is not driven by the clinical activity itself."
+  },
+  {
+   "name": "overhead_cost_share",
+   "type": "ratio",
+   "numerator": "overhead_cost_eur",
+   "denominator": "patient_cost_total_eur",
+   "desc": "Share of allocated patient cost that is overhead; a ratio of sums, never an average of line shares."
+  },
+  {
+   "name": "average_cost_per_activity_eur",
+   "type": "ratio",
+   "numerator": "patient_cost_total_eur",
+   "denominator": "costed_activity_count",
+   "desc": "Allocated cost per costed encounter in euro, for a service or a resource group; read as total cost over total encounters."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "patient_cost_within_allocated_pool",
+   "type": "accuracy",
+   "selector": "costing_year,cost_centre_id,gl_account_id,cost_amount_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "For each costing year, cost centre and ledger account, the sum of cost_amount_eur does not exceed allocated_to_patients_eur in DP306 for the same key; otherwise patient costs are counted twice or exceed the cost actually posted."
+  }
+ ],
+ "ai_instructions": "Sum cost_amount_eur only within one costing year and method version, never across two methods. Overhead is part of patient cost, so do not add it to direct cost. Costs are euro allocated for the year, not budgets or cash. Count activity with count distinct encounter_id. Patient, encounter and coded episode keys are denied: answer by costing year, activity type, resource group and cost type.",
+ "ai_questions": "What was the average allocated cost per inpatient episode in 2026, by resource group? | What share of allocated patient cost in 2026 was overhead, by activity type? | Which resource groups carried the largest allocated patient cost in the latest costing year?",
+ "ai_synonyms": "Patient Cost Lines; Costed Activity Register; Patient Costing Ledger"
+}

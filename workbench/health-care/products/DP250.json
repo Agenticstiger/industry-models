@@ -1,0 +1,332 @@
+{
+ "ref": "DP250",
+ "name": "Registered Population Register",
+ "layer": "silver",
+ "schema_name": "population",
+ "table": "registered_population_register",
+ "domain": "Population and Public Health",
+ "domain_code": "population",
+ "subdomain": "Population Registers and Vital Events",
+ "capability": "who is registered with the health system, and where, on any date",
+ "value_stream": "Keep People Well",
+ "owner_team": "hc-population-health",
+ "grain": "One row per patient registered for care with the health system per registration-state period (valid-time rows keyed by the Master Patient Index patient_id): the row with current_version_flag true is the current registration state, and each change of status, primary care centre, named GP or residence opens a new period.",
+ "description": "The health system's registered population as valid-time periods keyed by the Master Patient Index patient_id: who is registered, since when, with which primary care centre and named GP, small area, residence status, birth year-month and gender, and when and why registration ended. Built from DP010 identities, DP013 list events, DP095 and DP236 births and DP234 deaths, it is the denominator of every coverage, screening and risk rate and the list invitations and capitation read (FHIR Patient and Group).",
+ "business_value": "Without one dated register each programme draws its own list: people who died or moved away are invited, newborns and newcomers are missed, centres are paid on lists nobody can reconcile, and rates divide by different populations.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "patient-administration",
+  "screening-and-immunisation-teams",
+  "population-health-analysts",
+  "revenue-cycle-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration",
+  "screening-and-immunisation-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Patient",
+  "HL7 FHIR R5 Group",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived) from the master patient index, primary care registration events, birth notifications and death registrations",
+ "taxonomy_lineage": "DP010, DP013, DP095, DP236, DP234 -> DP250 -> DP164, DP208, DP230, DP242, DP243, DP244, DP245, DP247, DP248, DP251, DP256, DP258, DP262, DP279; also read by DP056, DP141, DP257, DP260, DP322",
+ "derived": true,
+ "build_schedule": "30 2 * * *",
+ "build_desc": "Daily dbt model that replays each person's DP013 list events, DP095 live births, DP236 notified live births to resident mothers outside the system's units, DP234 and DP010 deaths, DP010 merges and geocoded address changes in date order and writes one row per registration-state period, folding same-day changes into one period. It takes the centre and named GP from the latest list gain, residence status from the small area and registration basis, and ends registration only on an exit from the health system, never on a transfer between centres.",
+ "consumes": [
+  [
+   "DP013",
+   "Primary care list events (gains, losses, named GP changes, entitlement checks) that open and close each person's registration periods."
+  ],
+  [
+   "DP095",
+   "Live births in the system's maternity units, which register a newborn from the date of birth before any primary care registration lands, with the mother's registration for residence."
+  ],
+  [
+   "DP236",
+   "Current live-birth notifications (birth_outcome LIVE_BIRTH) with a baby_patient_id, a resident mother and no birth_id: residents born outside the system's maternity units, registered from the date of birth."
+  ],
+  [
+   "DP234",
+   "Registered deaths, including deaths outside the system's services, which end registration on the date of death."
+  ],
+  [
+   "DP010",
+   "Identity status and merges, administrative gender, birth date and the geocoded small area of residence for each period."
+  ]
+ ],
+ "sectors": [
+  "primary-care",
+  "public-health"
+ ],
+ "unique": [
+  "patient_id",
+  "valid_from"
+ ],
+ "partition_by": [
+  "valid_from"
+ ],
+ "columns": [
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the registered person; the register mints no key of its own, and the key repeats across periods, unique with valid_from",
+   "bd": "The person every denominator, invitation list and capitation count is built on; a DP010 merge ends the duplicate's registration here so the survivor is counted once.",
+   "example": "PT-0004823117",
+   "syn": "patient; registered person"
+  },
+  {
+   "name": "valid_from",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "First day this registration state applies (registration start, change of centre, named GP, residence or status, or registration end); same-day changes fold into one period",
+   "bd": "Answers who was registered where on any date: take the row with valid_from on or before the date and valid_to after it; list sizes and denominators are counted this way.",
+   "example": "2018-05-14",
+   "syn": "effective from; period start"
+  },
+  {
+   "name": "valid_to",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "First day the state no longer applies, equal to the next period's valid_from; null on the current period",
+   "bd": "Closes each period without gaps or overlaps, so a person is on exactly one list on any date and capitation months can be recomputed for any past date.",
+   "example": "2026-09-02",
+   "syn": "effective to; period end"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the period in force today (valid_to null), whatever its status; false on every earlier period",
+   "bd": "Filter for today's register: without it a person who moved centre or small area is counted once per period.",
+   "example": "true",
+   "syn": "current period; latest record"
+  },
+  {
+   "name": "population_registration_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACTIVE",
+    "ENDED"
+   ],
+   "desc": "Registration state in the period: ACTIVE (registered for care with the health system) or ENDED (the person left; registration_end_reason says why)",
+   "bd": "Only ACTIVE periods count in denominators and invitation lists; an ENDED period is kept as history so past list sizes and rates can be rebuilt as they stood.",
+   "example": "ACTIVE",
+   "syn": "registration status; population status"
+  },
+  {
+   "name": "registration_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Date the current continuous registration with the health system began: the first DP013 gain from outside the health system or, for a newborn, the date of a live birth recorded in DP095 or notified in DP236",
+   "bd": "Sets how long a person has been registered, which indicator denominators use to excuse new registrants, and separates newcomers from people missed for years.",
+   "example": "2010-03-01",
+   "syn": "registered since; registration date"
+  },
+  {
+   "name": "registration_end_reason",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "DEATH",
+    "MOVED_OUT_OF_AREA",
+    "EMIGRATED",
+    "ENTITLEMENT_ENDED",
+    "LIST_CHECK_NO_RESPONSE",
+    "DUPLICATE_MERGED",
+    "ENTERED_IN_ERROR",
+    "OTHER"
+   ],
+   "desc": "Why registration with the health system ended, on ENDED periods only: the subset of DP013 deregistration reasons that end it, since a transfer or change of centre never does",
+   "bd": "DEATH, MOVED_OUT_OF_AREA (out of the region) and EMIGRATED are exits; ENTITLEMENT_ENDED and LIST_CHECK_NO_RESPONSE clean lists; DUPLICATE_MERGED and ENTERED_IN_ERROR were never a person; OTHER is national.",
+   "example": "MOVED_OUT_OF_AREA",
+   "syn": "end reason; exit reason"
+  },
+  {
+   "name": "registered_practice_organisation_id",
+   "type": "STRING",
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the primary care centre whose list the person is on in the period, from the latest DP013 gain; null when on no list",
+   "bd": "Gives each centre's list size on any date for capitation, indicators and outreach; people on no list are residents no centre answers for, whom programmes reach directly.",
+   "example": "ORG-000312",
+   "syn": "registered practice; primary care centre"
+  },
+  {
+   "name": "registered_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the named general practitioner in the period where the national scheme lists patients per GP (DP013 practitioner_id); null where the centre holds the list",
+   "bd": "Gives each GP's list size in a named-GP scheme and how long a person has kept the same GP, the continuity measure primary care quality reviews use.",
+   "example": "PR-00031477",
+   "syn": "named GP; list holder"
+  },
+  {
+   "name": "geo_area_id",
+   "type": "STRING",
+   "fk": "DP007.geo_area_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GEO-[0-9]{6}$",
+   "desc": "Public Health Geography and Deprivation Reference (DP007) key of the small area of usual residence in the period, from the geocoded DP010 address; null when not geocoded in the region",
+   "bd": "Places each person for deprivation, catchment and small-area denominators without an address; small areas hold few people, so counts by area follow the small-cell rule.",
+   "example": "GEO-104233",
+   "syn": "small area of residence; residence area"
+  },
+  {
+   "name": "residence_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "RESIDENT",
+    "TEMPORARY_RESIDENT",
+    "NO_REGIONAL_ADDRESS"
+   ],
+   "desc": "Residence in the period: RESIDENT (a geocoded small area in the region), TEMPORARY_RESIDENT (DP013 registration basis for a limited stay) or NO_REGIONAL_ADDRESS (none geocoded in the region)",
+   "bd": "Residence-based rates and the inequality monitor count RESIDENT only; capitation and invitation lists may include temporary residents and people with no regional address, as national rules set.",
+   "example": "RESIDENT",
+   "syn": "residence; resident status"
+  },
+  {
+   "name": "birth_year_month",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "regex": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+   "desc": "Year and month of birth (YYYY-MM) from the DP010 birth date; the full date stays in the Master Patient Index",
+   "bd": "Enough for age bands and age-based denominators without the birth date; with the small area it can still single a person out, so analysts get ages or bands only.",
+   "example": "1958-07",
+   "syn": "birth month; year and month of birth"
+  },
+  {
+   "name": "administrative_gender",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MALE",
+    "FEMALE",
+    "OTHER",
+    "UNKNOWN"
+   ],
+   "desc": "Administrative gender in the period, from DP010 (FHIR AdministrativeGender: MALE, FEMALE, OTHER, UNKNOWN)",
+   "bd": "Splits denominators and coverage by gender as statistics offices publish them; sex-specific screening eligibility applies its own DP240 rule in DP251.",
+   "example": "FEMALE",
+   "syn": "gender; administrative sex"
+  },
+  {
+   "name": "registration_event_id",
+   "type": "STRING",
+   "fk": "DP013.registration_event_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GPR-[0-9]{10}$",
+   "desc": "GP Practice Registration Event (DP013) key of the list change that opened this period; null when a birth, death, address or identity change opened it",
+   "bd": "Traces each period to the list event behind it for a capitation query or list dispute, and shows periods that rest on no list event at all.",
+   "example": "GPR-0002148775",
+   "syn": "list change; registration event"
+  },
+  {
+   "name": "entitlement_verified_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the registration service confirmed the person's entitlement to care at the latest DP013 gain; false while unconfirmed; null for a newborn registered from a birth record",
+   "bd": "People on a list with unconfirmed entitlement are the first a capitation audit challenges and a list check contacts; they still count in denominators.",
+   "example": "true",
+   "syn": "entitlement checked; eligibility confirmed"
+  }
+ ],
+ "measures": [
+  {
+   "name": "registered_person_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct people; a person has one row per period, so filter one date (current_version_flag = true for today) and ACTIVE status."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "registered_population_count",
+   "type": "simple",
+   "measure": "registered_person_count",
+   "filter": "current_version_flag = true AND population_registration_status = 'ACTIVE'",
+   "desc": "People registered with the health system today, each counted once: the denominator of coverage, screening and risk rates and the base of invitation lists."
+  },
+  {
+   "name": "unattached_person_count",
+   "type": "simple",
+   "measure": "registered_person_count",
+   "filter": "current_version_flag = true AND population_registration_status = 'ACTIVE' AND registered_practice_organisation_id IS NULL",
+   "desc": "Registered people on no primary care list today; no centre recalls them, so programmes must reach them directly."
+  },
+  {
+   "name": "unattached_share",
+   "type": "ratio",
+   "numerator": "unattached_person_count",
+   "denominator": "registered_population_count",
+   "desc": "Share of the registered population on no primary care list today, by small area or residence status; the access gap primary care planning tracks."
+  },
+  {
+   "name": "unverified_entitlement_person_count",
+   "type": "simple",
+   "measure": "registered_person_count",
+   "filter": "current_version_flag = true AND population_registration_status = 'ACTIVE' AND entitlement_verified_flag = false",
+   "desc": "People on a list whose entitlement is still unconfirmed today; the list-accuracy check made before capitation is paid."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "registered_population_periods_contiguous",
+   "type": "accuracy",
+   "selector": "patient_id,valid_from,valid_to,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each patient_id has exactly one row with current_version_flag = true and valid_to null, periods never overlap, and each valid_to equals the next period's valid_from; otherwise a person is counted on two lists or on none."
+  },
+  {
+   "id": "registered_population_death_reconciled",
+   "type": "accuracy",
+   "selector": "patient_id,population_registration_status,registration_end_reason,valid_from",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "No current ACTIVE period names a patient whose current DP010 identity is deceased or MERGED or who has a current DP234 death registration, and an ENDED period with reason DEATH starts on the registered date of death; otherwise invitations reach people who have died."
+  }
+ ],
+ "ai_instructions": "Valid-time rows: for today filter current_version_flag = true; for a date D take rows with valid_from <= D and (valid_to IS NULL OR valid_to > D). Count only ACTIVE periods in denominators and never add periods. Ids, the named GP and birth year-month are personal data: answer with counts by centre, area, residence status or gender, suppressing cells below small_cell_threshold (default 10).",
+ "ai_questions": "How many people are registered with each primary care centre today? | How many registered residents are on no primary care list, by residence status? | How many registrations ended in 2026 because the person died, moved out of the region or emigrated?",
+ "ai_synonyms": "Registered Population; Population Register; Health System List; Registered List"
+}

@@ -1,0 +1,353 @@
+{
+ "ref": "DP460",
+ "name": "Parcel Delivery Outcome Prediction",
+ "layer": "gold",
+ "schema_name": "parcel_last_mile",
+ "table": "parcel_delivery_outcome_prediction",
+ "domain": "Parcel, Express and Last Mile",
+ "domain_code": "parcel_last_mile",
+ "subdomain": "Delivery Outcome, Returns and Claims",
+ "capability": "predicted arrival window and failure risk per parcel before the van leaves",
+ "value_stream": "Customer",
+ "owner_team": "sl-parcel",
+ "grain": "One row per doorstep parcel per out-for-delivery day per model version: the predicted arrival window and attempt failure probability issued before the run left, with the day's observed outcome merged after; natural key (parcel_id, delivery_date, model_version)",
+ "description": "Per-parcel prediction, issued before each delivery run leaves, of when the van will reach the parcel's stop and how likely the day's attempt is to fail: an arrival window, a failure probability and flag and the model version, then the actual outcome and attempt time from proof of delivery. Features are parcel, stop, delivery choice and delivery point history as known at issue. Dispatch uses it for that day's delivery only; under GDPR purpose limits it never reaches CVM or marketing.",
+ "business_value": "Without it, failed attempts are found only at the door, each costing a redelivery (about EUR 1.20, use case assumption), when a pickup point or safe-place offer made before the van left could have saved the stop.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P13M",
+ "refresh": "hourly",
+ "consumers": [
+  "last-mile-dispatchers",
+  "parcel-network-managers",
+  "data-scientists",
+  "data-protection-officers"
+ ],
+ "pii_readers": [
+  "last-mile-dispatchers",
+  "parcel-network-managers",
+  "data-scientists"
+ ],
+ "standards": [
+  "Regulation (EU) 2016/679 (GDPR)",
+  "Regulation (EU) 2024/1689 (Artificial Intelligence Act)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived hourly by dbt from the parcel, attempt, run, stop, delivery choice and delivery point products, with the route platform's parcel-to-stop plan and the address validation service's parcel matches as restricted landing-zone inputs)",
+ "taxonomy_lineage": "Parcel and route platform, stop plan, address validation matches -> DP339, DP346, DP347, DP348, DP349, DP350, DP351 -> DP460 -> dispatch stop sequencing and pre-delivery choice offers (no product reads it yet)",
+ "sectors": [
+  "parcel-last-mile"
+ ],
+ "derived": true,
+ "build_schedule": "15 * * * *",
+ "build_desc": "Hourly dbt model on Databricks. Each pass scores the doorstep parcels (DP348 pudo_point_id null) on runs whose stop plan was published since the last pass and that have not left (DP346 actual_start_at null), once per parcel and day, with the production model version. Features as known at issue: the parcel (DP348), its earlier attempts (DP349), the choice in force (DP350), the matched point's latest DP351 profile (the day before) and the route's past stop sequences and service times (DP347). Training rebuilds point history from DP348 and DP349 as at each past date, never from the current profile. Each pass also merges the outcome and time of attempts recorded since.",
+ "consumes": [
+  [
+   "DP348",
+   "Parcels in scope (addressed to a delivery address), with service level, delivery depot, promised date and status as known at issue: parcel features."
+  ],
+  [
+   "DP349",
+   "Earlier attempts on the parcel (attempt number and outcomes) as features, and the day's attempt outcome and time as the observed label."
+  ],
+  [
+   "DP346",
+   "The day's runs: route_date, planned start and departure, which bound the predicted windows and stop scoring once the van has left."
+  ],
+  [
+   "DP347",
+   "Past stops of the route: planned against actual sequence and service minutes, from which the arrival time at each planned stop is predicted."
+  ],
+  [
+   "DP350",
+   "Delivery choice in force at issue (time window, day, safe place or neighbour), a feature only, never passed on."
+  ],
+  [
+   "DP351",
+   "Matched delivery point's type and 90-day parcels and failed attempts from the latest profile before issue; features only, for scoring the day."
+  ]
+ ],
+ "partition_by": [
+  "delivery_date"
+ ],
+ "unique": [
+  "parcel_prediction_id",
+  "parcel_id",
+  "delivery_date",
+  "model_version"
+ ],
+ "columns": [
+  {
+   "name": "parcel_prediction_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^PPR-[0-9]{4}-[0-9]{9}$",
+   "semanticType": "identifier",
+   "desc": "Group surrogate for one prediction for one parcel on one out-for-delivery day: PPR-, the year issued and a nine-digit sequence; minted when the run writes the row",
+   "bd": "Reference dispatch or data science quotes when a flagged parcel or a missed window is queried, so the prediction, its features and its model can be traced.",
+   "example": "PPR-2026-000412771",
+   "syn": "parcel prediction id; delivery prediction key"
+  },
+  {
+   "name": "parcel_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP348.parcel_id",
+   "sens": "internal",
+   "regex": "^PCL-[0-9]{9}$",
+   "semanticType": "identifier",
+   "desc": "Parcel Register (DP348) key of the parcel predicted; only parcels addressed to a delivery address and loaded on a run are scored",
+   "bd": "The parcel the depot acts on: a likely failure can prompt an offer of a pickup point or safe place to the recipient before the van leaves.",
+   "example": "PCL-000412771",
+   "syn": "parcel; parcel key"
+  },
+  {
+   "name": "delivery_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Run date (DP346 route_date) of the out-for-delivery day the prediction is for, the depot's operating day; the partition key",
+   "bd": "The day the prediction is judged on: the attempt made that day is its outcome, and a parcel carried to another day gets a new row.",
+   "example": "2026-12-04",
+   "syn": "run date; out-for-delivery day; delivery day"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Name and version of the delivery outcome model that issued the row; only the production version writes here, challengers are scored offline",
+   "bd": "Ties each prediction to the model in use, so recall and window accuracy are compared release by release and a release that flags worse is rolled back.",
+   "example": "PDO-1.3",
+   "syn": "model release; model version"
+  },
+  {
+   "name": "issued_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the run issued the prediction, after the run's stop plan was published and before the van left; every feature is taken as known at this instant",
+   "bd": "Proves the prediction used nothing from the day's own attempts, so its measured accuracy is honest and a row issued after departure is caught.",
+   "example": "2026-12-04T05:15:00Z",
+   "syn": "prediction time; issue time; as-of time"
+  },
+  {
+   "name": "route_day_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP346.route_day_id",
+   "sens": "internal",
+   "regex": "^RTE-[0-9]{8}-[0-9]{4}$",
+   "semanticType": "identifier",
+   "desc": "Delivery Route Register (DP346) key of the run the parcel is loaded on, from the route platform's stop plan at issue",
+   "bd": "Shows dispatch how many likely failures each van carries before it leaves, so stops can be re-sequenced or parcels moved between runs.",
+   "example": "RTE-20261204-0412",
+   "syn": "run; delivery run; route day"
+  },
+  {
+   "name": "delivery_network_node_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP339.network_node_id",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^NODE-[0-9]{4}$",
+   "semanticType": "identifier",
+   "desc": "Depot responsible for the final delivery (DP348 delivery_network_node_id) and the start depot of the run, from the Parcel Network Node Register",
+   "bd": "Rolls predictions up to the depot whose manager owns its first-attempt target and decides which pickup-point offers to make.",
+   "example": "NODE-0388",
+   "syn": "delivery depot; depot"
+  },
+  {
+   "name": "attempt_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "The first attempt is number 1",
+   "desc": "Attempt the day's delivery would be for the parcel: 1 when the Proof of Delivery Register (DP349) holds no earlier attempt, else one more than its attempts so far",
+   "bd": "Separates first attempts, the success rate the group targets, from redeliveries, which fail for other reasons and already cost a second stop.",
+   "example": "1",
+   "syn": "attempt number; attempt sequence"
+  },
+  {
+   "name": "delivery_point_type_code",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "RESIDENTIAL",
+    "BUSINESS"
+   ],
+   "desc": "Type of the parcel's matched delivery point in the Delivery Point Profile (DP351, the same two values); null when the parcel has no matched point",
+   "bd": "RESIDENTIAL is a private household, BUSINESS a business address that fails on closed hours rather than absence, so accuracy and actions are read for each apart.",
+   "example": "RESIDENTIAL",
+   "syn": "delivery point type; residential or business"
+  },
+  {
+   "name": "parcel_service_level",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SAME_DAY",
+    "NEXT_DAY",
+    "TIME_DEFINITE",
+    "STANDARD",
+    "ECONOMY"
+   ],
+   "desc": "Delivery service bought for the parcel, the Parcel Register (DP348) list, copied at issue",
+   "bd": "SAME_DAY, NEXT_DAY, TIME_DEFINITE, STANDARD and ECONOMY carry different promises, so a likely failure on a time-definite parcel is acted on before one on an economy parcel.",
+   "example": "NEXT_DAY",
+   "syn": "service level; delivery service"
+  },
+  {
+   "name": "predicted_window_start_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start (UTC) of the predicted arrival window at the parcel's stop: arrival predicted from the run's planned start, the stop's planned sequence and the route's past service times, less the half-window",
+   "bd": "The earliest time a recipient can be told to expect the van, or a chosen time window checked against; a window that often misses should not be offered.",
+   "example": "2026-12-04T09:30:00Z",
+   "syn": "predicted window start; ETA window start"
+  },
+  {
+   "name": "predicted_window_end_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "End (UTC) of the predicted arrival window; start and end span the coverage the model version documents around the predicted arrival",
+   "bd": "With the start, the range the actual attempt is checked against: attempts outside it show where stop plans and van timings part.",
+   "example": "2026-12-04T11:00:00Z",
+   "syn": "predicted window end; ETA window end"
+  },
+  {
+   "name": "attempt_failure_probability_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "pii",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "A probability lies between 0 and 100 per cent",
+   "desc": "Model probability, times 100, that the day's attempt does not hand the parcel over (FAILED, REFUSED or REDIRECTED_TO_PICKUP_POINT), from features as known at issue",
+   "bd": "An inference about whether someone will be there, so it is personal data: used only to plan that day's delivery, never to price, refuse or rank recipients.",
+   "example": "37.50",
+   "syn": "failure probability; attempt failure risk"
+  },
+  {
+   "name": "predicted_failure_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "pii",
+   "desc": "True when attempt_failure_probability_pct is at or above the decision threshold of the model version that issued the row",
+   "bd": "Marks the parcels dispatch may act on before the van leaves, such as offering the recipient a pickup point or safe place; it never changes a recipient's terms or price.",
+   "example": "true",
+   "syn": "flagged; likely failure"
+  },
+  {
+   "name": "delivery_outcome_code",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "DELIVERED",
+    "FAILED",
+    "REDIRECTED_TO_PICKUP_POINT",
+    "REFUSED"
+   ],
+   "desc": "Outcome of the attempt made on the parcel on delivery_date, from the Proof of Delivery Register (DP349, the same list), merged after it; null while open or if no attempt was made",
+   "bd": "The observed label the model is judged on: DELIVERED is a handover; FAILED, REFUSED and REDIRECTED_TO_PICKUP_POINT are failures to hand over at the door.",
+   "example": "DELIVERED",
+   "syn": "observed outcome; actual outcome"
+  },
+  {
+   "name": "attempt_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Time (UTC) of the day's attempt from the Proof of Delivery Register (DP349), merged with its outcome; null while open or if no attempt was made that day",
+   "bd": "The observed arrival the predicted window is scored on: the share of attempts inside their window says whether windows can be quoted to recipients.",
+   "example": "2026-12-04T10:12:40Z",
+   "syn": "actual attempt time; arrival at the door"
+  }
+ ],
+ "measures": [
+  {
+   "name": "prediction_count",
+   "agg": "count_distinct",
+   "expr": "parcel_prediction_id",
+   "desc": "Predictions in the selection; one per parcel per out-for-delivery day."
+  },
+  {
+   "name": "predicted_parcel_count",
+   "agg": "count_distinct",
+   "expr": "parcel_id",
+   "desc": "Distinct parcels predicted in the selection; a parcel carried over to another day counts once."
+  },
+  {
+   "name": "mean_failure_probability_pct",
+   "agg": "avg",
+   "expr": "attempt_failure_probability_pct",
+   "desc": "Mean predicted failure probability in per cent; set beside the actual failure share to check calibration, never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "first_attempt_failure_count",
+   "type": "simple",
+   "measure": "prediction_count",
+   "filter": "attempt_number = 1 AND delivery_outcome_code IN ('FAILED', 'REFUSED', 'REDIRECTED_TO_PICKUP_POINT')",
+   "desc": "Predicted first attempts that did not hand the parcel over at the door: the failures the model exists to catch."
+  },
+  {
+   "name": "flagged_first_attempt_failure_count",
+   "type": "simple",
+   "measure": "prediction_count",
+   "filter": "attempt_number = 1 AND predicted_failure_flag = true AND delivery_outcome_code IN ('FAILED', 'REFUSED', 'REDIRECTED_TO_PICKUP_POINT')",
+   "desc": "First-attempt failures the model had flagged before the van left: the failures an offer could have saved."
+  },
+  {
+   "name": "first_attempt_failure_recall",
+   "type": "ratio",
+   "numerator": "flagged_first_attempt_failure_count",
+   "denominator": "first_attempt_failure_count",
+   "desc": "Share of first-attempt failures flagged in advance; compare model versions on it, read with the flagged count to see what the catch costs."
+  },
+  {
+   "name": "flagged_first_attempt_count",
+   "type": "simple",
+   "measure": "prediction_count",
+   "filter": "attempt_number = 1 AND predicted_failure_flag = true",
+   "desc": "First attempts flagged as likely to fail: the depot's workload of pre-delivery offers, and the base of precision with the caught failures."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "prediction_window_issued_before_it_opens",
+   "type": "accuracy",
+   "selector": "issued_at,predicted_window_start_at,predicted_window_end_at",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "error",
+   "description": "issued_at is before predicted_window_start_at, and predicted_window_start_at is before predicted_window_end_at; a window issued after it opened leaks the day's own events."
+  },
+  {
+   "id": "observed_outcome_complete",
+   "type": "accuracy",
+   "selector": "delivery_outcome_code,attempt_at,delivery_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "delivery_outcome_code and attempt_at are both set or both null, and a set attempt_at falls on the run of delivery_date; an outcome without its time cannot score the window."
+  }
+ ],
+ "ai_instructions": "One row per parcel per out-for-delivery day; count predictions, never sum probabilities. Probability and flag infer whether a recipient will be in: personal data, used only to plan that day's delivery, never to price, refuse, rank or profile recipients, never passed to CVM or marketing. Score accuracy only on rows with an outcome. No courier identity is a feature: never use it to rate couriers.",
+ "ai_questions": "How many first attempts on tomorrow's runs from depot NODE-0388 are flagged as likely to fail? | What share of last week's failed first attempts had been flagged before the van left, by model version? | What share of attempts on 4 December 2026 fell inside their predicted window, residential against business?",
+ "ai_synonyms": "Delivery Outcome Prediction; First-Attempt Failure Prediction; Predicted Delivery Window; Parcel Failure Risk"
+}

@@ -1,0 +1,272 @@
+{
+ "ref": "DP035",
+ "name": "Appointment Change Events",
+ "layer": "bronze",
+ "schema_name": "access",
+ "table": "appointment_change_events",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Booking and Clinic Scheduling",
+ "capability": "every booking, move and cancellation of a patient appointment, as it happens",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per booking, reschedule, modification, cancellation or no-show event emitted by the scheduling system, in the order the system recorded it",
+ "description": "Event log of every change made to a booked appointment in the scheduling system: booking, reschedule, modification, cancellation and no-show, one row per change as emitted (HL7 v2 SIU, mapped to FHIR R5 Appointment states). Each event holds the appointment and patient it changes, the start time before and after, who initiated it, the channel, the notice given and a coded reason. Missed-appointment models and cancellation reports read it. Events are append-only; current state is in DP026.",
+ "business_value": "Without it a late cancellation and a patient moved three times look like a clean booking: nobody sees who cancels, how late or how often, so freed slots go unrefilled and missed-appointment models learn from the wrong pattern.",
+ "criticality": "medium",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "patient-administration",
+  "capacity-planners",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "patient-administration"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Appointment",
+  "Regulation (EU) 2016/679 (GDPR) Article 9",
+  "HL7 Version 2 SIU scheduling messages (S12 to S24 and S26)"
+ ],
+ "topic": "health.scheduling.appointment-change.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Scheduling system booking and change events (streaming over Redpanda, from the HL7 v2 SIU scheduling feed)",
+ "taxonomy_lineage": "Scheduling systems -> DP035 -> no downstream product yet; also read by DP062",
+ "sectors": [
+  "outpatient",
+  "hospitals",
+  "primary-care"
+ ],
+ "columns": [
+  {
+   "name": "scheduling_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SE-[0-9]{12}$",
+   "desc": "Key of one scheduling event, minted by the scheduling system when the change is emitted (HL7 v2 SIU message control id); never reused",
+   "bd": "Lets each change be counted once even when a feed resends it, so cancellation and no-show counts match the clinic's own book.",
+   "example": "SE-202611040001",
+   "syn": "scheduling event; change event id; event id"
+  },
+  {
+   "name": "appointment_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP026.appointment_id",
+   "regex": "^AP-[0-9]{11}$",
+   "desc": "Appointment Register (DP026) key of the appointment changed (FHIR Appointment.id; HL7 v2 SCH-2 filler appointment id)",
+   "bd": "Ties every change to its booking, so a reschedule reads as one appointment moved rather than a new booking, and a cancellation as a slot to refill.",
+   "example": "AP-20261104882",
+   "syn": "appointment; booking id; appointment key"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "fk": "DP010.patient_id",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient whose appointment changed (FHIR Appointment.participant, patient actor)",
+   "bd": "Counts how many people cancel or miss, and how often, for missed-appointment prediction; follow DP010 merges to the survivor before counting people.",
+   "example": "PT-0004823117",
+   "syn": "patient; booked patient"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP001.location_id",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the clinic or room the appointment is booked into (FHIR Appointment location)",
+   "bd": "Puts each change on the clinic that lost or moved the slot, so cancellation and missed-appointment rates are compared where they occur.",
+   "example": "LOC-0034107",
+   "syn": "clinic; clinic location"
+  },
+  {
+   "name": "scheduling_event_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BOOKED",
+    "RESCHEDULED",
+    "MODIFIED",
+    "CANCELLED",
+    "NOSHOW"
+   ],
+   "desc": "Kind of change: BOOKED (HL7 v2 SIU S12), RESCHEDULED (S13), MODIFIED (S14), CANCELLED (S15) or NOSHOW (S26, the patient did not attend)",
+   "bd": "Separates a new booking from a move and a cancellation, which funders and planners count apart; a NOSHOW is the event the missed-appointment model learns from.",
+   "example": "CANCELLED",
+   "syn": "change type; scheduling event type"
+  },
+  {
+   "name": "event_occurred_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the change took effect in the scheduling system",
+   "bd": "Dates the change for notice periods and cancellation lead times, and orders changes made on the same day.",
+   "example": "2026-11-04T10:12:08Z",
+   "syn": "change time; event time"
+  },
+  {
+   "name": "event_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day of event_occurred_at; the as-of date of the event and the partition key",
+   "bd": "Counts changes by the clinic's own calendar day, so a change at 23:30 is not moved onto the next day by the UTC clock.",
+   "example": "2026-11-04",
+   "syn": "event day; change date"
+  },
+  {
+   "name": "previous_start_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Scheduled start (UTC) before this change; null for a BOOKED event",
+   "bd": "With new_start_at it shows how far a reschedule moved the patient, the basis of the wait-impact view.",
+   "example": "2026-11-04T09:30:00Z",
+   "syn": "earlier start; original start"
+  },
+  {
+   "name": "new_start_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Scheduled start (UTC) after this change; null for CANCELLED and NOSHOW events",
+   "bd": "The new time the patient was given; a move to a later date lengthens the wait, which the access team reports.",
+   "example": "2026-11-18T14:00:00Z",
+   "syn": "new appointment time; rebooked start"
+  },
+  {
+   "name": "initiated_by",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PATIENT",
+    "PROVIDER",
+    "SYSTEM"
+   ],
+   "desc": "Who made the change: PATIENT (by phone, portal or app), PROVIDER (the clinic or a staff member) or SYSTEM (an automated rule, such as a released slot)",
+   "bd": "Patient-initiated and provider-initiated cancellations need different fixes: the first is a demand signal, the second a capacity failure.",
+   "example": "PATIENT",
+   "syn": "initiator; changed by"
+  },
+  {
+   "name": "change_reason_code",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Local reason code for the change from the scheduling system's reason list; a code for the reason, never a diagnosis",
+   "bd": "Separates a patient's work conflict from a clinic cancellation, the explanation that missed-appointment models and backfill rules need.",
+   "example": "PATIENT_REQUEST",
+   "syn": "cancellation reason; change reason"
+  },
+  {
+   "name": "notice_hours",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Whole hours from event_occurred_at to the scheduled start before the change; negative when the change came after the start, as a NOSHOW does",
+   "bd": "Notice decides whether a freed slot can be refilled: a short-notice cancellation is a slot most clinics cannot fill that day.",
+   "example": "48",
+   "syn": "notice; lead hours"
+  },
+  {
+   "name": "change_channel",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PHONE",
+    "PORTAL",
+    "APP",
+    "LETTER",
+    "STAFF"
+   ],
+   "desc": "Route the change came in by: PHONE, PORTAL (patient web), APP, LETTER or STAFF (a clinic member made the change in the scheduling system)",
+   "bd": "Shows where self-service effort pays: changes made on the portal or app need no staff time, phone and letter changes do.",
+   "example": "PORTAL",
+   "syn": "change route; booking route"
+  },
+  {
+   "name": "actor_role",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "desc": "Role of the staff member who made a PROVIDER change, for example RECEPTIONIST or CLINICIAN; null for patient and system changes; never the staff member's identity",
+   "bd": "Shows whether clinicians or the front desk cancel slots, which points at the right fix; the person stays in the workforce products.",
+   "example": "RECEPTIONIST",
+   "syn": "staff role; actor role"
+  }
+ ],
+ "partition_by": [
+  "event_date"
+ ],
+ "measures": [
+  {
+   "name": "event_count",
+   "agg": "count_distinct",
+   "expr": "scheduling_event_id",
+   "desc": "Count of distinct scheduling events; the feed is append-only, so every row counts once."
+  },
+  {
+   "name": "affected_appointment_count",
+   "agg": "count_distinct",
+   "expr": "appointment_id",
+   "desc": "Distinct appointments with at least one change in the filter; an appointment moved twice counts once here and twice in event_count."
+  },
+  {
+   "name": "notice_hours_median",
+   "agg": "median",
+   "expr": "notice_hours",
+   "desc": "Median whole hours of notice over the events in the filter; never averaged, since a few long lead bookings skew a mean."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "cancellation_event_count",
+   "type": "simple",
+   "measure": "event_count",
+   "filter": "scheduling_event_type = 'CANCELLED'",
+   "desc": "Cancellations by the patient, the clinic or the system; each one is a slot to refill and the numerator of the cancellation share."
+  },
+  {
+   "name": "no_show_event_count",
+   "type": "simple",
+   "measure": "event_count",
+   "filter": "scheduling_event_type = 'NOSHOW'",
+   "desc": "Missed appointments recorded as NOSHOW events; the label the missed-appointment model learns from."
+  },
+  {
+   "name": "cancellation_notice_median_hours",
+   "type": "simple",
+   "measure": "notice_hours_median",
+   "filter": "scheduling_event_type = 'CANCELLED'",
+   "desc": "Median hours of notice given for cancellations; short notice means a slot that is hard to refill."
+  },
+  {
+   "name": "cancellation_share",
+   "type": "ratio",
+   "numerator": "cancellation_event_count",
+   "denominator": "event_count",
+   "desc": "Share of all scheduling events that are cancellations, by location, channel and month; the cancellation indicator."
+  }
+ ],
+ "ai_instructions": "Append-only events: one row per change, so count distinct scheduling_event_id for change volumes and use DP026 for the current state of an appointment. Filter by event_date for a period. patient_id is personal data: answer with counts by scheduling_event_type, change_channel, initiated_by and location, suppressing cells below 10.",
+ "ai_questions": "How many appointments were cancelled in October 2026, by channel and by who initiated the change? | What was the median hours of notice given for outpatient cancellations in the last 90 days, by location? | How many appointment moves in September 2026 were initiated by the patient rather than the clinic?",
+ "ai_synonyms": "Appointment Change Log; Booking Change Events; Scheduling Event Stream"
+}

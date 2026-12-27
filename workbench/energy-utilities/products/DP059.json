@@ -1,0 +1,284 @@
+{
+ "ref": "DP059",
+ "name": "Validated Interval Reads",
+ "layer": "silver",
+ "schema_name": "metering",
+ "table": "validated_interval_reads",
+ "domain": "Metering and Meter Data",
+ "domain_code": "metering",
+ "subdomain": "Validated time series",
+ "capability": "validated, versioned interval consumption series for billing and settlement",
+ "value_stream": "Meter to Settlement",
+ "owner_team": "eu-metering",
+ "grain": "One row per metering point, reading type, interval and data version (each re-validation adds a version).",
+ "description": "Validated time series of metered energy and volume: one row per metering point, reading type, interval and data version, holding the quantity after multiplier and unit conversion, its reading quality, any estimation method and whether it is the current version. Raw head-end reads are validated, estimated where missing and re-versioned when corrected. It is the book of record that billing, settlement, data access and energy-sharing read. It is built daily from raw interval reads, meter installations and code lists.",
+ "business_value": "Without one versioned, quality-flagged series, bills, settlement and energy-sharing allocations are computed from different copies of the same meter data, and a corrected read silently changes an invoice already issued.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "metering-data-analysts",
+  "vee-engineers",
+  "network-regulatory-reporting",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "metering-data-analysts",
+  "vee-engineers"
+ ],
+ "standards": [
+  "IEC 61968-9 (IntervalBlock and ReadingQuality)",
+  "IEC 62056-6-1 (OBIS)",
+  "Directive (EU) 2019/944 Article 20 (smart metering functions)",
+  "Implementing Regulation (EU) 2023/1162"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from AMI raw reads, meter installations and validation rules)",
+ "taxonomy_lineage": "DP042, DP050, DP007, DP041 -> DP059 -> DP030, DP034, DP039, DP053, DP057, DP060, DP063",
+ "derived": true,
+ "build_schedule": "30 2 * * *",
+ "build_desc": "Daily dbt model that validates raw interval reads: applies multipliers and unit conversion, estimates gaps by the chosen method, writes a new version for every correction and sets the current-version flag.",
+ "consumes": [
+  [
+   "DP050",
+   "Meter installation periods and multipliers that conversion applies to raw values before validation."
+  ],
+  [
+   "DP007",
+   "Metering code lists that name the reading type, unit and quality codes recorded on each row."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "validated_interval_read_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate identifier of one data version of a validated interval value",
+   "bd": "Identifies the exact data version billing or settlement used, so a bill or settlement run can be reproduced after the series is later re-validated.",
+   "example": "VIR-20261118-0645-000042-v2",
+   "syn": "interval version id; validated read id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "metering_point_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP041.metering_point_id",
+   "sens": "internal",
+   "desc": "Metering point (Metering Point Register, DP041) the interval value belongs to",
+   "bd": "Ties consumption to the supply point it is billed and settled against. It is the key that joins the series to supply periods and to the switching history.",
+   "example": "EU-MP-871234567890123456",
+   "syn": "metering point; EAN; accounting point",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "reading_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "OBIS code of the channel the value measures (READING_TYPE list in Metering Code Lists, DP007), as on the raw read: 1-0:1.8.0 active import or 1-0:2.8.0 active export",
+   "bd": "Separates imported from exported energy and active from reactive, so energy fed back to the grid is never billed as consumption.",
+   "example": "1-0:1.8.0",
+   "syn": "reading type; OBIS code; channel"
+  },
+  {
+   "name": "interval_start_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start in UTC of the metered interval",
+   "bd": "Places the value on the settlement time grid and in the time of day that time-of-use tariffs and peak analysis use.",
+   "example": "2026-11-18T06:45:00Z",
+   "syn": "period start; interval start"
+  },
+  {
+   "name": "interval_end_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "End in UTC of the metered interval, aligned to the meter's interval length, normally 15 minutes",
+   "bd": "Closes the interval so that adjacent intervals never overlap or leave gaps. Billing and settlement sum intervals on these boundaries.",
+   "example": "2026-11-18T07:00:00Z",
+   "syn": "period end; interval end"
+  },
+  {
+   "name": "interval_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date in UTC of the interval start",
+   "bd": "The day the value counts toward daily consumption. It is the partition key and the cut for daily settlement and billing reports.",
+   "example": "2026-11-18",
+   "syn": "as of date; consumption day"
+  },
+  {
+   "name": "quantity",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "pii",
+   "desc": "Validated energy or volume for the interval after multiplier and unit conversion, in unit_of_measure",
+   "bd": "The figure that is billed and settled: what a supplier charges for and what network charges are based on. It must be the validated value, never the raw head-end read.",
+   "example": "0.412",
+   "syn": "validated volume; consumption"
+  },
+  {
+   "name": "unit_of_measure",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "KWH",
+    "KVARH",
+    "M3",
+    "MWH",
+    "GJ"
+   ],
+   "sens": "none",
+   "desc": "Unit the quantity is expressed in: kWh, kvarh, cubic metres, MWh or GJ",
+   "bd": "Stops volumes in different units being added together. Totals are taken within one unit only, and energy and gas volumes are never combined.",
+   "example": "KWH",
+   "syn": "unit; measure unit"
+  },
+  {
+   "name": "reading_quality_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Quality of the value (READING_QUALITY list in Metering Code Lists, DP007): actual, customer read, estimated, edited or missing, as the validation records it",
+   "bd": "Tells billing and analytics which values were measured and which were produced by a rule, so estimated volumes can be disclosed and tested separately.",
+   "example": "ACTUAL",
+   "syn": "quality flag; read quality",
+   "enum": [
+    "ACTUAL",
+    "CUSTOMER_READ",
+    "ESTIMATED",
+    "EDITED",
+    "MISSING"
+   ]
+  },
+  {
+   "name": "vee_estimation_method",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "LINEAR",
+    "PROFILE",
+    "HISTORY",
+    "REGISTER_SPLIT",
+    "MANUAL"
+   ],
+   "sens": "internal",
+   "desc": "Method used to produce an estimated value; empty for measured values",
+   "bd": "Shows how the estimate was made, so a complaint about an estimated bill can be checked against the method used, and a poor method can be corrected.",
+   "example": "PROFILE",
+   "syn": "estimation basis; substitution method"
+  },
+  {
+   "name": "version_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Data version of this value for its point, interval and reading type; a higher number supersedes a lower one",
+   "bd": "Shows how many times a value was re-validated, and which version is latest. It is the basis for explaining what changed when a bill or settlement figure moved.",
+   "example": "2",
+   "syn": "version; revision number"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when this is the latest version of the interval value",
+   "bd": "Keeps superseded versions out of totals. Billing and dashboards use current rows, and audits read all versions.",
+   "example": "true",
+   "syn": "latest version flag; is current"
+  },
+  {
+   "name": "data_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "PROVISIONAL",
+    "VALIDATED",
+    "FINAL"
+   ],
+   "sens": "internal",
+   "desc": "Settlement status of this version: provisional, validated or final",
+   "bd": "Says whether a value can still change. Provisional values may be replaced at the next run, while final ones are the figures settlement is closed on.",
+   "example": "VALIDATED",
+   "syn": "settlement status; validation status"
+  },
+  {
+   "name": "source_raw_read_id",
+   "type": "STRING",
+   "fk": "DP042.raw_interval_read_id",
+   "sens": "internal",
+   "desc": "Raw head-end read this version was produced from; empty when the value was estimated",
+   "bd": "Links a measured value back to the read as received, so the validation can be audited against the original head-end data.",
+   "example": "HE-1118-0b7f2c4e9a",
+   "syn": "raw read; source read",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "validated_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time in UTC this version was produced by validation",
+   "bd": "Dates each correction, so you can see which figure was current when a bill was issued, and whether a later change came after a settlement run had closed.",
+   "example": "2026-11-19T02:41:00Z",
+   "syn": "validation time; version time"
+  }
+ ],
+ "partition_by": [
+  "interval_date"
+ ],
+ "measures": [
+  {
+   "name": "quantity",
+   "agg": "sum",
+   "expr": "quantity",
+   "desc": "Validated volume summed over the selected intervals; sum within one unit_of_measure only."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "validated_kwh",
+   "measure": "quantity",
+   "filter": "current_version_flag = true AND unit_of_measure = 'KWH'",
+   "desc": "Current validated energy in kWh for the selected points and dates, the basis of billed and settled consumption.",
+   "type": "simple"
+  },
+  {
+   "name": "estimated_interval_kwh",
+   "measure": "quantity",
+   "filter": "current_version_flag = true AND unit_of_measure = 'KWH' AND reading_quality_code = 'ESTIMATED'",
+   "desc": "Current energy in kWh that rests on an estimate rather than a measured value.",
+   "type": "simple"
+  },
+  {
+   "name": "estimated_interval_share",
+   "type": "ratio",
+   "numerator": "estimated_interval_kwh",
+   "denominator": "validated_kwh",
+   "desc": "Share of current kWh that is estimated; a high share means weak metering evidence for that group of points."
+  }
+ ],
+ "ai_instructions": "One row per metering point, reading type, interval and data version. Filter on current_version_flag = true before any total, or each re-validated interval is counted again. Sum only within one unit_of_measure, and treat estimated rows as estimates when reporting consumption. Quantities are personal consumption data: report them per point or customer only to authorised parties.",
+ "ai_questions": "What validated kWh did a metering point consume on a given day in its current version? | What share of a grid area's current kWh in a month is estimated rather than measured? | How did the validated quantity for an interval change between its first and latest data versions?",
+ "ai_synonyms": "Validated Meter Data; Interval Consumption; Validated Load Profile Data; Settlement Quality Interval Data",
+ "sectors": [
+  "distribution",
+  "heat",
+  "water"
+ ]
+}

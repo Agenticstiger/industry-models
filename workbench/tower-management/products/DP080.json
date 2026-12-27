@@ -1,0 +1,321 @@
+{
+ "ref": "DP080",
+ "name": "Power Asset Health Telemetry",
+ "layer": "bronze",
+ "schema_name": "iot",
+ "table": "power_asset_health_telemetry",
+ "domain": "Operations and AI Uptime",
+ "domain_code": "ops",
+ "subdomain": "Remote Monitoring",
+ "capability": "health telemetry of site batteries, rectifiers and generators",
+ "value_stream": "Uptime and Service Assurance",
+ "owner_team": "tm-network-operations",
+ "grain": "One row per monitored battery bank, rectifier plant or diesel generator per reading interval, holding DC voltage and current, temperature, state of charge and health, failed modules and engine hours.",
+ "description": "Interval health telemetry from the controllers of every monitored battery bank, rectifier plant and diesel generator: DC voltage and current, battery temperature, state of charge and health, failed rectifier modules, engine hours and coolant temperature, with a quality grade, streamed over Redpanda and keyed to the reporting device and the power asset. It feeds the Battery Health Register (DP068), holds the health features failure prediction needs, and shows which power assets report at all.",
+ "business_value": "Batteries and generators fail on age, temperature and load rather than on the PM calendar; without health readings failure risk is scored blind, batteries are swapped early or late, and a weak VRLA string is found only when the site goes dark at the next mains failure.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P3Y",
+ "refresh": "streaming",
+ "consumers": [
+  "noc-operators",
+  "reliability-engineers",
+  "energy-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "ETSI ES 202 336 parts 2, 5 and 11 (DC power, diesel generator and battery monitoring)",
+  "IEEE 1491 battery monitoring",
+  "SAE J1939 engine data"
+ ],
+ "topic": "towerco.iot.power-asset-health.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "DC power, battery and generator controllers via the remote monitoring system (telemetry over Redpanda)",
+ "taxonomy_lineage": "Power controllers -> DP080 -> DP068",
+ "columns": [
+  {
+   "name": "telemetry_reading_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of one health reading of one power asset at one interval end",
+   "bd": "Deduplication key for the stream: controllers resend readings after a comms outage, so each reading must land only once in health trends and model features.",
+   "example": "PAH-DEV-IE-00042-DCP01-20261118T2215Z",
+   "syn": "reading id; telemetry id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "device_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP079.device_id",
+   "sens": "internal",
+   "desc": "Controller or monitor in the Site Device Register (DP079) that produced the reading",
+   "bd": "Separates a sick asset from a sick sensor: readings from a device marked FAULTY are treated with caution, and a silent device explains missing intervals.",
+   "example": "DEV-IE-00042-DCP01",
+   "syn": "reporting device; controller id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site (DP001) of the monitored power asset",
+   "bd": "Ties the asset's health to the site's tenants, grid class and climate, so the dispatch priority of a failing battery reflects what goes dark if it fails.",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "power_asset_id",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Power Inventory (DP003) key of the monitored asset as mapped on the device at install; a plain attribute, since DP003 is a silver product",
+   "bd": "Lands each reading on the generator, battery bank or rectifier plant it describes, the join that Battery Health (DP068) and Predictive Maintenance (DP015) features are built on.",
+   "example": "PA-IE-00042-BAT1",
+   "syn": "monitored asset; power asset"
+  },
+  {
+   "name": "asset_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "BATTERY_BANK",
+    "RECTIFIER",
+    "DIESEL_GENERATOR"
+   ],
+   "desc": "Type of power asset the reading describes, using the Power Inventory (DP003) asset_type codes: battery bank, rectifier plant or diesel generator",
+   "bd": "Decides which measurements a row carries and how to read them; health values are compared within one asset type and never averaged across types.",
+   "example": "BATTERY_BANK",
+   "syn": "asset category"
+  },
+  {
+   "name": "reading_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "End timestamp (UTC) of the reading interval, as stamped by the controller",
+   "bd": "Orders readings into trends, such as battery temperature through a cooling fault or voltage through a mains failure, and aligns them with Site Alarms (DP012) for the same minutes.",
+   "example": "2026-11-18T22:15:00Z",
+   "syn": "reading time; interval end"
+  },
+  {
+   "name": "reading_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "sens": "none",
+   "desc": "Calendar date of the reading interval; the streaming partition key",
+   "bd": "Day a reading counts in for daily health roll-ups and the first filter on queries, since the stream is stored by it.",
+   "example": "2026-11-18",
+   "syn": "as of date; reading day"
+  },
+  {
+   "name": "dc_voltage_v",
+   "type": "DECIMAL(6,2)",
+   "sens": "none",
+   "range": ">= 0",
+   "range_msg": "DC voltage is recorded as a magnitude, zero or positive",
+   "desc": "DC voltage magnitude in volts at the battery string or rectifier output bus; about 53.5 V on float for a -48 V telecom system",
+   "bd": "Falling float voltage flags charging faults or weak cells, and the voltage on discharge shows how close a site runs to its low-voltage disconnect.",
+   "example": "49.80",
+   "syn": "DC voltage; bus voltage"
+  },
+  {
+   "name": "dc_current_a",
+   "type": "DECIMAL(8,2)",
+   "sens": "none",
+   "desc": "DC current in amperes: on battery rows positive when discharging and negative when charging; on rectifier rows the output current to the load",
+   "bd": "Shows when a site runs on batteries and how hard, which with duration gives depth of discharge, the main wear on a battery after high cabinet temperature from a cooling fault.",
+   "example": "38.40",
+   "syn": "DC current; battery current"
+  },
+  {
+   "name": "battery_temperature_c",
+   "type": "DECIMAL(5,2)",
+   "sens": "none",
+   "range": ">= -40 AND <= 100",
+   "range_msg": "Battery temperature outside -40 to 100 degrees Celsius is a sensor fault",
+   "desc": "Battery string or cell temperature in degrees Celsius from the battery monitor or BMS; null on other asset types",
+   "bd": "A main battery ageing driver: VRLA life roughly halves for every 8 degrees Celsius above 25, so sustained high readings steer replacement timing and cooling fixes.",
+   "example": "22.50",
+   "syn": "battery temperature; cell temperature"
+  },
+  {
+   "name": "state_of_charge_pct",
+   "type": "DECIMAL(5,2)",
+   "sens": "none",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "State of charge must be between 0 and 100 percent",
+   "desc": "Battery state of charge in percent of full capacity, from the BMS or estimated by the monitor; null on other asset types",
+   "bd": "Reserve left during a mains failure: with the discharge current it tells the NOC how long the site holds before it drops, and deep discharges shorten battery life.",
+   "example": "86.00",
+   "syn": "SoC; charge level"
+  },
+  {
+   "name": "state_of_health_pct",
+   "type": "DECIMAL(5,2)",
+   "sens": "none",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "State of health must be between 0 and 100 percent",
+   "desc": "Battery state of health in percent of rated capacity as reported by the BMS or estimated by the monitor, capped at 100; null where not measured",
+   "bd": "Capacity left against design: below the replacement threshold the bank no longer covers its designed autonomy, and the trend feeds the Battery Health Register (DP068).",
+   "example": "83.90",
+   "syn": "SoH; battery health"
+  },
+  {
+   "name": "rectifier_modules_failed",
+   "type": "INTEGER",
+   "sens": "none",
+   "range": ">= 0",
+   "range_msg": "Failed module count must be zero or positive",
+   "desc": "Rectifier modules in alarm or delivering no output in the plant at the reading; null on other asset types",
+   "bd": "Loss of redundancy before loss of service: each failed module erodes the N+1 margin, and failed modules under high load call for a visit before an outage does.",
+   "example": "1",
+   "syn": "failed modules; rectifier faults"
+  },
+  {
+   "name": "genset_run_hours",
+   "type": "DECIMAL(10,1)",
+   "sens": "none",
+   "range": ">= 0",
+   "range_msg": "Engine hours must be zero or positive",
+   "desc": "Cumulative engine running hours from the generator controller's hour counter at the reading; null on other asset types",
+   "bd": "Drives service intervals and overhaul timing, and its growth between readings is checked against fuel burn and run sessions to expose counter tampering or fuel theft.",
+   "example": "826.1",
+   "syn": "engine hours; hour meter"
+  },
+  {
+   "name": "genset_coolant_temp_c",
+   "type": "DECIMAL(5,1)",
+   "sens": "none",
+   "range": ">= -40 AND <= 150",
+   "range_msg": "Coolant temperature outside -40 to 150 degrees Celsius is a sensor fault",
+   "desc": "Engine coolant temperature in degrees Celsius from the generator controller while the engine runs; null on other asset types",
+   "bd": "Rising coolant temperature at normal load points to a blocked or corroded radiator, low coolant or fan faults, the usual causes of an overheating shutdown.",
+   "example": "88.0",
+   "syn": "coolant temperature; engine temperature"
+  },
+  {
+   "name": "reading_quality",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "GOOD",
+    "ESTIMATED",
+    "SUSPECT",
+    "MISSING"
+   ],
+   "desc": "Quality grade the collection layer assigns to the reading; MISSING marks an expected interval that never arrived",
+   "bd": "Keeps bad data out of models and alerts: only GOOD readings train failure models, while the share of MISSING intervals per device measures telemetry health for monitoring coverage.",
+   "example": "GOOD",
+   "syn": "data quality flag"
+  }
+ ],
+ "partition_by": [
+  "reading_date"
+ ],
+ "measures": [
+  {
+   "name": "reading_count",
+   "agg": "count_distinct",
+   "expr": "telemetry_reading_id",
+   "desc": "Count of distinct health readings in the selection."
+  },
+  {
+   "name": "max_battery_temperature_c",
+   "agg": "max",
+   "expr": "battery_temperature_c",
+   "desc": "Highest battery temperature in degrees Celsius across the selected readings."
+  },
+  {
+   "name": "avg_battery_temperature_c",
+   "agg": "avg",
+   "expr": "battery_temperature_c",
+   "desc": "Average battery temperature in degrees Celsius across the selected readings."
+  },
+  {
+   "name": "min_state_of_charge_pct",
+   "agg": "min",
+   "expr": "state_of_charge_pct",
+   "desc": "Lowest battery state of charge in percent across the selected readings."
+  },
+  {
+   "name": "max_rectifier_modules_failed",
+   "agg": "max",
+   "expr": "rectifier_modules_failed",
+   "desc": "Largest number of failed rectifier modules seen in the selected readings."
+  },
+  {
+   "name": "max_genset_coolant_temp_c",
+   "agg": "max",
+   "expr": "genset_coolant_temp_c",
+   "desc": "Highest engine coolant temperature in degrees Celsius across the selected readings."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "good_reading_count",
+   "type": "simple",
+   "measure": "reading_count",
+   "filter": "reading_quality = 'GOOD'",
+   "desc": "Readings graded GOOD; the numerator of telemetry health."
+  },
+  {
+   "name": "good_reading_share",
+   "type": "ratio",
+   "numerator": "good_reading_count",
+   "denominator": "reading_count",
+   "desc": "Share of expected power-asset readings that arrived GOOD; the telemetry-health figure for remote monitoring coverage."
+  },
+  {
+   "name": "peak_battery_temperature_c",
+   "type": "simple",
+   "measure": "max_battery_temperature_c",
+   "filter": "asset_type = 'BATTERY_BANK' AND reading_quality = 'GOOD'",
+   "desc": "Highest valid battery temperature in the window; the temperature signal behind battery replacement and cooling work."
+  },
+  {
+   "name": "lowest_battery_charge_pct",
+   "type": "simple",
+   "measure": "min_state_of_charge_pct",
+   "filter": "asset_type = 'BATTERY_BANK' AND reading_quality = 'GOOD'",
+   "desc": "Lowest valid battery state of charge in the window; how close sites came to dropping during mains failures."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "power_asset_health_telemetry_type_columns",
+   "type": "valid_values",
+   "selector": "asset_type,battery_temperature_c,state_of_charge_pct,state_of_health_pct,rectifier_modules_failed,genset_run_hours,genset_coolant_temp_c",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Only the measurements of the row's asset_type are filled: battery temperature, charge and health on BATTERY_BANK rows, failed modules on RECTIFIER rows, engine hours and coolant temperature on DIESEL_GENERATOR rows."
+  },
+  {
+   "id": "power_asset_health_telemetry_run_hours_monotonic",
+   "type": "anomaly_detection",
+   "selector": "power_asset_id,reading_ts,genset_run_hours",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "genset_run_hours must not fall between consecutive readings of the same power_asset_id; a fall means a controller reset, a replacement or tampering, and the readings are flagged for review."
+  }
+ ],
+ "ai_instructions": "Reading stream: filter asset_type first, since each type fills different columns, and use only reading_quality = 'GOOD' for health trends and model features. Values are point readings or counters: take avg, min or max over a window, never sum them. genset_run_hours is a running counter, so use differences between readings, not totals.",
+ "ai_questions": "Which battery banks averaged above 35 degrees Celsius last week, and at which sites? | Which rectifier plants reported failed modules in the last 24 hours? | What share of expected power-asset readings arrived GOOD for each reporting device yesterday?",
+ "ai_synonyms": "Power Telemetry; Battery and Generator Health Readings; DC Plant Telemetry; Power Asset Monitoring Data",
+ "sectors": [
+  "macro-towers",
+  "energy-services"
+ ]
+}

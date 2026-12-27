@@ -1,0 +1,332 @@
+{
+ "ref": "DP068",
+ "name": "Battery Health Register",
+ "layer": "silver",
+ "schema_name": "energy",
+ "table": "battery_health_register",
+ "domain": "Energy and Fuel Logistics",
+ "domain_code": "energy",
+ "subdomain": "Site Power",
+ "capability": "measured battery bank health, cycling, autonomy and presence tracking",
+ "value_stream": "Energy Cost and Carbon Management",
+ "owner_team": "tm-energy-operations",
+ "grain": "One row per battery bank per day, holding its measured state of health and how it was obtained, cycling, deepest discharge, peak temperature, estimated remaining autonomy and presence.",
+ "description": "Daily health record for every battery bank: measured state of health and its source (BMS, battery monitor, discharge test or estimate), energy discharged, full-cycle equivalents, deepest discharge, peak temperature, estimated autonomy against design, months to the replacement threshold and a presence check against theft. Built daily on Databricks from power-asset telemetry, meters, alarms, Power Inventory and the model catalogue, it puts measured autonomy in place of design autonomy for outage and lithium planning.",
+ "business_value": "Autonomy is a design figure today, so degraded or stolen banks surface only when a grid outage turns into a dark site and an SLA penalty, and the lead-acid to lithium swap is planned on age rather than measured condition.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "energy-managers",
+  "field-service-managers",
+  "site-engineers",
+  "ai-agents"
+ ],
+ "standards": [
+  "ETSI ES 202 336-11",
+  "IEC 60896-21/22 (VRLA)",
+  "IEC 62620 (lithium, industrial)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP003, DP009, DP012, DP024, DP080 -> DP068 -> DP076",
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that rolls the previous day's power-asset telemetry (DP080) up per battery bank: latest state of health and its source, energy discharged, full-cycle equivalents, deepest discharge and peak temperature; it estimates autonomy at the day's DC load and months to the replacement threshold, flags BATTERY_LOW discharges (DP012) and infers presence from telemetry gaps and intrusion alarms.",
+ "consumes": [
+  [
+   "DP003",
+   "Battery bank identity, registered model, commissioning date and design autonomy that measured health is compared with."
+  ],
+  [
+   "DP009",
+   "Site battery discharge and load per interval, the cross-check for bank energy and the load autonomy is estimated at."
+  ],
+  [
+   "DP012",
+   "BATTERY_LOW, door and intrusion alarms that mark deep discharges and corroborate a missing bank."
+  ],
+  [
+   "DP080",
+   "BMS and battery-monitor readings of state of health, state of charge, voltage, current and temperature per bank."
+  ],
+  [
+   "DP024",
+   "Battery model entries matched on DP003's manufacturer and model_code, for the chemistry of each bank."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "battery_health_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of the bank-day health record, built from the battery bank's power_asset_id and the health date",
+   "bd": "Reference that replacement orders, warranty claims and theft cases cite, so a decision on a bank traces to the measured health and telemetry of one specific day.",
+   "example": "BH-PA-IE-00042-BAT1-20261101",
+   "syn": "health record id; battery day id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "power_asset_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP003.power_asset_id",
+   "sens": "internal",
+   "desc": "Battery bank in Power Inventory (DP003) the record describes",
+   "bd": "Pins health, cycling and presence on one bank below site level, so replacement, warranty and theft follow-up are judged per bank where a site has several strings or tenant banks.",
+   "example": "PA-IE-00042-BAT1",
+   "syn": "battery bank id; asset id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site the battery bank is installed on",
+   "bd": "Enterprise site key from the Site Master (DP001); rolls bank health up to the site, so outage risk, generator cycling and hybrid upgrades are planned for the right towers.",
+   "example": "TWR-IE-00042",
+   "syn": "site code; tower id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "health_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Calendar date (UTC) the health figures describe; the partition key",
+   "bd": "Day the snapshot holds: the latest date gives each bank's current condition, and the series over months shows how fast capacity fades with temperature and cycling.",
+   "example": "2026-11-01",
+   "syn": "as of date; health day"
+  },
+  {
+   "name": "chemistry",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "VRLA_LEAD_ACID",
+    "LITHIUM_LFP",
+    "NICD",
+    "OTHER"
+   ],
+   "desc": "Cell chemistry of the bank's model (valve-regulated lead-acid, lithium iron phosphate, nickel-cadmium or other), from the Equipment Model Catalogue (DP024) matched on DP003's manufacturer and model_code",
+   "bd": "Sets how health and cycling are read, since lead-acid wears faster than lithium iron phosphate under deep cycling and high cabinet temperature; it is the split behind the lithium business case.",
+   "example": "VRLA_LEAD_ACID",
+   "syn": "battery type; cell chemistry"
+  },
+  {
+   "name": "state_of_health_pct",
+   "type": "DECIMAL(5,2)",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "State of health must be between 0 and 100 percent",
+   "desc": "Remaining capacity as a percent of rated capacity: the day's latest value from the BMS, battery monitor, last discharge test or model estimate",
+   "bd": "Condition baseline for replacement: banks near the threshold, often 80 percent of rated capacity, are scheduled before an outage exposes them; averaged, never summed.",
+   "example": "84.30",
+   "syn": "SoH; capacity health"
+  },
+  {
+   "name": "soh_source",
+   "type": "STRING",
+   "dim": true,
+   "enum": [
+    "BMS",
+    "BATTERY_MONITOR",
+    "DISCHARGE_TEST",
+    "ESTIMATED"
+   ],
+   "desc": "How the state of health was obtained: a lithium BMS report, a lead-acid string monitor, a capacity discharge test, or a model estimate from age, cycling and temperature",
+   "bd": "Sets how far the figure can be trusted: DISCHARGE_TEST is the reference, BMS and monitor readings are indicative, and ESTIMATED rows need a test before a replacement is ordered.",
+   "example": "BATTERY_MONITOR",
+   "syn": "health source; SoH method"
+  },
+  {
+   "name": "battery_discharge_kwh",
+   "type": "DECIMAL(12,3)",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Energy discharged from the bank during the day in kWh, from bank voltage and current in DP080, checked against site battery discharge in DP009",
+   "bd": "Work the bank did carrying the site through outages and cycling; summed over months it shows which sites lean on batteries, and the throughput some lithium warranties are written against.",
+   "example": "3.540",
+   "syn": "battery draw; discharged energy"
+  },
+  {
+   "name": "equivalent_full_cycles",
+   "type": "DECIMAL(8,2)",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Full-cycle equivalents in the day: kWh discharged over the bank's usable capacity at its current state of health, or the BMS cycle-counter increment",
+   "bd": "Cycling intensity that wears banks: hybrid sites cycle daily while stable-grid sites rarely do, and the life used is judged against the cycle rating of the chemistry.",
+   "example": "0.35",
+   "syn": "cycles; cycle count"
+  },
+  {
+   "name": "max_depth_of_discharge_pct",
+   "type": "DECIMAL(5,2)",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "Depth of discharge must be between 0 and 100 percent",
+   "desc": "Deepest discharge in the day: 100 minus the lowest state of charge reported for the bank in DP080, in percent",
+   "bd": "Deep discharges age lead-acid banks fastest; repeated depths beyond the design limit point to a generator start set too late or a bank too small for the load.",
+   "example": "35.40",
+   "syn": "DoD; discharge depth"
+  },
+  {
+   "name": "max_temperature_c",
+   "type": "DECIMAL(5,2)",
+   "desc": "Highest battery or cell temperature recorded for the bank in the day, in degrees Celsius, from DP080",
+   "bd": "Temperature is a main ageing driver in shelters and cabinets: banks running well above their rating temperature lose life fastest, pointing to cooling faults or a lithium case.",
+   "example": "24.50",
+   "syn": "battery temperature; peak temperature"
+  },
+  {
+   "name": "estimated_autonomy_hours",
+   "type": "DECIMAL(6,2)",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Hours the bank would carry the day's average DC load from full charge at its measured state of health, from usable capacity and load in DP080 and DP009",
+   "bd": "Measured ride-through the NOC can plan an outage on; set against design autonomy it shows banks that will not bridge a long storm outage or a slow generator start.",
+   "example": "3.74",
+   "syn": "measured autonomy; ride-through hours"
+  },
+  {
+   "name": "battery_autonomy_hours",
+   "type": "DECIMAL(6,2)",
+   "desc": "Designed battery backup autonomy at current site load in hours, carried from Power Inventory (DP003)",
+   "bd": "Design ride-through the site was engineered and sold for; the gap to estimated autonomy is the shortfall that turns grid outages into dark sites and SLA penalties.",
+   "example": "4.50",
+   "syn": "design autonomy; backup autonomy"
+  },
+  {
+   "name": "remaining_life_months",
+   "type": "INTEGER",
+   "range": ">= 0",
+   "range_msg": "Value must be zero or positive",
+   "desc": "Estimated months until state of health falls to the replacement threshold, projected from its trend, cycling and temperature; 0 when already past it",
+   "bd": "Drives the replacement plan and capex timing: banks due within months are ordered in regional batches, and the lithium swap is sequenced on condition rather than age.",
+   "example": "9",
+   "syn": "remaining useful life; months to replacement"
+  },
+  {
+   "name": "deep_discharge_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "desc": "True when the bank discharged to its low-voltage alarm level in the day, from a BATTERY_LOW alarm in DP012 or the BMS low state-of-charge limit",
+   "bd": "Marks bank-days that came close to dropping the load; repeated deep discharges at a site mean the generator starts too late or the bank no longer covers its outages.",
+   "example": "false",
+   "syn": "battery low event"
+  },
+  {
+   "name": "presence_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "PRESENT",
+    "COMMS_LOST",
+    "MISSING_SUSPECTED_THEFT"
+   ],
+   "desc": "Whether the bank is still there: PRESENT, COMMS_LOST when only its monitor stopped reporting, or MISSING_SUSPECTED_THEFT when it left the DC bus or went silent with an intrusion alarm",
+   "bd": "Stolen banks otherwise surface only when the next outage turns the site dark; a MISSING_SUSPECTED_THEFT flag opens a security case and a replacement before that happens.",
+   "example": "PRESENT",
+   "syn": "presence check; theft flag"
+  }
+ ],
+ "partition_by": [
+  "health_date"
+ ],
+ "extra_dq": [
+  {
+   "id": "battery_health_register_soh_step",
+   "type": "anomaly_detection",
+   "selector": "state_of_health_pct",
+   "threshold": 5.0,
+   "operator": "<=",
+   "severity": "warn",
+   "description": "Flag a bank whose state of health moves more than 5 points from the previous day; capacity fades slowly, so a step usually means a sensor fault, a BMS reset or a replaced bank."
+  },
+  {
+   "id": "battery_health_register_autonomy_plausible",
+   "type": "accuracy",
+   "selector": "estimated_autonomy_hours",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "estimated_autonomy_hours should not exceed battery_autonomy_hours by more than 20 percent; more than design usually means a wrong capacity or load mapping, or a retrofit DP003 has not recorded."
+  }
+ ],
+ "measures": [
+  {
+   "name": "bank_count",
+   "agg": "count_distinct",
+   "expr": "power_asset_id",
+   "desc": "Count of distinct battery banks in the selection; filter one health_date for a fleet snapshot."
+  },
+  {
+   "name": "state_of_health_pct",
+   "agg": "avg",
+   "expr": "state_of_health_pct",
+   "desc": "Average state of health in percent across the selected bank-days."
+  },
+  {
+   "name": "battery_discharge_kwh",
+   "agg": "sum",
+   "expr": "battery_discharge_kwh",
+   "desc": "Total energy discharged by the selected banks in kWh over the selected days."
+  },
+  {
+   "name": "equivalent_full_cycles",
+   "agg": "sum",
+   "expr": "equivalent_full_cycles",
+   "desc": "Total full-cycle equivalents of the selected banks over the selected days."
+  },
+  {
+   "name": "estimated_autonomy_hours",
+   "agg": "avg",
+   "expr": "estimated_autonomy_hours",
+   "desc": "Average estimated autonomy in hours across the selected bank-days."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "avg_state_of_health_pct",
+   "type": "simple",
+   "measure": "state_of_health_pct",
+   "filter": "presence_status = 'PRESENT'",
+   "desc": "Average measured state of health of present banks; filter one health_date for the fleet baseline of the lithium transition."
+  },
+  {
+   "name": "banks_due_replacement_count",
+   "type": "simple",
+   "measure": "bank_count",
+   "filter": "remaining_life_months <= 6",
+   "desc": "Banks expected to reach the replacement threshold within six months, read on one health_date; the replacement plan."
+  },
+  {
+   "name": "suspected_missing_bank_count",
+   "type": "simple",
+   "measure": "bank_count",
+   "filter": "presence_status = 'MISSING_SUSPECTED_THEFT'",
+   "desc": "Banks gone from the DC bus or silent with intrusion evidence, read on one health_date; the battery-theft dispatch list."
+  },
+  {
+   "name": "autonomy_shortfall_bank_count",
+   "type": "simple",
+   "measure": "bank_count",
+   "filter": "estimated_autonomy_hours < 0.5 * battery_autonomy_hours",
+   "desc": "Banks able to carry less than half their design autonomy, read on one health_date; where grid outages turn into dark sites."
+  }
+ ],
+ "ai_instructions": "One row per bank per day: read the latest health_date for current state. Never sum state_of_health_pct, depth of discharge or autonomy; average them or count banks past a threshold. Sum discharged kWh and cycles over days. ESTIMATED health is a model figure, not a measurement. A bank may belong to the tenant, not the TowerCo: confirm ownership before ordering a replacement.",
+ "ai_questions": "Which battery banks fell below 80 percent state of health this month? | Which sites have a bank flagged as suspected missing since last week? | How do average state of health and daily cycling compare between VRLA and lithium banks?",
+ "ai_synonyms": "Battery Fleet Health; Battery State of Health Register; Backup Battery Condition; Battery Autonomy Log",
+ "sectors": [
+  "energy-services",
+  "macro-towers",
+  "small-cells-das"
+ ]
+}

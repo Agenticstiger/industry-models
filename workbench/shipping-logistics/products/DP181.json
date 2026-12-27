@@ -1,0 +1,54 @@
+{
+  "ref": "DP181",
+  "name": "Shipment Party Role Register",
+  "layer": "bronze",
+  "schema_name": "shipments_visibility",
+  "table": "shipment_party_role_register",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Shipment Master",
+  "capability": "who is shipper, consignee, notify party and customs party on each shipment",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per party role per shipment, current state; a party holds a role on a shipment until the role changes",
+  "description": "Register of the parties that hold a role on each shipment: shipper, consignee, notify party, buyer, seller, importer, declarant and customs representative, each with the party's register key, the date the role began and the EORI number used for that role. Carrier roles sit on the Shipment Leg Register (DP180). Bills of lading, customs declarations and ICS2 and eFTI filings must name these parties, so each role is evidence for the document that names it. Standards: DCSA Bill of Lading 3.0; eFTI.",
+  "business_value": "Without one role per party per shipment, the bill of lading names one consignee, the customs filing names another, and a cargo release goes to a party the document never named.",
+  "criticality": "high",
+  "classification": "restricted",
+  "ai_tier": "restricted",
+  "retention": "P7Y",
+  "refresh": "streaming",
+  "consumers": ["customs-brokers", "trade-compliance-officers", "forwarding-operators", "customer-service-agents"],
+  "pii_readers": ["customs-brokers", "trade-compliance-officers"],
+  "standards": ["DCSA Bill of Lading 3.0", "Regulation (EU) 2020/1056 (eFTI)"],
+  "topic": "sl.tms.shipment-party.v1",
+  "acquisition_mode": "cdc",
+  "upstream_systems": "Transport management platform party roles on the shipment job (CDC over Redpanda)",
+  "taxonomy_lineage": "Transport management platform, DP179, DP398 -> DP181 -> DP195 (consignee role for the tower; every role for its sanctions screen scope); also read by DP199",
+  "sectors": ["forwarding-customs", "liner-shipping", "cross-industry"],
+  "columns": [
+    {"name": "shipment_party_role_id", "type": "STRING", "req": true, "pk": true, "sens": "internal", "desc": "Surrogate key of one party role on one shipment, current state", "bd": "The handle for one party's role on one job, so the same party in two roles is two rows and each role is checked on its own.", "example": "SPR-000412771", "regex": "^SPR-[0-9]{9}$", "syn": "party role key; role id"},
+    {"name": "shipment_id", "type": "STRING", "req": true, "fk": "DP179.shipment_id", "sens": "internal", "regex": "^SHP-[0-9]{8}$", "desc": "Shipment Master (DP179) key of the shipment the role applies to", "bd": "Ties every party to the customer's job, so documents and filings for that job name the right parties.", "example": "SHP-00412771", "syn": "shipment; job"},
+    {"name": "party_id", "type": "STRING", "req": true, "fk": "DP398.party_id", "sens": "confidential", "regex": "^PTY-[0-9]{9}$", "desc": "Party Register (DP398) key of the party that holds the role", "bd": "Points to one governed party record, so names, EORI and VAT numbers are held once and not copied onto every job.", "example": "PTY-000412771", "syn": "party; party key; role holder"},
+    {"name": "party_role_code", "type": "STRING", "req": true, "dim": true, "enum": ["SHIPPER", "CONSIGNEE", "NOTIFY_PARTY", "BUYER", "SELLER", "IMPORTER", "DECLARANT", "REPRESENTATIVE"], "sens": "none", "desc": "Role the party holds on the shipment, mapped to the customs roles that ICS2 and declarations need", "bd": "Who holds the role: the shipper or consignor, consignee, notify party, buyer, seller, importer, declarant or customs representative. Carrier roles sit on DP180.", "example": "CONSIGNEE", "syn": "role; party role; function"},
+    {"name": "effective_from_date", "type": "DATE", "req": false, "sens": "none", "desc": "Calendar date (UTC) from which the party held the role on the shipment", "bd": "Dates a change of consignee or importer, so a filing made before the change is traced to the party that held the role at that time.", "example": "2026-11-28", "syn": "role start date; effective date"},
+    {"name": "eori_number", "type": "STRING", "req": false, "sens": "pii", "regex": "^[A-Z]{2}[A-Z0-9]{1,15}$", "desc": "EORI number the party used in this role on the shipment, as the customs filing needs it", "bd": "Customs filings for an importer or declarant must carry it on the role; without it the declaration cannot be matched to the trader that made it.", "example": "NL000004127710", "syn": "EORI; customs number; trader number"},
+    {"name": "change_type", "type": "STRING", "req": true, "dim": true, "enum": ["INSERT", "UPDATE", "DELETE"], "sens": "none", "desc": "Type of the last change to the role record: INSERT, UPDATE or DELETE", "bd": "Says whether the role was added, amended or removed. Readers drop removed roles and see only the current amendment.", "example": "UPDATE", "syn": "change; change kind"},
+    {"name": "changed_at", "type": "TIMESTAMP", "req": true, "sens": "none", "desc": "Time (UTC) of the last change to the role record", "bd": "Orders amendments: a later change replaces the earlier one for the same shipment and role.", "example": "2026-12-04T09:31:12Z", "syn": "change time; last change"},
+    {"name": "record_date", "type": "DATE", "req": true, "tdim": true, "granularity": "day", "sens": "none", "desc": "Calendar date (UTC) of the last change; the as-of date of the current record and the partition key", "bd": "Shows when a role was last set. Roles unchanged for long periods on open jobs are the ones to confirm before a filing.", "example": "2026-12-04", "syn": "as of date; change date"}
+  ],
+  "partition_by": ["record_date"],
+  "measures": [
+    {"name": "party_role_count", "agg": "count_distinct", "expr": "shipment_party_role_id", "desc": "Count of distinct party roles in the selection. Filter change_type <> 'DELETE' for live roles."}
+  ],
+  "metrics": [
+    {"name": "active_party_role_count", "type": "simple", "measure": "party_role_count", "filter": "change_type <> 'DELETE'", "desc": "Party roles that still stand on shipments: the live set of parties to name in documents."},
+    {"name": "customs_role_without_eori_count", "type": "simple", "measure": "party_role_count", "filter": "party_role_code IN ('IMPORTER', 'DECLARANT') AND eori_number IS NULL AND change_type <> 'DELETE'", "desc": "Importer or declarant roles with no EORI number on the role, a gap that blocks a customs filing."}
+  ],
+  "masking": [
+    {"column": "eori_number", "strategy": "tokenize"}
+  ],
+  "ai_instructions": "Current view, one row per party role per shipment: drop change_type = 'DELETE'. A party can hold several roles on one job, and several notify parties are normal. Count roles with party_role_count, never sum them. eori_number is personal data for sole traders: agents see only the tokenised value. Party ids are commercial data; answer only within the asking customer's own shipments.",
+  "ai_questions": "Who are the consignee and the notify party of shipment SHP-00412771? | Which open shipments have an importer or declarant role with no EORI number? | How many live party roles does shipment SHP-00412771 carry, by role?",
+  "ai_synonyms": "Party Roles; Shipment Parties; Consignee and Shipper Register; Job Party Register"
+}

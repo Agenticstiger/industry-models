@@ -1,0 +1,310 @@
+{
+ "ref": "DP165",
+ "name": "Medication Risk Review Worklist",
+ "layer": "gold",
+ "schema_name": "medicines",
+ "table": "medication_risk_review_worklist",
+ "domain": "Medicines and Pharmacy",
+ "domain_code": "medicines",
+ "subdomain": "Medication Review and Reconciliation",
+ "capability": "ranks inpatients by medication risk each day for pharmacist review",
+ "value_stream": "Medicines Optimisation",
+ "owner_team": "hc-medicines",
+ "grain": "One row per inpatient admission (encounter) per local calendar day (worklist_date), on the pharmacist medication review worklist",
+ "description": "Each day's list of the inpatients on the health system's wards, ranked by a medication risk score so that pharmacists review the highest-risk admissions first. Each row carries the score and the registered model that produced it, the count of active and high-alert medicines, the latest kidney function band, and flags for an unreconciled admission, a medication safety event in the last seven days and an antimicrobial review due at 48 to 72 hours, with plain-language reasons.",
+ "business_value": "Without it, pharmacist time is spread evenly across wards, the patients most likely to be harmed by a medicine are found by chance, and unreconciled admissions and overdue antimicrobial reviews stay hidden until a safety event occurs.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "pharmacists",
+  "clinicians",
+  "clinical-safety-officers",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Task",
+  "Regulation (EU) 2024/1689 (AI Act)",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Derived from the medicines silver products (no source system of its own); the risk model is registered in the AI System Inventory (DP383)",
+ "taxonomy_lineage": "DP142, DP157, DP158, DP159, DP160, DP189, DP028 -> DP165 -> DP401",
+ "sectors": [
+  "pharmacy",
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks, run after the overnight builds of DP157, DP158, DP159 and DP160, that writes one row per open admission on the wards for the day, scored by the registered model in DP383",
+ "consumes": [
+  [
+   "DP157",
+   "Antimicrobial review due flag: an episode with no end and no review recorded at 48 to 72 hours"
+  ],
+  [
+   "DP158",
+   "Omitted and late time-critical doses (loop_status and minutes_from_scheduled), read into the top reasons"
+  ],
+  [
+   "DP159",
+   "Medication safety events detected for the patient in the last seven days"
+  ],
+  [
+   "DP160",
+   "Active medicine course counts and the last reconciliation date of each course"
+  ],
+  [
+   "DP189",
+   "Latest eGFR result for the admission, banded for the renal dosing flag"
+  ],
+  [
+   "DP142",
+   "High-alert flag of each medication on an active course"
+  ],
+  [
+   "DP028",
+   "Actual start of the current admission, the reconciliation comparison date"
+  ]
+ ],
+ "partition_by": [
+  "worklist_date"
+ ],
+ "unique": [
+  "medication_review_priority_id",
+  "encounter_id",
+  "worklist_date"
+ ],
+ "pii_readers": [
+  "pharmacists",
+  "clinicians"
+ ],
+ "columns": [
+  {
+   "name": "medication_review_priority_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^MRP-[0-9]{8}-[0-9]{11}$",
+   "desc": "Key of one admission's entry on one day's worklist: MRP- and the worklist date as yyyymmdd, then the 11 digits of the admission's encounter_id; derived, so it is never reused",
+   "bd": "The handle for one admission's review entry on one day, so a pharmacist's review is recorded against the entry it came from.",
+   "example": "MRP-20261104-20261030417",
+   "syn": "worklist entry id; review priority id"
+  },
+  {
+   "name": "worklist_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day the worklist was built for; the partition key and the snapshot date",
+   "bd": "Each morning's list is read as at that day; the same admission on another day is a separate row, so trends in risk can be followed.",
+   "example": "2026-11-19",
+   "syn": "worklist day; snapshot date"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "fk": "DP010.patient_id",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Patient in the admission (Master Patient Index DP010)",
+   "bd": "Names the patient to review; the agent gateway never receives this column.",
+   "example": "PT-0004823117",
+   "syn": "patient key; patient id"
+  },
+  {
+   "name": "encounter_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP028.encounter_id",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Current inpatient admission the risk is scored for (Encounter Register DP028)",
+   "bd": "Ties the review to one admission, so a second admission of the same patient is a separate worklist entry.",
+   "example": "EN-20261030417",
+   "syn": "admission id; inpatient stay key"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP001.location_id",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Ward the patient is on at the snapshot (Care Location Register DP001)",
+   "bd": "Lets each ward's pharmacist take its own list; counts by ward follow the small-cell rule.",
+   "example": "LOC-0021450",
+   "syn": "ward location; ward id"
+  },
+  {
+   "name": "risk_score",
+   "type": "DECIMAL(5,4)",
+   "req": true,
+   "sens": "phi",
+   "range": ">= 0 AND <= 1",
+   "range_msg": "Risk score must be between 0 and 1",
+   "desc": "Medication risk score from the registered model, a probability-style score from 0 to 1 (the scale DP346 risk_score uses); higher scores sort first on the worklist; a model output, never summed",
+   "bd": "Orders the list so the highest-risk admissions are reviewed first; it is a priority to act on, not a diagnosis of harm.",
+   "example": "0.8150",
+   "syn": "medication risk score; review priority score"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "fk": "DP383.ai_system_id",
+   "regex": "^AI-[0-9]{4}$",
+   "desc": "AI system that produced the risk score (AI System Inventory DP383)",
+   "bd": "Names the registered model behind each score, so its outputs can be overseen and audited under the AI Act.",
+   "example": "AI-0042",
+   "syn": "AI system; model registration id"
+  },
+  {
+   "name": "ai_model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Release label of the scoring model that produced the score on the day, as logged by the scoring run",
+   "bd": "Lets any score be traced to the model release that produced it, when the model is retrained or changed.",
+   "example": "2.3.1",
+   "syn": "model version; model release"
+  },
+  {
+   "name": "active_medicines_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "phi",
+   "desc": "Number of active medicine courses the patient is on at the snapshot (Medication Therapy Courses DP160, course_status ACTIVE)",
+   "bd": "The more medicines a patient takes, the more interactions and omissions a review must check.",
+   "example": "9",
+   "syn": "active courses; active medicine count"
+  },
+  {
+   "name": "high_alert_medicines_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "phi",
+   "desc": "Number of those active courses whose medication is on the high-alert list (Medicinal Product Formulary DP142, high_alert_flag)",
+   "bd": "High-alert medicines need double checks and closer monitoring, so any count above zero raises the review's priority.",
+   "example": "2",
+   "syn": "high-alert medicine count; high-risk courses"
+  },
+  {
+   "name": "renal_function_band",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Band of the latest eGFR result on file for the admission (Laboratory Result Register DP189), as the renal dosing rule in use defines the bands; null when no result is on file",
+   "bd": "Many doses are reduced as kidney function falls, so a band below the threshold for a medicine in use is a review point.",
+   "example": "G3a",
+   "syn": "kidney function band; eGFR band"
+  },
+  {
+   "name": "unreconciled_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "desc": "True when at least one active course was last reconciled before the admission started (DP160 last_reconciled_date earlier than DP028 actual_start_at)",
+   "bd": "An admission whose medicines list was not reconciled against what the patient takes at home is a common source of omitted or doubled doses.",
+   "example": "true",
+   "syn": "unreconciled admission; reconciliation outstanding"
+  },
+  {
+   "name": "recent_safety_event_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "desc": "True when a medication safety event was detected for the patient in the last seven days (Medication Safety Event Register DP159, detected_date)",
+   "bd": "A recent error, near miss or harm for the same patient raises the chance of the next one, so it moves the review up the list.",
+   "example": "false",
+   "syn": "recent medication event; recent safety event"
+  },
+  {
+   "name": "antimicrobial_review_due_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "desc": "True when an antimicrobial episode with no end has no review recorded at 48 to 72 hours (Antimicrobial Treatment Episodes DP157, review_48_72h_flag false)",
+   "bd": "A course not reviewed at 48 to 72 hours is the stewardship step most often missed, and the review is what keeps courses short.",
+   "example": "true",
+   "syn": "antibiotic review due; 48-72 hour review"
+  },
+  {
+   "name": "top_reasons",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Up to three main contributors to the score in plain language, joined by '; ', written by the scoring run from the flags and counts on the row",
+   "bd": "Shows the pharmacist why the patient is on the list before the record is opened, so the review starts fast and the score can be challenged.",
+   "example": "Two high-alert medicines; kidney function band G3a; omitted time-critical doses",
+   "syn": "risk reasons; top contributors"
+  }
+ ],
+ "measures": [
+  {
+   "name": "worklist_entry_count",
+   "agg": "count_distinct",
+   "expr": "medication_review_priority_id",
+   "desc": "Count of distinct worklist entries, one per admission per day; filter one worklist_date to read a day's list."
+  },
+  {
+   "name": "high_alert_medicine_total",
+   "agg": "sum",
+   "expr": "high_alert_medicines_count",
+   "desc": "Sum of high-alert courses across the admissions on one worklist_date; a snapshot, so sum across wards for one worklist_date only, never across days.",
+   "non_additive": true
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unreconciled_admission_count",
+   "type": "simple",
+   "measure": "worklist_entry_count",
+   "filter": "unreconciled_flag = true",
+   "desc": "Admissions on the day's list whose medicines list was not reconciled at admission; the reconciliation backlog for pharmacists."
+  },
+  {
+   "name": "antimicrobial_review_due_count",
+   "type": "simple",
+   "measure": "worklist_entry_count",
+   "filter": "antimicrobial_review_due_flag = true",
+   "desc": "Admissions on the day's list with an antibiotic review due at 48 to 72 hours that has not been recorded."
+  },
+  {
+   "name": "recent_safety_event_count",
+   "type": "simple",
+   "measure": "worklist_entry_count",
+   "filter": "recent_safety_event_flag = true",
+   "desc": "Admissions on the day's list whose patient had a medication safety event in the last seven days."
+  },
+  {
+   "name": "unreconciled_share",
+   "type": "ratio",
+   "numerator": "unreconciled_admission_count",
+   "denominator": "worklist_entry_count",
+   "desc": "Share of the day's admissions that are unreconciled; a ratio, read by worklist_date and ward, never added across days."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "medication_risk_review_worklist_one_entry_per_admission_day",
+   "type": "accuracy",
+   "selector": "encounter_id,worklist_date,medication_review_priority_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each admission appears once per worklist date, and its key is derived from the admission and the date, so a pharmacist's review is always recorded on one entry."
+  }
+ ],
+ "ai_instructions": "One row per admission per day: count distinct medication_review_priority_id and read it by worklist_date; use the latest worklist_date for today's list. Scores are model outputs: never sum risk_score, never rank across days, and always report ai_model_version with a score. Never identify a patient or return patient_id, encounter_id or top_reasons; counts by ward and day only, with small-cell suppression.",
+ "ai_questions": "How many admissions on the latest worklist have an antimicrobial review due, by location_id? | How many admissions on the latest worklist were unreconciled at admission, by location_id? | Which ai_model_version produced the scores on the latest worklist?",
+ "ai_synonyms": "Medication Risk Worklist; Pharmacist Review Priority List; Inpatient Medication Risk Ranking"
+}

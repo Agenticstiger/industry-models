@@ -1,0 +1,276 @@
+{
+ "ref": "DP221",
+ "name": "Premises Serviceability Profile",
+ "layer": "silver",
+ "schema_name": "service",
+ "table": "premises_serviceability_profile",
+ "domain": "Service Fulfilment, Inventory and Field Work",
+ "domain_code": "service",
+ "subdomain": "Service Qualification, Ordering and Activation",
+ "capability": "what can be sold and installed at each premises on each fixed access technology",
+ "value_stream": "Service",
+ "owner_team": "tc-service",
+ "grain": "One row per premises and fixed access technology per daily profile date, holding its serviceability, connection status and install requirements as at that date",
+ "description": "Silver profile of what can be sold and installed at each premises on each fixed access technology, rebuilt daily from the latest qualification results, building and network records, live services and visit history. It holds whether the technology is serviceable today, its connection status, the highest speed the premises can take, the install mode needed, in-building readiness and failed installation visits in the last twelve months. Sales and scheduling rely on it before promising a date or booking a visit.",
+ "business_value": "Without it a fibre sale is made at an address where the drop or the building wiring cannot take the service, so the install fails, a visit is wasted and the customer waits for a fix the operator could have flagged at checkout.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "sales-operations",
+  "service-operations",
+  "network-planners",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum TMF645 Service Qualification",
+  "TM Forum TMF673 Geographic Address",
+  "Regulation (EU) 2024/1309 (Gigabit Infrastructure Act)"
+ ],
+ "derived": true,
+ "build_schedule": "15 4 * * *",
+ "build_desc": "Daily dbt model on Databricks that rebuilds one row per premises and fixed access technology from the latest service qualification result for that technology, the premises' building record (current version), the live services at the premises, the fibre build status and the installation visits of the last twelve months, and sets serviceable_flag, connection_status_code and install_mode_code from those inputs.",
+ "consumes": [
+  [
+   "DP213",
+   "Latest service qualification result per premises and technology: serviceability, speed class, install mode and qualification date."
+  ],
+  [
+   "DP198",
+   "Installation work orders at the premises, joined to visits to count failed installation visits in the last twelve months."
+  ],
+  [
+   "DP206",
+   "Field visit outcomes for those work orders, so failed installation visits are counted by outcome."
+  ],
+  [
+   "DP233",
+   "Building access point status and in-building fibre status, read through the premises' building key."
+  ],
+  [
+   "DP231",
+   "Network resources at the premises that show whether a fibre or access port is built and connectable."
+  ],
+  [
+   "DP197",
+   "Live services at the premises, so a connected premises with a live service is shown as ACTIVE_SERVICE."
+  ],
+  [
+   "DP246",
+   "Premises fibre build status and record status, which set whether the premises is passed by the network."
+  ]
+ ],
+ "upstream_systems": "Service qualification engine (streaming over Redpanda); field work system and network inventory (CDC over Redpanda)",
+ "taxonomy_lineage": "Service qualification, field work and network inventory -> DP221 -> DP225, DP226",
+ "partition_by": [
+  "profile_as_of"
+ ],
+ "columns": [
+  {
+   "name": "premises_serviceability_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PSV-[0-9]{10}$",
+   "desc": "Surrogate key of one premises and fixed access technology: PSV and ten digits from a hash of premises_id and access_technology_code, so the same pair keeps one key",
+   "bd": "The key a sales check or visit booking quotes for one address on one technology, so a fibre answer and a copper answer for the same address stay apart.",
+   "example": "PSV-0004127718",
+   "syn": "serviceability id; profile key"
+  },
+  {
+   "name": "premises_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP246.premises_id",
+   "regex": "^PRM-[A-Z]{2}-[0-9]{8}$",
+   "desc": "Premises and Address Register (DP246) key of the premises the profile describes; one profile per premises and technology",
+   "bd": "Ties the answer to one address, so an order is checked against the premises the customer gives and not a neighbouring unit.",
+   "example": "PRM-ES-00041278",
+   "syn": "premises; address key"
+  },
+  {
+   "name": "access_technology_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "FTTH",
+    "FTTC",
+    "COPPER",
+    "HFC",
+    "FWA"
+   ],
+   "desc": "Fixed access technology the profile covers, a subset of the access_technology_code list of DP214: FTTH, FTTC, COPPER (exchange-fed DSL), HFC or FWA",
+   "bd": "Says which technology the answer is for, because a premises can be passed by fibre yet be serviceable only on copper or fixed wireless.",
+   "example": "FTTH",
+   "syn": "access technology; line technology"
+  },
+  {
+   "name": "connection_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NOT_PASSED",
+    "PASSED",
+    "CONNECTABLE",
+    "CONNECTED",
+    "ACTIVE_SERVICE"
+   ],
+   "desc": "Connection state of the premises on this technology from the network build and the live services, in upper snake case; the most advanced state that holds today",
+   "bd": "NOT_PASSED: no network reaches it; PASSED: reached, no drop; CONNECTABLE: drop and port free; CONNECTED: drop in, no service; ACTIVE_SERVICE: live service.",
+   "example": "CONNECTABLE",
+   "syn": "connection status; connect state"
+  },
+  {
+   "name": "serviceable_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the technology can be sold at this premises today, from the latest qualification result and the network record; false otherwise",
+   "bd": "The yes or no sales needs before it offers a date: a false sends the customer to another technology or to a build request.",
+   "example": "true",
+   "syn": "sellable flag; can sell"
+  },
+  {
+   "name": "max_downstream_mbps",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "desc": "Highest downstream speed in Mbit/s the premises can be sold on this technology, from the last qualification result; null when the technology is not serviceable",
+   "bd": "Caps the speed sales can promise at the address, so a tier above what the line can carry is caught before the order is placed.",
+   "example": "1000",
+   "syn": "speed ceiling; max downstream"
+  },
+  {
+   "name": "install_mode_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SELF_INSTALL",
+    "ENGINEER",
+    "CIVIL_WORKS"
+   ],
+   "desc": "Install mode the premises needs on this technology, on the install_mode_code list of DP213: SELF_INSTALL, ENGINEER or CIVIL_WORKS",
+   "bd": "Decides whether the customer can self-install or a visit, and possibly civil works, must be booked, which sets most of the cost of the install.",
+   "example": "ENGINEER",
+   "syn": "install mode; visit type"
+  },
+  {
+   "name": "in_building_wiring_ready_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the building's in-building fibre status is COMPLETE (every unit wired), from the current building record; false for NONE or PARTIAL; null when no building record exists",
+   "bd": "Shows whether a fibre install can reach the unit without new in-building works, which decides whether a building visit is needed.",
+   "example": "true",
+   "syn": "in-building ready; wiring ready"
+  },
+  {
+   "name": "access_point_present_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the building access point is INSTALLED on the current building record, the point where the network enters the building; false otherwise, null when no building record exists",
+   "bd": "A missing access point means the network must still enter the building, so the date sold must allow for that work.",
+   "example": "true",
+   "syn": "access point; building entry"
+  },
+  {
+   "name": "failed_install_count_12m",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Installation visits at this premises in the last twelve months whose outcome was not COMPLETED, counted from field visits linked to installation work orders",
+   "bd": "Repeat failures at one address point to a build or survey fault that the sales check should warn about before the next order.",
+   "example": "2",
+   "syn": "failed installs; failed installation visits"
+  },
+  {
+   "name": "last_qualified_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Time (UTC) of the latest service qualification check that covered this premises and technology; null when it was never checked",
+   "bd": "A check older than the latest network build is stale, so this date shows whether serviceable_flag can be trusted.",
+   "example": "2026-11-27T10:12:03Z",
+   "syn": "last check; last qualification"
+  },
+  {
+   "name": "profile_as_of",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Calendar date (UTC) the profile was rebuilt; the as-of date and the partition key of the product",
+   "bd": "Dates the answer, so a sales check or a truck-roll report reads serviceability as it stood on the day it was asked.",
+   "example": "2026-12-01",
+   "syn": "as of date; profile date"
+  }
+ ],
+ "measures": [
+  {
+   "name": "profile_count",
+   "agg": "count_distinct",
+   "expr": "premises_serviceability_id",
+   "desc": "Count of distinct premises and technology profiles; each profile is one row, so count distinct rather than summing rows."
+  },
+  {
+   "name": "failed_install_total",
+   "agg": "sum",
+   "expr": "failed_install_count_12m",
+   "desc": "Failed installation visits in the trailing twelve months, summed over profiles of one profile_as_of date; a rolling count, never added across dates.",
+   "non_additive": true
+  }
+ ],
+ "metrics": [
+  {
+   "name": "serviceable_premises_count",
+   "type": "simple",
+   "measure": "profile_count",
+   "filter": "serviceable_flag = true",
+   "desc": "Premises and technology pairs that can be sold today: the sellable footprint on each technology."
+  },
+  {
+   "name": "engineer_install_premises_count",
+   "type": "simple",
+   "measure": "profile_count",
+   "filter": "serviceable_flag = true AND install_mode_code IN ('ENGINEER', 'CIVIL_WORKS')",
+   "desc": "Sellable premises that need an engineer or civil works to install, so a visit must be booked."
+  },
+  {
+   "name": "engineer_install_share",
+   "type": "ratio",
+   "numerator": "engineer_install_premises_count",
+   "denominator": "serviceable_premises_count",
+   "desc": "Share of sellable premises that need a visit: the truck-roll exposure of the footprint, and the base for dispatch avoidance."
+  },
+  {
+   "name": "failed_install_visit_count",
+   "type": "simple",
+   "measure": "failed_install_total",
+   "desc": "Failed installation visits in the last twelve months across the footprint: the cost of installs that did not complete on the first attempt."
+  }
+ ],
+ "ai_instructions": "One row per premises and fixed access technology per profile_as_of: read one date, the latest for today, before counting. Count distinct premises_serviceability_id and never sum shares, speeds or the 12-month failure count across dates. Read serviceable_flag for what can be sold today and install_mode_code for the visit needed. No customer or subscription identifier is held.",
+ "ai_questions": "How many premises can be sold on FTTH today, by connection status? | What share of sellable premises need an engineer or civil works to install, by access technology? | How many sellable premises had a failed installation visit in the last twelve months?",
+ "ai_synonyms": "Premises Serviceability; Fibre Availability Profile; Premises Install Readiness",
+ "unique": [
+  "premises_serviceability_id",
+  "profile_as_of"
+ ]
+}

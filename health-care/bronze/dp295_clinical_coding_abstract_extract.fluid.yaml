@@ -1,0 +1,923 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP295 | Clinical Coding, Costing and Revenue
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.encoder.coding-abstract-line.v1 -> Databricks Unity Catalog hc_bronze.revenue.clinical_coding_abstract_extract (Delta)
+# Lineage   : Encoder and grouper workstation -> DP295 -> DP304, DP305; also read by DP230, DP317
+# Grain     : One row per diagnosis or procedure line on a coding abstract version, as the encoder emits it each time an abstract is saved, finalised, reopened or withdrawn; current_version_flag marks the lines of each abstract's latest version.
+# Standards : HL7 FHIR R5 Claim (diagnosis and procedure); WHO ICD-10 and ICD-11; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_revenue.clinical_coding_abstract_extract_v1
+name: Clinical Coding Abstract Extract
+description: 'Line-level extract of the encoder: each version of each coding abstract (the coded record of one billable
+  stay, merged stays or attendance) with its principal, secondary and admitting diagnoses and its procedures in
+  the national ICD-10 modification (ICD-11 MMS where adopted) and procedure classification, edition, procedure date,
+  coder, and whether a code came from the coder, an AI suggestion or a documentation query (FHIR Claim.diagnosis,
+  Claim.procedure). DP304 and DP305 build coded episodes from it.'
+domain: Clinical Coding, Costing and Revenue
+tags:
+- health-care
+- bronze
+- source-aligned
+- revenue
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp295
+  taxonomy-domain: revenue
+  industry: health-care
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-revenue-cycle
+  business-value: 'The coded record is what payers pay and audit: without every version line by line the system
+    cannot show who changed which code and why when a payer challenges a case, nor measure whether AI-suggested
+    codes survive coder review and audit.'
+  grain: One row per diagnosis or procedure line on a coding abstract version, as the encoder emits it each time
+    an abstract is saved, finalised, reopened or withdrawn; current_version_flag marks the lines of each abstract's
+    latest version.
+  consumers: clinical-coders, revenue-cycle-teams, ai-governance, quality-and-safety-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Claim (diagnosis and procedure); WHO ICD-10 and ICD-11; Regulation (EU) 2016/679 (GDPR)
+    Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-revenue-cycle
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-revenue-cycle'
+    oncall: hc-revenue-cycle-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Clinical Coding, Costing and Revenue
+    subdomain: Clinical Coding and Documentation Integrity
+    businessCapability: line-by-line history of every coded abstract and the source of each code
+    valueStream: Episode to Payment
+exposes:
+- exposeId: clinical_coding_abstract_extract
+  title: Clinical Coding Abstract Extract
+  description: 'The coded record is what payers pay and audit: without every version line by line the system cannot
+    show who changed which code and why when a payer challenges a case, nor measure whether AI-suggested codes survive
+    coder review and audit. Grain: One row per diagnosis or procedure line on a coding abstract version, as the
+    encoder emits it each time an abstract is saved, finalised, reopened or withdrawn; current_version_flag marks
+    the lines of each abstract''s latest version.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - revenue
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: revenue
+      table: clinical_coding_abstract_extract
+      region: eu-central-1
+      partitionBy: &id001
+      - abstract_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: coding_abstract_line_id
+      type: STRING
+      required: true
+      description: Line key assigned at landing from the encoder's abstract reference, version, line type and sequence,
+        so a re-extracted version lands once; one key per line per abstract version
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Coding Abstract Line ID
+      businessDefinition: Lets DP304 take each coded line once per version and follow one code through recoding
+        after a documentation query or an audit, line by line.
+      validationRules:
+      - type: regex
+        constraint: ^CAL-[0-9]{12}$
+        message: Value must match pattern ^CAL-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: CAL-000214877301
+        synonyms: coding line id; abstract line
+    - name: coding_abstract_id
+      type: STRING
+      required: true
+      description: 'Encoder''s reference of the abstract: the coded record of one billable case (an inpatient stay,
+        merged stays, a day case or an attendance), kept through every version'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Coding Abstract ID
+      businessDefinition: Groups the lines of one case's coding across versions; DP305 mints a coded episode per
+        final version of it, so a case recoded after audit stays one case.
+      validationRules:
+      - type: regex
+        constraint: ^ABS-[0-9]{10}$
+        message: Value must match pattern ^ABS-[0-9]{10}$
+      labels:
+        example: ABS-0000418772
+        synonyms: abstract id; coding case; coded case reference
+    - name: abstract_version
+      type: INTEGER
+      required: true
+      description: Version of the abstract, starting at 1 and incremented each time the encoder emits it (a save,
+        finalisation, reopening or withdrawal); never reused
+      sensitivity: internal
+      businessName: Abstract Version
+      businessDefinition: Orders the history of a case's coding, so the first final coding can be compared with
+        the coding after a query, an internal audit or a payer audit.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Abstract versions start at 1
+      labels:
+        example: '3'
+        synonyms: abstract version; coding version
+    - name: abstract_status
+      type: STRING
+      required: true
+      description: 'State of this abstract version: IN_PROGRESS (saved, coding unfinished), FINAL (released to grouping
+        and billing), REOPENED (a final abstract opened for recoding) or WITHDRAWN (case cancelled or merged)'
+      sensitivity: internal
+      businessName: Abstract Status
+      businessDefinition: Only FINAL versions are grouped and billed; IN_PROGRESS and REOPENED abstracts are the
+        coding backlog, and a WITHDRAWN abstract's codes move to the case it was merged into.
+      validationRules:
+      - type: enum
+        constraint: IN_PROGRESS,FINAL,REOPENED,WITHDRAWN
+        message: 'Value must be one of: IN_PROGRESS, FINAL, REOPENED, WITHDRAWN'
+      tags:
+      - dimension
+      labels:
+        example: FINAL
+        synonyms: coding status; abstract state
+    - name: encounter_id
+      type: STRING
+      required: true
+      description: 'Encounter Register (DP028) key of the index encounter the abstract codes: the admission, day
+        case or attendance, or the first of merged stays'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Encounter ID
+      businessDefinition: Links coding to the stay and its discharge time, so the backlog and time to final coding
+        are measured from discharge; the pathway is DP028's episode_of_care_id.
+      validationRules:
+      - type: regex
+        constraint: ^EN-[0-9]{11}$
+        message: Value must match pattern ^EN-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: EN-20261030417
+        synonyms: case; index admission; coded encounter
+        references: bronze.hc_access.encounter_register_v1.encounter_id
+    - name: line_type
+      type: STRING
+      required: true
+      description: 'Role of the line on the abstract: the principal diagnosis (one per abstract), a secondary diagnosis,
+        the admitting diagnosis where the national data set asks for it, or a procedure'
+      sensitivity: internal
+      businessName: Line Type
+      businessDefinition: The grouper reads the principal diagnosis first, then secondaries for complexity and procedures
+        for the partition; a wrong role changes the DRG, so audits check it first.
+      validationRules:
+      - type: enum
+        constraint: PRINCIPAL_DIAGNOSIS,SECONDARY_DIAGNOSIS,ADMITTING_DIAGNOSIS,PROCEDURE
+        message: 'Value must be one of: PRINCIPAL_DIAGNOSIS, SECONDARY_DIAGNOSIS, ADMITTING_DIAGNOSIS, PROCEDURE'
+      tags:
+      - dimension
+      labels:
+        example: SECONDARY_DIAGNOSIS
+        synonyms: line role; diagnosis type
+    - name: sequence_number
+      type: INTEGER
+      required: true
+      description: Position of the line among the diagnoses, or among the procedures, of this version (FHIR Claim.diagnosis.sequence,
+        Claim.procedure.sequence), from 1; the principal diagnosis is always 1
+      sensitivity: internal
+      businessName: Sequence Number
+      businessDefinition: Keeps the order coders and returns use, such as an aetiology code before its manifestation
+        code; DP304 and the payer's claim lines (DP338) number codes the same way.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Sequence numbers start at 1
+      labels:
+        example: '2'
+        synonyms: line sequence; position
+    - name: assigned_code
+      type: STRING
+      required: true
+      description: 'Code exactly as assigned in the classification named in classification_edition: ICD-10 codes
+        keep their dot, an ICD-11 cluster is written as WHO writes it (stem and extension codes)'
+      sensitivity: phi
+      businessName: Assigned Code
+      businessDefinition: The coded diagnosis or procedure that sets the DRG and every activity return; health data,
+        and codes in restricted categories are labelled through DP022, never flagged on the row.
+      labels:
+        example: U90.3
+        synonyms: code; diagnosis code; procedure code
+    - name: classification_edition
+      type: STRING
+      required: true
+      description: 'Classification and edition of assigned_code as the encoder labels it: the national ICD-10 modification,
+        ICD-11 MMS or the national procedure classification, with its year or release'
+      sensitivity: none
+      businessName: Classification Edition
+      businessDefinition: 'A code means something only in its edition: grouping, audits and the move to ICD-11 compare
+        editions, and a code from a retired edition is rejected by the grouper and the payer.'
+      tags:
+      - dimension
+      labels:
+        example: ICD-10 national modification 2026
+        synonyms: classification version; code system edition
+    - name: procedure_date
+      type: DATE
+      required: false
+      description: Date the procedure was performed, as coded on PROCEDURE lines; null on diagnosis lines
+      sensitivity: internal
+      businessName: Procedure Date
+      businessDefinition: Places the procedure in the stay for grouping rules, national returns and payer audits;
+        a procedure dated outside the stay is a coding error the payer rejects.
+      labels:
+        example: '2026-10-28'
+        synonyms: date of procedure; procedure performed date
+    - name: code_source
+      type: STRING
+      required: true
+      description: 'Origin of the line''s code on this version: entered by the coder, an AI suggestion the coder
+        accepted unchanged or edited before accepting, or added or changed after a clinician answered a documentation
+        query'
+      sensitivity: internal
+      businessName: Code Source
+      businessDefinition: Shows what AI assistance contributes and whether it survives review (accepted and edited
+        shares per AI system) and which codes are owed to queries, which the documentation integrity team tracks.
+      validationRules:
+      - type: enum
+        constraint: CODER,AI_SUGGESTION_ACCEPTED,AI_SUGGESTION_EDITED,DOCUMENTATION_QUERY
+        message: 'Value must be one of: CODER, AI_SUGGESTION_ACCEPTED, AI_SUGGESTION_EDITED, DOCUMENTATION_QUERY'
+      tags:
+      - dimension
+      labels:
+        example: AI_SUGGESTION_ACCEPTED
+        synonyms: code origin; line source
+    - name: ai_system_id
+      type: STRING
+      required: false
+      description: AI System Inventory (DP383) key of the coding assistant whose suggestion the line came from;
+        set only on AI_SUGGESTION_ACCEPTED and AI_SUGGESTION_EDITED lines
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ai System ID
+      businessDefinition: Ties every AI-suggested code to a registered system, so AI governance monitors acceptance,
+        edits and audit outcomes per system and can show a coder confirmed each code.
+      validationRules:
+      - type: regex
+        constraint: ^AI-[0-9]{4}$
+        message: Value must match pattern ^AI-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: AI-0042
+        synonyms: AI system; coding assistant
+        references: bronze.hc_governance.ai_system_inventory_v1.ai_system_id
+    - name: coder_employee_id
+      type: STRING
+      required: true
+      description: Employee Register (DP358) key of the coder who assigned or confirmed the line's code on this
+        version; a line carried unchanged keeps its coder
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Coder Employee ID
+      businessDefinition: Accountability for each code and the base of audit feedback and coding workload; personal
+        data, so agents see team and system totals only.
+      validationRules:
+      - type: regex
+        constraint: ^EMP-[0-9]{7}$
+        message: Value must match pattern ^EMP-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: EMP-0187342
+        synonyms: coder; assigned by; confirming coder
+        references: bronze.hc_workforce.employee_register_v1.employee_id
+    - name: abstract_saved_at
+      type: TIMESTAMP
+      required: true
+      description: 'Time (UTC) the encoder saved this abstract version: the finalisation time on FINAL versions,
+        the reopening or withdrawal time on REOPENED and WITHDRAWN ones'
+      sensitivity: internal
+      businessName: Abstract Saved At
+      businessDefinition: Measures discharge to final coding and how long a reopened case waits for recoding; DP305's
+        finalised time and the coding timeliness scorecard come from it.
+      labels:
+        example: '2026-11-03T10:17:45Z'
+        synonyms: saved time; finalised at; version time
+    - name: abstract_date
+      type: DATE
+      required: true
+      description: Calendar date of abstract_saved_at in the health system's local time zone; the as-of date of
+        the version and the partition key
+      sensitivity: internal
+      businessName: Abstract Date
+      businessDefinition: Day the coding counts in for daily coding output and backlog; cases are counted with count_distinct,
+        never summed across dates.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-03'
+        synonyms: coding date; as of date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on every line of the latest version of its abstract (highest abstract_version); the landing
+        job sets it false on the lines of earlier versions
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: 'Filter for today''s coding: without it a case recoded after a query counts its codes
+        once per version, and AI acceptance is counted on codes since replaced.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current version; latest version
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: clinical_coding_abstract_extract_key_unique
+        type: uniqueness
+        selector: coding_abstract_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (coding_abstract_line_id) must be unique per record.
+      - id: clinical_coding_abstract_extract_required_complete
+        type: completeness
+        selector: coding_abstract_id,abstract_version,abstract_status,encounter_id,line_type,sequence_number,assigned_code,classification_edition,code_source,coder_employee_id,abstract_saved_at,abstract_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: clinical_coding_abstract_extract_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: clinical_coding_abstract_extract_coding_abstract_line_id_valid
+        type: valid_values
+        selector: coding_abstract_line_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CAL-[0-9]{12}$.
+      - id: clinical_coding_abstract_extract_coding_abstract_id_valid
+        type: valid_values
+        selector: coding_abstract_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ABS-[0-9]{10}$.
+      - id: clinical_coding_abstract_extract_abstract_status_valid
+        type: valid_values
+        selector: abstract_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: IN_PROGRESS, FINAL, REOPENED, WITHDRAWN.'
+      - id: clinical_coding_abstract_extract_encounter_id_valid
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EN-[0-9]{11}$.
+      - id: clinical_coding_abstract_extract_line_type_valid
+        type: valid_values
+        selector: line_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PRINCIPAL_DIAGNOSIS, SECONDARY_DIAGNOSIS, ADMITTING_DIAGNOSIS, PROCEDURE.'
+      - id: clinical_coding_abstract_extract_code_source_valid
+        type: valid_values
+        selector: code_source
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CODER, AI_SUGGESTION_ACCEPTED, AI_SUGGESTION_EDITED, DOCUMENTATION_QUERY.'
+      - id: clinical_coding_abstract_extract_ai_system_id_valid
+        type: valid_values
+        selector: ai_system_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AI-[0-9]{4}$.
+      - id: clinical_coding_abstract_extract_coder_employee_id_valid
+        type: valid_values
+        selector: coder_employee_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EMP-[0-9]{7}$.
+      - id: clinical_coding_abstract_extract_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: clinical_coding_abstract_extract_encounter_id_ref
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null encounter_id must exist in Encounter Register (DP028).
+      - id: clinical_coding_abstract_extract_ai_system_id_ref
+        type: valid_values
+        selector: ai_system_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null ai_system_id must exist in AI System Inventory (DP383).
+      - id: clinical_coding_abstract_extract_coder_employee_id_ref
+        type: valid_values
+        selector: coder_employee_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null coder_employee_id must exist in Employee Register (DP358).
+      - id: coding_abstract_line_natural_key_unique
+        type: uniqueness
+        selector: coding_abstract_id,abstract_version,line_type,sequence_number
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Abstract, version, line type and sequence identify exactly one line, so a re-extracted version
+          never doubles its codes.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-revenue-cycle
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-clinical-coders
+      - group:hc-revenue-cycle-teams
+      - group:hc-ai-governance
+      - group:hc-quality-and-safety-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-revenue-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - assigned_code
+        - coder_employee_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-ai-governance
+        columns:
+        - assigned_code
+        - coder_employee_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-quality-and-safety-teams
+        columns:
+        - assigned_code
+        - coder_employee_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - assigned_code
+        - coder_employee_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Line-by-line history of every coded abstract and the source of each code within the Clinical
+        Coding, Costing and Revenue domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: clinical_coding_abstract_extract_semantic_model
+    description: 'Business semantics of Clinical Coding Abstract Extract (DP295) for analysts, BI tools and AI agents.
+      Grain: One row per diagnosis or procedure line on a coding abstract version, as the encoder emits it each
+      time an abstract is saved, finalised, reopened or withdrawn; current_version_flag marks the lines of each
+      abstract''s latest version. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: abstract_date
+    entities:
+    - name: coding_abstract_line_id
+      type: primary
+      expr: coding_abstract_line_id
+      description: Primary key. One row per diagnosis or procedure line on a coding abstract version, as the encoder
+        emits it each time an abstract is saved, finalised, reopened or withdrawn; current_version_flag marks the
+        lines of each abstract's latest version.
+    - name: encounter_id
+      type: foreign
+      expr: encounter_id
+      description: 'References Encounter Register (DP028); joins to its primary entity of the same name. Encounter
+        Register (DP028) key of the index encounter the abstract codes: the admission, day case or attendance, or
+        the first of merged stays'
+    - name: ai_system_id
+      type: foreign
+      expr: ai_system_id
+      description: References AI System Inventory (DP383); joins to its primary entity of the same name. AI System
+        Inventory (DP383) key of the coding assistant whose suggestion the line came from; set only on AI_SUGGESTION_ACCEPTED
+        and AI_SUGGESTION_EDITED lines
+    - name: coder_employee_id
+      type: foreign
+      expr: coder_employee_id
+      description: References Employee Register (DP358); joins to its primary entity of the same name. Employee
+        Register (DP358) key of the coder who assigned or confirmed the line's code on this version; a line carried
+        unchanged keeps its coder
+    dimensions:
+    - name: abstract_status
+      type: categorical
+      expr: abstract_status
+      description: 'State of this abstract version: IN_PROGRESS (saved, coding unfinished), FINAL (released to grouping
+        and billing), REOPENED (a final abstract opened for recoding) or WITHDRAWN (case cancelled or merged)'
+    - name: line_type
+      type: categorical
+      expr: line_type
+      description: 'Role of the line on the abstract: the principal diagnosis (one per abstract), a secondary diagnosis,
+        the admitting diagnosis where the national data set asks for it, or a procedure'
+    - name: classification_edition
+      type: categorical
+      expr: classification_edition
+      description: 'Classification and edition of assigned_code as the encoder labels it: the national ICD-10 modification,
+        ICD-11 MMS or the national procedure classification, with its year or release'
+    - name: code_source
+      type: categorical
+      expr: code_source
+      description: 'Origin of the line''s code on this version: entered by the coder, an AI suggestion the coder
+        accepted unchanged or edited before accepting, or added or changed after a clinician answered a documentation
+        query'
+    - name: abstract_date
+      type: time
+      expr: abstract_date
+      description: Calendar date of abstract_saved_at in the health system's local time zone; the as-of date of
+        the version and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on every line of the latest version of its abstract (highest abstract_version); the landing
+        job sets it false on the lines of earlier versions
+    measures:
+    - name: abstract_line_count
+      description: Count of distinct code lines; filter current_version_flag = true, or one abstract_version, so
+        lines carried across versions count once.
+      agg: count_distinct
+      expr: coding_abstract_line_id
+      createMetric: false
+      aggTimeDimension: abstract_date
+    - name: coding_abstract_count
+      description: Count of distinct abstracts (coded cases); filter current_version_flag = true and abstract_status
+        for today's state.
+      agg: count_distinct
+      expr: coding_abstract_id
+      createMetric: false
+      aggTimeDimension: abstract_date
+    metrics:
+    - name: final_ai_suggested_line_count
+      description: Codes on current final abstracts that came from an AI suggestion, accepted or edited, by AI system
+        and month; the denominator of the acceptance share.
+      type: simple
+      measure: abstract_line_count
+      filter: current_version_flag = true AND abstract_status = 'FINAL' AND code_source IN ('AI_SUGGESTION_ACCEPTED',
+        'AI_SUGGESTION_EDITED')
+      owner: hc-revenue-cycle
+    - name: final_ai_accepted_line_count
+      description: Codes on current final abstracts that coders took from an AI suggestion unchanged; codes later
+        changed by a query or audit have left this count.
+      type: simple
+      measure: abstract_line_count
+      filter: current_version_flag = true AND abstract_status = 'FINAL' AND code_source = 'AI_SUGGESTION_ACCEPTED'
+      owner: hc-revenue-cycle
+    - name: ai_suggestion_acceptance_share
+      description: Share of AI-suggested codes on current final abstracts accepted unchanged, by AI system and line
+        type; AI governance watches it fall as a sign of drift.
+      type: ratio
+      numerator: final_ai_accepted_line_count
+      denominator: final_ai_suggested_line_count
+      owner: hc-revenue-cycle
+    - name: unfinalised_abstract_count
+      description: Abstracts started but not final today, reopened ones included; the encoder's share of the coding
+        backlog (discharges never opened are found from DP028 by DP317).
+      type: simple
+      measure: coding_abstract_count
+      filter: current_version_flag = true AND abstract_status IN ('IN_PROGRESS', 'REOPENED')
+      owner: hc-revenue-cycle
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per diagnosis or procedure line on a coding abstract version, as the encoder emits it each
+        time an abstract is saved, finalised, reopened or withdrawn; current_version_flag marks the lines of each
+        abstract's latest version.
+      ai-instructions: 'Lines repeat on every abstract version: filter current_version_flag = true for today, abstract_status
+        = ''FINAL'' for coding released to billing, and count cases with count_distinct coding_abstract_id. Codes
+        and coders are health and personal data, and DP022 applies restricted categories: answer with counts by
+        status, line type, code source and AI system, never by code or coder.'
+      ai-example-questions: What share of AI-suggested codes on current final abstracts did coders accept unchanged,
+        by AI system? | How many coding abstracts are in progress or reopened today? | How many code lines on current
+        final abstracts were added or changed after a documentation query, by line type?
+      ai-synonyms: Coded Abstract Lines; Encoder Extract; Coding Abstract History; Diagnosis and Procedure Coding
+        Lines
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp295_clinical_coding_abstract_extract.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-clinical-coding-abstract-extract
+  description: Continuously lands health.encoder.coding-abstract-line.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table hc_bronze.revenue.clinical_coding_abstract_extract on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - clinical_coding_abstract_extract
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.encoder.coding-abstract-line.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/revenue/dlq/clinical_coding_abstract_extract
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.encoder.coding-abstract-line.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-clinical-coding-abstract-extract-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_quality.inpatient_stay_outcome_indicators_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_revenue.coded_diagnosis_and_procedure_line_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_revenue.coded_episode_and_drg_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_revenue.coding_and_billing_worklist_agent_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Encoder and DRG grouper workstation of the clinical coding department, extracting every saved
+      abstract version line by line (incremental merge over Redpanda)
+    taxonomy-lineage: Encoder and grouper workstation -> DP295 -> DP304, DP305; also read by DP230, DP317
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-revenue-cycle
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp295_clinical_coding_abstract_extract.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp295_clinical_coding_abstract_extract.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-clinical-coders
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-revenue-cycle-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-governance
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-quality-and-safety-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-revenue-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: clinical_coding_abstract_extract
+    rules:
+    - id: coding_abstract_version_consistent
+      type: accuracy
+      selector: coding_abstract_id,abstract_version,abstract_status,line_type,code_source,ai_system_id,current_version_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Every FINAL version has exactly one PRINCIPAL_DIAGNOSIS line; all lines of a version share one
+        abstract_status; only the lines of an abstract's highest version carry current_version_flag; ai_system_id
+        is set exactly on AI_SUGGESTION_ lines.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: coding_abstract_id (STRING), abstract_status
+        (STRING), line_type (STRING), code_source (STRING), ai_system_id (STRING), current_version_flag (BOOLEAN)'

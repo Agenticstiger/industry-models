@@ -1,0 +1,754 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP012 | Fleet and Technical Management
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.crew-rest.rest-period.v1 -> Databricks Unity Catalog sl_silver.fleet_technical.seafarer_rest_hours_ledger (Delta)
+# Lineage   : Electronic hours-of-rest log, DP001 -> DP012 (later: DP026 crew change planning); also read by DP424
+# Grain     : One row per rest period per seafarer per vessel, from its start to its end; the daily and rolling-window compliance view is derived from these rows
+# Standards : MLC 2006 (ILO, not IMO); STCW (Manila 2010); GDPR, Regulation (EU) 2016/679
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_fleet_technical.seafarer_rest_hours_ledger_v1
+name: Seafarer Rest Hours Ledger
+description: The ledger of every rest period each seafarer takes on a ship, one row per period with its start, end
+  and hours, whether it is the main period of at least six hours, and the rest in the 24 hours and 7 days ending
+  with it. It records the flag's MLC basis, any approved STCW or collective-agreement exception and whether the
+  window breaks the rule, so MLC Standard A2.3 and STCW A-VIII/1 can be proved. Seafarers appear only as worker_id;
+  the ledger is personal data under GDPR.
+domain: Fleet and Technical Management
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- fleet-technical
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp012
+  taxonomy-domain: fleet_technical
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-fleet
+  business-value: Without period-level rest records a ship cannot prove the MLC and STCW rest rules at a port state
+    inspection, and a daily total hides the breaches that matter. Crewing then cannot tell which watchkeepers are
+    fit to sail.
+  grain: One row per rest period per seafarer per vessel, from its start to its end; the daily and rolling-window
+    compliance view is derived from these rows
+  consumers: crewing-managers, designated-person-ashore, maritime-safety-officers
+  generated-by: industry-models
+  standards: MLC 2006 (ILO, not IMO); STCW (Manila 2010); GDPR, Regulation (EU) 2016/679
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-fleet
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-fleet'
+    oncall: sl-fleet-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Fleet and Technical Management
+    subdomain: Crew Certification and Manning
+    businessCapability: each seafarer's rest periods on board, so MLC and STCW rest rules are proved
+    valueStream: Fleet
+exposes:
+- exposeId: seafarer_rest_hours_ledger
+  title: Seafarer Rest Hours Ledger
+  description: 'Without period-level rest records a ship cannot prove the MLC and STCW rest rules at a port state
+    inspection, and a daily total hides the breaches that matter. Crewing then cannot tell which watchkeepers are
+    fit to sail. Grain: One row per rest period per seafarer per vessel, from its start to its end; the daily and
+    rolling-window compliance view is derived from these rows'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - fleet-technical
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: fleet_technical
+      table: seafarer_rest_hours_ledger
+      region: eu-central-1
+      partitionBy: &id001
+      - rest_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: rest_period_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one rest period, format RPD followed by nine digits; one row per period
+        of rest for one seafarer on one ship.
+      sensitivity: internal
+      businessName: Rest Period ID
+      businessDefinition: The handle an inspector or the designated person asks for to check one period; a correction
+        is an update to the same period, not a new one.
+      validationRules:
+      - type: regex
+        constraint: ^RPD-[0-9]{9}$
+        message: Value must match pattern ^RPD-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: RPD-000412771
+        synonyms: Rest Period ID; Rest Record Key; Ledger Entry
+    - name: worker_id
+      type: STRING
+      required: true
+      description: Seafarer key from the HR worker master, format WRK followed by eight characters; the only personal
+        identifier in this product.
+      sensitivity: pii
+      businessName: Worker ID
+      businessDefinition: Ties each rest period to one person, so the 24-hour and 7-day tests run per seafarer;
+        the name and personal data stay in HR.
+      validationRules:
+      - type: regex
+        constraint: ^WRK-[A-Z0-9]{8}$
+        message: Value must match pattern ^WRK-[A-Z0-9]{8}$
+      labels:
+        example: WRK-7F3A9C21
+        synonyms: Seafarer ID; Worker Key; Crew Member ID
+    - name: vessel_id
+      type: STRING
+      required: true
+      description: Group surrogate key of the ship the seafarer was on when the rest period was taken, from the
+        Vessel Register.
+      sensitivity: none
+      businessName: Vessel ID
+      businessDefinition: Shows which ship's rules and flag apply to the rest period, since the MLC basis is set
+        by the flag of the ship.
+      tags:
+      - foreign-key
+      labels:
+        example: VSL-000412
+        synonyms: Ship ID; Vessel Key
+        references: bronze.sl_fleet_technical.vessel_register_v1.vessel_id
+    - name: rest_date
+      type: DATE
+      required: true
+      description: Calendar day, in ship time, on which the rest period started.
+      sensitivity: pii
+      businessName: Rest Date
+      businessDefinition: Groups rest periods into the day the crewing team reviews; a period crossing midnight
+        is counted on the day it started.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-30'
+        synonyms: Rest Day; Business Date; Ledger Date
+    - name: rest_period_start_at
+      type: TIMESTAMP
+      required: true
+      description: UTC time the rest period started, as recorded in the hours-of-rest log.
+      sensitivity: pii
+      businessName: Rest Period Start At
+      businessDefinition: Sets the start of the period, which decides whether it is long enough to count towards
+        the 10 hours in 24 test.
+      labels:
+        example: '2026-11-30T22:00:00Z'
+        synonyms: Rest Start; Rest Period Start
+    - name: rest_period_end_at
+      type: TIMESTAMP
+      required: true
+      description: UTC time the rest period ended, as recorded in the hours-of-rest log; after rest_period_start_at.
+      sensitivity: pii
+      businessName: Rest Period End At
+      businessDefinition: Sets the end of the period and so the gap to the next period, the basis for the 14-hour
+        limit between rest periods.
+      labels:
+        example: '2026-12-01T04:30:00Z'
+        synonyms: Rest End; Rest Period End
+    - name: rest_period_hours
+      type: DECIMAL(10,2)
+      required: true
+      description: Hours of the rest period, the difference between its end and start in hours, to two decimal places.
+      sensitivity: pii
+      businessName: Rest Period Hours
+      businessDefinition: Adds up the rest a seafarer gets in a day or a week; short periods do not count towards
+        the minimum.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: rest_period_hours cannot be negative
+      labels:
+        example: '6.50'
+        synonyms: Rest Hours; Hours of Rest; Rest Duration
+    - name: rest_in_24h_hours
+      type: DECIMAL(10,2)
+      required: true
+      description: Hours of rest the seafarer recorded in the 24 hours ending when this rest period ends, summed
+        over all periods in that window at load
+      sensitivity: pii
+      businessName: Rest In 24H Hours
+      businessDefinition: 'The rolling 24-hour test of MLC Standard A2.3 and STCW A-VIII/1: below 10 hours (on the
+        hours-of-rest basis) the window is a breach, whatever the daily total shows.'
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 24'
+        message: rest in a 24-hour window lies between 0 and 24 hours
+      labels:
+        example: '10.50'
+        synonyms: rest in 24 hours; 24-hour rest
+    - name: rest_in_7d_hours
+      type: DECIMAL(10,2)
+      required: true
+      description: Hours of rest the seafarer recorded in the 7 days ending when this rest period ends, summed over
+        all periods in that window at load
+      sensitivity: pii
+      businessName: Rest In 7D Hours
+      businessDefinition: 'The rolling 7-day test: below 77 hours (on the hours-of-rest basis) is a breach unless
+        an approved exception covers it; fatigue shows here before it shows in a day.'
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 168'
+        message: rest in a 7-day window lies between 0 and 168 hours
+      labels:
+        example: '81.00'
+        synonyms: rest in 7 days; weekly rest
+    - name: main_rest_period_flag
+      type: BOOLEAN
+      required: true
+      description: True for the one rest period of the day of at least six hours, which the MLC rule requires; false
+        for the other periods the day may be split into.
+      sensitivity: pii
+      businessName: Main Rest Period Flag
+      businessDefinition: The MLC allows rest in at most two periods, one of at least six hours, so a day with no
+        flagged period is a breach even if the total hours look right.
+      labels:
+        example: 'true'
+        synonyms: main rest period; six-hour period
+    - name: flag_mlc_basis_code
+      type: STRING
+      required: true
+      description: 'The MLC basis the ship''s flag has chosen for this ledger: HOURS_OF_REST for a minimum rest
+        rule or HOURS_OF_WORK for a maximum work rule.'
+      sensitivity: none
+      businessName: Flag Mlc Basis Code
+      businessDefinition: Decides which figure the crew must be held to; a ship on hours of work is measured against
+        a ceiling, not a floor.
+      validationRules:
+      - type: enum
+        constraint: HOURS_OF_REST,HOURS_OF_WORK
+        message: 'Value must be one of: HOURS_OF_REST, HOURS_OF_WORK'
+      tags:
+      - dimension
+      labels:
+        example: HOURS_OF_REST
+        synonyms: MLC basis; rest or work basis
+    - name: exception_flag
+      type: BOOLEAN
+      required: true
+      description: True where an approved exception applies to this rest period, under the STCW rules or a collective
+        agreement, as recorded in the ledger.
+      sensitivity: none
+      businessName: Exception Flag
+      businessDefinition: An exception is lawful only when approved, so the flag shows which periods rest on an
+        approval rather than on rest itself.
+      labels:
+        example: 'false'
+        synonyms: Exception Flag; Approved Exception
+    - name: exception_basis_code
+      type: STRING
+      required: true
+      description: 'Basis of the exception: NONE where none applies, STCW_EXCEPTION for an exception under the STCW
+        rules, or COLLECTIVE_AGREEMENT for one in a collective agreement.'
+      sensitivity: none
+      businessName: Exception Basis Code
+      businessDefinition: Tells the designated person which approval the ship relies on, so the approval can be
+        produced at inspection.
+      validationRules:
+      - type: enum
+        constraint: NONE,STCW_EXCEPTION,COLLECTIVE_AGREEMENT
+        message: 'Value must be one of: NONE, STCW_EXCEPTION, COLLECTIVE_AGREEMENT'
+      tags:
+      - dimension
+      labels:
+        example: NONE
+        synonyms: exception basis; approval basis
+    - name: non_conformity_flag
+      type: BOOLEAN
+      required: true
+      description: True when the window check at this period breaks the flag's basis (rest under 10 h in 24 or 77
+        h in 7 days, over two periods, none of 6 h, or 14 h between) with no approved exception
+      sensitivity: pii
+      businessName: Non Conformity Flag
+      businessDefinition: The breach a port State control officer or the designated person looks for; each one is
+        reviewed for fatigue and manning, and repeats on one ship point at the watch system.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: rest breach; non-conformity
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: seafarer_rest_hours_ledger_key_unique
+        type: uniqueness
+        selector: rest_period_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (rest_period_id) must be unique per record.
+      - id: seafarer_rest_hours_ledger_required_complete
+        type: completeness
+        selector: worker_id,vessel_id,rest_date,rest_period_start_at,rest_period_end_at,rest_period_hours,rest_in_24h_hours,rest_in_7d_hours,main_rest_period_flag,flag_mlc_basis_code,exception_flag,exception_basis_code,non_conformity_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: seafarer_rest_hours_ledger_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: seafarer_rest_hours_ledger_rest_period_id_valid
+        type: valid_values
+        selector: rest_period_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RPD-[0-9]{9}$.
+      - id: seafarer_rest_hours_ledger_worker_id_valid
+        type: valid_values
+        selector: worker_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WRK-[A-Z0-9]{8}$.
+      - id: seafarer_rest_hours_ledger_flag_mlc_basis_code_valid
+        type: valid_values
+        selector: flag_mlc_basis_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: HOURS_OF_REST, HOURS_OF_WORK.'
+      - id: seafarer_rest_hours_ledger_exception_basis_code_valid
+        type: valid_values
+        selector: exception_basis_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NONE, STCW_EXCEPTION, COLLECTIVE_AGREEMENT.'
+      - id: seafarer_rest_hours_ledger_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: seafarer_rest_hours_ledger_vessel_id_ref
+        type: valid_values
+        selector: vessel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null vessel_id must exist in Vessel Register (DP001).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-fleet
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-crewing-managers
+      - group:sl-designated-person-ashore
+      - group:sl-maritime-safety-officers
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-fleet_technical-pipeline
+      columnRestrictions:
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - worker_id
+        - rest_date
+        - rest_period_start_at
+        - rest_period_end_at
+        - rest_period_hours
+        - rest_in_24h_hours
+        - rest_in_7d_hours
+        - main_rest_period_flag
+        - non_conformity_flag
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:sl-maritime-safety-officers
+        columns:
+        - worker_id
+        - rest_date
+        - rest_period_start_at
+        - rest_period_end_at
+        - rest_period_hours
+        - rest_in_24h_hours
+        - rest_in_7d_hours
+        - main_rest_period_flag
+        - non_conformity_flag
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Each seafarer's rest periods on board, so MLC and STCW rest rules are proved within the
+        Fleet and Technical Management domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: seafarer_rest_hours_ledger_semantic_model
+    description: 'Business semantics of Seafarer Rest Hours Ledger (DP012) for analysts, BI tools and AI agents.
+      Grain: One row per rest period per seafarer per vessel, from its start to its end; the daily and rolling-window
+      compliance view is derived from these rows Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0
+      compatible) model.'
+    defaultAggTimeDimension: rest_date
+    entities:
+    - name: rest_period_id
+      type: primary
+      expr: rest_period_id
+      description: Primary key. One row per rest period per seafarer per vessel, from its start to its end; the
+        daily and rolling-window compliance view is derived from these rows
+    - name: vessel_id
+      type: foreign
+      expr: vessel_id
+      description: References Vessel Register (DP001); joins to its primary entity of the same name. Group surrogate
+        key of the ship the seafarer was on when the rest period was taken, from the Vessel Register.
+    dimensions:
+    - name: rest_date
+      type: time
+      expr: rest_date
+      description: Calendar day, in ship time, on which the rest period started.
+      typeParams:
+        timeGranularity: day
+    - name: flag_mlc_basis_code
+      type: categorical
+      expr: flag_mlc_basis_code
+      description: 'The MLC basis the ship''s flag has chosen for this ledger: HOURS_OF_REST for a minimum rest
+        rule or HOURS_OF_WORK for a maximum work rule.'
+    - name: exception_basis_code
+      type: categorical
+      expr: exception_basis_code
+      description: 'Basis of the exception: NONE where none applies, STCW_EXCEPTION for an exception under the STCW
+        rules, or COLLECTIVE_AGREEMENT for one in a collective agreement.'
+    - name: non_conformity_flag
+      type: categorical
+      expr: non_conformity_flag
+      description: True when the window check at this period breaks the flag's basis (rest under 10 h in 24 or 77
+        h in 7 days, over two periods, none of 6 h, or 14 h between) with no approved exception
+    measures:
+    - name: rest_period_count
+      description: Count of distinct rest periods in the selection; filter on vessel, date and exception status
+        for the population wanted.
+      agg: count_distinct
+      expr: rest_period_id
+      createMetric: false
+      aggTimeDimension: rest_date
+    - name: total_rest_hours
+      description: Hours of rest recorded across the selected periods; a sum of hours, read per seafarer and per
+        day, never across seafarers as a compliance rate.
+      agg: sum
+      expr: rest_period_hours
+      createMetric: false
+      aggTimeDimension: rest_date
+    metrics:
+    - name: exception_rest_period_count
+      description: Rest periods covered by an approved STCW or collective-agreement exception; each one must be
+        traceable to its approval.
+      type: simple
+      measure: rest_period_count
+      filter: exception_flag = true
+      owner: sl-fleet
+    - name: exception_rest_share
+      description: Share of rest periods that rely on an exception, read by ship; a rising share means the rest
+        rules are being met by approval, not by rest.
+      type: ratio
+      numerator: exception_rest_period_count
+      denominator: rest_period_count
+      owner: sl-fleet
+    - name: non_conformity_rest_period_count
+      description: 'Rest periods whose rolling window breaks the flag''s rest or work rule without an approved exception:
+        the breaches crewing and the designated person must close.'
+      type: simple
+      measure: rest_period_count
+      filter: non_conformity_flag = true
+      owner: sl-fleet
+    - name: non_conformity_share
+      description: Share of rest periods in breach, read by ship and month; a rising share means watch schedules
+        or manning no longer fit the ship's trade.
+      type: ratio
+      numerator: non_conformity_rest_period_count
+      denominator: rest_period_count
+      owner: sl-fleet
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per rest period per seafarer per vessel, from its start to its end; the daily and rolling-window
+        compliance view is derived from these rows
+      ai-instructions: 'One row per rest period; a day holds several rows. Count distinct rest_period_id. Read compliance
+        from non_conformity_flag and the window columns, never by totalling rest across seafarers: the MLC test
+        is per seafarer per 24 hours and 7 days. worker_id is a pseudonymous key and rest data are personal data:
+        return only aggregates.'
+      ai-example-questions: How many rest periods on each ship relied on an approved exception in November 2026?
+        | Which vessels had the most rest-hour non-conformities last month? | How many hours of rest did worker
+        WRK-7F3A9C21 record in the 7 days to 2026-11-30?
+      ai-synonyms: Rest Hours Ledger; Hours of Rest Record; Rest Period Register
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp012_seafarer_rest_hours_ledger.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-seafarer-rest-hours-ledger
+  description: Continuously lands sl.crew-rest.rest-period.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table sl_silver.fleet_technical.seafarer_rest_hours_ledger on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - seafarer_rest_hours_ledger
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.crew-rest.rest-period.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/fleet_technical/dlq/seafarer_rest_hours_ledger
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.crew-rest.rest-period.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-seafarer-rest-hours-ledger-v1
+consumes:
+- productId: bronze.sl_fleet_technical.vessel_register_v1
+  exposeId: vessel_register
+  versionConstraint: ^1.0.0
+  purpose: Column vessel_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.sl_fleet_technical.seafarer_crew_change_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_reference.regulatory_obligation_status_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.sl_fleet_technical.vessel_register_v1
+    exposeId: vessel_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Electronic hours-of-rest log on board, merged per seafarer per vessel per period and keyed
+      to the HR worker master through worker_id, joined to the Vessel Register
+    taxonomy-lineage: 'Electronic hours-of-rest log, DP001 -> DP012 (later: DP026 crew change planning); also read
+      by DP424'
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-fleet
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp012_seafarer_rest_hours_ledger.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp012_seafarer_rest_hours_ledger.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-crewing-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-designated-person-ashore
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-maritime-safety-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-fleet_technical-pipeline
+    permissions:
+    - write
+    - insert
+    - update

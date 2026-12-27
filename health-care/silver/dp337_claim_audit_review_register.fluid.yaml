@@ -1,0 +1,971 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP337 | Coverage, Claims and Reimbursement
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic health.payer-audit.claim-audit.v1 -> Databricks Unity Catalog hc_silver.payer.claim_audit_review_register (Delta)
+# Lineage   : Claim audit case management, DP339, DP341, DP346, DP006 -> DP337 -> DP349, DP354; also read by DP351
+# Grain     : One row per audit of one claim (a hospital invoice sent for medical review, or any other claim chosen for audit), from selection to settled result, with how it was selected; updated in place as the audit is answered, disputed and settled.
+# Standards : HL7 FHIR R5 ClaimResponse; WHO ICD-10; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_payer.claim_audit_review_register_v1
+name: Claim Audit and Review Register
+description: 'The payer''s register of claim audits: every hospital invoice sent for medical review and every other
+  claim audited, with the audited provider, how it was chosen (random sample with stratum and weight, rule or alert,
+  model score, quota or referral), the audit question, the DRG and amount before and after audit, and any dispute
+  to settlement. Random-sample rows give an unbiased payment error rate; all rows label audit-targeting models with
+  their outcome.'
+domain: Coverage, Claims and Reimbursement
+tags:
+- health-care
+- silver
+- domain-aggregated
+- payer
+- class-restricted
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp337
+  taxonomy-domain: payer
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-payer-operations
+  business-value: Without it audits are chosen by quota with no record of why, about half confirm a correct bill,
+    the error rate across all claims stays unknown, and targeting models learn only from claims a rule already picked.
+  grain: One row per audit of one claim (a hospital invoice sent for medical review, or any other claim chosen for
+    audit), from selection to settled result, with how it was selected; updated in place as the audit is answered,
+    disputed and settled.
+  consumers: payment-integrity-teams, claims-operations, finance-teams, data-scientists, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 ClaimResponse; WHO ICD-10; Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-payer-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-payer-operations'
+    oncall: hc-payer-operations-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Coverage, Claims and Reimbursement
+    subdomain: Payment Integrity and Audit
+    businessCapability: 'claim audits: how each claim was chosen, what the audit found, how it settled'
+    valueStream: Fund Care Fairly
+exposes:
+- exposeId: claim_audit_review_register
+  title: Claim Audit and Review Register
+  description: 'Without it audits are chosen by quota with no record of why, about half confirm a correct bill,
+    the error rate across all claims stays unknown, and targeting models learn only from claims a rule already picked.
+    Grain: One row per audit of one claim (a hospital invoice sent for medical review, or any other claim chosen
+    for audit), from selection to settled result, with how it was selected; updated in place as the audit is answered,
+    disputed and settled.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - payer
+  - class-restricted
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: payer
+      table: claim_audit_review_register
+      region: eu-central-1
+      partitionBy: &id001
+      - audit_requested_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: invoice_audit_id
+      type: STRING
+      required: true
+      description: Audit key minted by the payer's claim audit case management, one per audit of one claim, kept
+        through answer, dispute and settlement; a second audit of a claim gets its own key
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Invoice Audit ID
+      businessDefinition: Keeps one audit's selection, result and settlement on one record, so hit rates, recoveries
+        and any per-provider quota are counted per audit, not per claim or letter.
+      validationRules:
+      - type: regex
+        constraint: ^AUD-[0-9]{10}$
+        message: Value must match pattern ^AUD-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: AUD-0000418772
+        synonyms: audit id; audit case; review number
+    - name: claim_id
+      type: STRING
+      required: true
+      description: 'Health Insurance Claims Register (DP341) key of the audited claim: a hospital invoice, or any
+        other provider or member claim'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Claim ID
+      businessDefinition: Joins the audit to the claim's codes, lines and payment, so the result labels the claim's
+        features and any reduction is offset against what was paid.
+      validationRules:
+      - type: regex
+        constraint: ^CLM-[0-9]{10}$
+        message: Value must match pattern ^CLM-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: CLM-0004187723
+        synonyms: audited claim; invoice; claim number
+        references: silver.hc_payer.health_insurance_claims_register_v1.claim_id
+    - name: organisation_id
+      type: STRING
+      required: true
+      description: 'Organisation Register (DP006) key of the provider organisation that billed the audited claim:
+        the hospital for an invoice audit'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Organisation ID
+      businessDefinition: Per-provider audit counts, hit rates and recoveries come from it; where national rules
+        cap audits per hospital by its share of correct invoices, the quota is counted here.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: ORG-000214
+        synonyms: audited provider; billing organisation; hospital
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: payment_integrity_alert_id
+      type: STRING
+      required: false
+      description: Payment Integrity Alert Register (DP346) key of the alert that sent the claim to audit; null
+        when no alert was raised
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Payment Integrity Alert ID
+      businessDefinition: Shows how many alerts an audit confirms, the precision of each edit or analytic, without
+        counting audits chosen for other reasons as alert outcomes.
+      validationRules:
+      - type: regex
+        constraint: ^PIA-[0-9]{10}$
+        message: Value must match pattern ^PIA-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PIA-0000418772
+        synonyms: alert; payment integrity alert
+        references: silver.hc_payer.payment_integrity_alert_register_v1.payment_integrity_alert_id
+    - name: selection_method
+      type: STRING
+      required: true
+      description: How the claim was chosen for audit, as the audit plan or the case handler records it at selection
+      sensitivity: internal
+      businessName: Selection Method
+      businessDefinition: 'RANDOM_SAMPLE: drawn at random in a stratum; RULE: an edit or alert fired; MODEL_SCORE:
+        ranked by a model; QUOTA: fills a per-provider quota; MANUAL_REFERRAL: a handler or tip-off. Only random
+        rows are unbiased.'
+      validationRules:
+      - type: enum
+        constraint: RANDOM_SAMPLE,RULE,MODEL_SCORE,QUOTA,MANUAL_REFERRAL
+        message: 'Value must be one of: RANDOM_SAMPLE, RULE, MODEL_SCORE, QUOTA, MANUAL_REFERRAL'
+      tags:
+      - dimension
+      labels:
+        example: MODEL_SCORE
+        synonyms: selection route; audit trigger
+    - name: sampling_stratum
+      type: STRING
+      required: false
+      description: Code of the sampling stratum the claim was drawn from under the audit plan (for example claim
+        type by provider class by amount band); null unless RANDOM_SAMPLE
+      sensitivity: internal
+      businessName: Sampling Stratum
+      businessDefinition: Error rates are estimated per stratum and combined by weight; the strata also show which
+        part of spending the sample covers and where it is too thin.
+      tags:
+      - dimension
+      labels:
+        example: 2026-INPATIENT-B3
+        synonyms: stratum; sample stratum
+    - name: sampling_weight
+      type: DECIMAL(12,4)
+      required: false
+      description: 'Inverse of the claim''s selection probability in its stratum: the number of claims in the population
+        the sampled claim stands for; null unless RANDOM_SAMPLE'
+      sensitivity: internal
+      businessName: Sampling Weight
+      businessDefinition: Weights sampled errors up to the whole stratum, giving the payment error rate and the
+        estimated wrong payments across all claims, not only those audited.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: A sampling weight is the inverse of a selection probability, so at least 1
+      labels:
+        example: '412.5000'
+        synonyms: sample weight; expansion factor
+    - name: audit_question
+      type: STRING
+      required: true
+      description: Main question the audit asks of the claim, as the audit request states it
+      sensitivity: internal
+      businessName: Audit Question
+      businessDefinition: Was admission needed (ADMISSION_NECESSITY), were the days (LENGTH_OF_STAY); are codes
+        and DRG right (CODING_AND_GROUPING); was care given and recorded (SERVICE_DOCUMENTATION); were tariff rules
+        met (BILLING_AND_PRICING).
+      validationRules:
+      - type: enum
+        constraint: ADMISSION_NECESSITY,LENGTH_OF_STAY,CODING_AND_GROUPING,SERVICE_DOCUMENTATION,BILLING_AND_PRICING
+        message: 'Value must be one of: ADMISSION_NECESSITY, LENGTH_OF_STAY, CODING_AND_GROUPING, SERVICE_DOCUMENTATION,
+          BILLING_AND_PRICING'
+      tags:
+      - dimension
+      labels:
+        example: CODING_AND_GROUPING
+        synonyms: audit type; review question
+    - name: audit_requested_date
+      type: DATE
+      required: true
+      description: Date the audit was requested of the medical review service or opened by the payer's own auditors;
+        the as-of date and the partition key
+      sensitivity: internal
+      businessName: Audit Requested Date
+      businessDefinition: Dates selection for the audit plan and any national quota period, and starts the time
+        limits for the provider to supply records and for the reviewer to answer.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-09-08'
+        synonyms: audit date; request date; as of date
+    - name: audit_result
+      type: STRING
+      required: false
+      description: 'Finding once the audit is answered: claim correct, not correct (codes, DRG, days or amount changed
+        either way), or no finding (records not supplied, withdrawn or time-barred); null while open'
+      sensitivity: internal
+      businessName: Audit Result
+      businessDefinition: NOT_CORRECT over CORRECT plus NOT_CORRECT is the audit hit rate; NO_FINDING leaves the
+        base, so an audit closed without a finding is never counted as a correct bill.
+      validationRules:
+      - type: enum
+        constraint: CORRECT,NOT_CORRECT,NO_FINDING
+        message: 'Value must be one of: CORRECT, NOT_CORRECT, NO_FINDING'
+      tags:
+      - dimension
+      labels:
+        example: NOT_CORRECT
+        synonyms: audit finding; audit outcome
+    - name: billed_drg_code
+      type: STRING
+      required: false
+      description: DRG code on the claim as billed, in the catalogue version of the discharge date, from the claim's
+        DRG line in DP339; null for claims not paid by DRG
+      sensitivity: phi
+      businessName: Billed Drg Code
+      businessDefinition: 'With audited_drg_code it is the label a DRG audit model learns from: a change shows upcoding
+        or a missed complication, and the weight difference is the money at stake.'
+      labels:
+        example: SYN62A
+        synonyms: billed DRG; DRG on invoice
+    - name: audited_drg_code
+      type: STRING
+      required: false
+      description: DRG code after audit, regrouped on the corrected codes; equals billed_drg_code when the DRG stood;
+        null while open or for claims not paid by DRG
+      sensitivity: phi
+      businessName: Audited Drg Code
+      businessDefinition: 'The DRG the payer pays after audit: a different code reprices the case on the contract''s
+        tariff (DP334) and is the coding feedback the hospital receives.'
+      labels:
+        example: E62B
+        synonyms: audited DRG; DRG after audit
+    - name: billed_amount_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Amount claimed in euro for the audited claim before audit, summed from its lines as submitted
+        (DP339)
+      sensitivity: confidential
+      businessName: Billed Amount Eur
+      businessDefinition: The money under audit; by provider and audit question it shows where audit effort sits
+        and, against the amount after audit, what audits recover.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A billed amount cannot be negative
+      labels:
+        example: '6184.20'
+        synonyms: billed amount; invoice amount; amount before audit
+    - name: amount_after_audit_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Amount in euro the payer accepts for the claim after the audit result and any dispute; final
+        once settled_date is set; null while open
+      sensitivity: confidential
+      businessName: Amount After Audit Eur
+      businessDefinition: Billed less this is what the audit recovers, or owes the provider when negative; reserving
+        and payment accuracy read the settled figure, not the first result.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: An amount after audit cannot be negative
+      labels:
+        example: '4972.85'
+        synonyms: amount after audit; accepted amount; audited amount
+    - name: dispute_status
+      type: STRING
+      required: false
+      description: 'Furthest step the provider has taken against the audit result: none, an objection to the payer,
+        a conciliation or arbitration body, or court; null until there is a result'
+      sensitivity: internal
+      businessName: Dispute Status
+      businessDefinition: 'NOT_DISPUTED: accepted; OBJECTED: contested with the payer; CONCILIATION: before a conciliation
+        or arbitration body; COURT: litigated. Until settled the claim''s value is uncertain, a liability reserving
+        holds.'
+      validationRules:
+      - type: enum
+        constraint: NOT_DISPUTED,OBJECTED,CONCILIATION,COURT
+        message: 'Value must be one of: NOT_DISPUTED, OBJECTED, CONCILIATION, COURT'
+      tags:
+      - dimension
+      labels:
+        example: OBJECTED
+        synonyms: dispute stage; contest status
+    - name: settled_date
+      type: DATE
+      required: false
+      description: 'Date the audit outcome became final: result accepted, objection period lapsed, or dispute concluded;
+        null while open'
+      sensitivity: internal
+      businessName: Settled Date
+      businessDefinition: 'Until it is set the claim''s value is not final: reserving holds unsettled audits as
+        open liabilities, and recoveries are booked on this date.'
+      labels:
+        example: '2026-11-17'
+        synonyms: settlement date; closed date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: claim_audit_review_register_key_unique
+        type: uniqueness
+        selector: invoice_audit_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (invoice_audit_id) must be unique per record.
+      - id: claim_audit_review_register_required_complete
+        type: completeness
+        selector: claim_id,organisation_id,selection_method,audit_question,audit_requested_date,billed_amount_eur
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: claim_audit_review_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: claim_audit_review_register_invoice_audit_id_valid
+        type: valid_values
+        selector: invoice_audit_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AUD-[0-9]{10}$.
+      - id: claim_audit_review_register_claim_id_valid
+        type: valid_values
+        selector: claim_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CLM-[0-9]{10}$.
+      - id: claim_audit_review_register_organisation_id_valid
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: claim_audit_review_register_payment_integrity_alert_id_valid
+        type: valid_values
+        selector: payment_integrity_alert_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PIA-[0-9]{10}$.
+      - id: claim_audit_review_register_selection_method_valid
+        type: valid_values
+        selector: selection_method
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: RANDOM_SAMPLE, RULE, MODEL_SCORE, QUOTA, MANUAL_REFERRAL.'
+      - id: claim_audit_review_register_audit_question_valid
+        type: valid_values
+        selector: audit_question
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: ADMISSION_NECESSITY, LENGTH_OF_STAY, CODING_AND_GROUPING, SERVICE_DOCUMENTATION,
+          BILLING_AND_PRICING.'
+      - id: claim_audit_review_register_audit_result_valid
+        type: valid_values
+        selector: audit_result
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CORRECT, NOT_CORRECT, NO_FINDING.'
+      - id: claim_audit_review_register_dispute_status_valid
+        type: valid_values
+        selector: dispute_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NOT_DISPUTED, OBJECTED, CONCILIATION, COURT.'
+      - id: claim_audit_review_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: claim_audit_review_register_claim_id_ref
+        type: valid_values
+        selector: claim_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null claim_id must exist in Health Insurance Claims Register (DP341).
+      - id: claim_audit_review_register_organisation_id_ref
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null organisation_id must exist in Organisation Register (DP006).
+      - id: claim_audit_review_register_payment_integrity_alert_id_ref
+        type: valid_values
+        selector: payment_integrity_alert_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null payment_integrity_alert_id must exist in Payment Integrity Alert Register (DP346).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-payer-operations
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-payment-integrity-teams
+      - group:hc-claims-operations
+      - group:hc-finance-teams
+      - group:hc-data-scientists
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-payer-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - billed_drg_code
+        - audited_drg_code
+        access: deny
+        tags:
+        - phi
+        - ai-agents
+      - principal: group:hc-finance-teams
+        columns:
+        - billed_drg_code
+        - audited_drg_code
+        access: deny
+        tags:
+        - phi
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-data-scientists
+        columns:
+        - billed_drg_code
+        - audited_drg_code
+        access: deny
+        tags:
+        - phi
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - billed_drg_code
+        - audited_drg_code
+        access: deny
+        tags:
+        - phi
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: 'Claim audits: how each claim was chosen, what the audit found, how it settled within the
+        Coverage, Claims and Reimbursement domain only; outputs must respect the product''s classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.'
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: claim_audit_review_register_semantic_model
+    description: 'Business semantics of Claim Audit and Review Register (DP337) for analysts, BI tools and AI agents.
+      Grain: One row per audit of one claim (a hospital invoice sent for medical review, or any other claim chosen
+      for audit), from selection to settled result, with how it was selected; updated in place as the audit is answered,
+      disputed and settled. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: audit_requested_date
+    entities:
+    - name: invoice_audit_id
+      type: primary
+      expr: invoice_audit_id
+      description: Primary key. One row per audit of one claim (a hospital invoice sent for medical review, or any
+        other claim chosen for audit), from selection to settled result, with how it was selected; updated in place
+        as the audit is answered, disputed and settled.
+    - name: claim_id
+      type: foreign
+      expr: claim_id
+      description: 'References Health Insurance Claims Register (DP341); joins to its primary entity of the same
+        name. Health Insurance Claims Register (DP341) key of the audited claim: a hospital invoice, or any other
+        provider or member claim'
+    - name: organisation_id
+      type: foreign
+      expr: organisation_id
+      description: 'References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the provider organisation that billed the audited claim: the hospital for an invoice
+        audit'
+    - name: payment_integrity_alert_id
+      type: foreign
+      expr: payment_integrity_alert_id
+      description: References Payment Integrity Alert Register (DP346); joins to its primary entity of the same
+        name. Payment Integrity Alert Register (DP346) key of the alert that sent the claim to audit; null when
+        no alert was raised
+    dimensions:
+    - name: selection_method
+      type: categorical
+      expr: selection_method
+      description: How the claim was chosen for audit, as the audit plan or the case handler records it at selection
+    - name: sampling_stratum
+      type: categorical
+      expr: sampling_stratum
+      description: Code of the sampling stratum the claim was drawn from under the audit plan (for example claim
+        type by provider class by amount band); null unless RANDOM_SAMPLE
+    - name: audit_question
+      type: categorical
+      expr: audit_question
+      description: Main question the audit asks of the claim, as the audit request states it
+    - name: audit_requested_date
+      type: time
+      expr: audit_requested_date
+      description: Date the audit was requested of the medical review service or opened by the payer's own auditors;
+        the as-of date and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: audit_result
+      type: categorical
+      expr: audit_result
+      description: 'Finding once the audit is answered: claim correct, not correct (codes, DRG, days or amount changed
+        either way), or no finding (records not supplied, withdrawn or time-barred); null while open'
+    - name: dispute_status
+      type: categorical
+      expr: dispute_status
+      description: 'Furthest step the provider has taken against the audit result: none, an objection to the payer,
+        a conciliation or arbitration body, or court; null until there is a result'
+    measures:
+    - name: audit_count
+      description: Count of distinct audits requested in the selected period.
+      agg: count_distinct
+      expr: invoice_audit_id
+      createMetric: false
+      aggTimeDimension: audit_requested_date
+    - name: audited_billed_amount_eur
+      description: Amount billed in euro on the audited claims before audit; a flow, summed across audits.
+      agg: sum
+      expr: billed_amount_eur
+      createMetric: false
+      aggTimeDimension: audit_requested_date
+    - name: accepted_after_audit_amount_eur
+      description: Amount in euro the payer accepts after audit on audits with a result; compare with the billed
+        amount of the same audits only.
+      agg: sum
+      expr: amount_after_audit_eur
+      createMetric: false
+      aggTimeDimension: audit_requested_date
+    metrics:
+    - name: answered_audit_count
+      description: Audits answered with a finding on the claim, correct or not; the base of the audit hit rate.
+      type: simple
+      measure: audit_count
+      filter: audit_result IN ('CORRECT', 'NOT_CORRECT')
+      owner: hc-payer-operations
+    - name: not_correct_audit_count
+      description: 'Audits that found the claim not correct: codes, DRG, days or amount changed.'
+      type: simple
+      measure: audit_count
+      filter: audit_result = 'NOT_CORRECT'
+      owner: hc-payer-operations
+    - name: not_correct_audit_share
+      description: 'Audit hit rate: share of answered audits that found the claim not correct. Read on RANDOM_SAMPLE
+        rows within one stratum for an unbiased error rate.'
+      type: ratio
+      numerator: not_correct_audit_count
+      denominator: answered_audit_count
+      owner: hc-payer-operations
+    - name: unsettled_audit_billed_amount_eur
+      description: Billed amount still under audit or dispute today, in euro; the claim value reserving must estimate
+        because audits will still change it.
+      type: simple
+      measure: audited_billed_amount_eur
+      filter: settled_date IS NULL
+      owner: hc-payer-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per audit of one claim (a hospital invoice sent for medical review, or any other claim chosen
+        for audit), from selection to settled result, with how it was selected; updated in place as the audit is
+        answered, disputed and settled.
+      ai-instructions: 'One row per audit, updated in place: count distinct invoice_audit_id. Hit rate is NOT_CORRECT
+        over CORRECT plus NOT_CORRECT; NO_FINDING leaves the base. Only RANDOM_SAMPLE rows estimate the error rate
+        of all claims, per sampling_stratum and weighted by sampling_weight. Amounts are final once settled_date
+        is set. DRG codes are health data: answer by provider, question, method and month.'
+      ai-example-questions: What share of answered audits requested in 2026 found the claim not correct, by audit
+        question and selection method? | How much billed amount is still under audit or dispute today, by provider
+        organisation? | How many random-sample audits were answered in each sampling stratum in 2026, and how many
+        found the claim not correct?
+      ai-synonyms: Invoice Audit Register; Claim Review Log; Medical Audit Cases; Hospital Bill Audits; Payment
+        Accuracy Sample
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp337_claim_audit_review_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+builds:
+- id: ingest-claim-audit-review-register
+  description: Continuously lands health.payer-audit.claim-audit.v1 events from the Redpanda Kafka cluster into
+    the governed Delta table hc_silver.payer.claim_audit_review_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - claim_audit_review_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.payer-audit.claim-audit.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_silver/payer/dlq/claim_audit_review_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.payer-audit.claim-audit.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-claim-audit-review-register-v1
+consumes:
+- productId: silver.hc_payer.claim_line_adjudication_v1
+  exposeId: claim_line_adjudication
+  versionConstraint: ^1.0.0
+  purpose: Claim lines of each audited claim, read for the billed DRG line and the billed amount as submitted.
+  tags:
+  - derivation-input
+- productId: silver.hc_payer.health_insurance_claims_register_v1
+  exposeId: health_insurance_claims_register
+  versionConstraint: ^1.0.0
+  purpose: Column claim_id is a foreign key into DP341, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column organisation_id is a foreign key into DP006, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: silver.hc_payer.payment_integrity_alert_register_v1
+  exposeId: payment_integrity_alert_register
+  versionConstraint: ^1.0.0
+  purpose: Column payment_integrity_alert_id is a foreign key into DP346, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_payer.benefit_decision_ai_output_log_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_payer.incurred_claims_development_triangle_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_payer.provider_billing_pattern_profile_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.hc_payer.claim_line_adjudication_v1
+    exposeId: claim_line_adjudication
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_payer.health_insurance_claims_register_v1
+    exposeId: health_insurance_claims_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: silver.hc_payer.payment_integrity_alert_register_v1
+    exposeId: payment_integrity_alert_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Claim audit case management of the payer (audit requests, medical review service answers and
+      dispute steps over Redpanda), conformed to the claims, claim lines and payment integrity alerts
+    taxonomy-lineage: Claim audit case management, DP339, DP341, DP346, DP006 -> DP337 -> DP349, DP354; also read
+      by DP351
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-payer-operations
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp337_claim_audit_review_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp337_claim_audit_review_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-payment-integrity-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-claims-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-finance-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-scientists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-payer-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: claim_audit_review_register
+    rules:
+    - id: claim_audit_review_register_sampling_complete
+      type: accuracy
+      selector: selection_method,sampling_stratum,sampling_weight
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: RANDOM_SAMPLE rows carry sampling_stratum and a sampling_weight of at least 1, and no other row
+        carries either; otherwise biased audits enter the payment error estimate.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: selection_method (STRING), sampling_stratum
+        (STRING)'
+    - id: claim_audit_review_register_result_consistent
+      type: accuracy
+      selector: audit_result,billed_amount_eur,amount_after_audit_eur,billed_drg_code,audited_drg_code,dispute_status,settled_date,audit_requested_date
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: CORRECT and NOT_CORRECT rows carry amount_after_audit_eur; CORRECT rows keep the billed amount
+        and DRG; dispute_status is null while audit_result is null; settled_date is not before audit_requested_date.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: audit_result (STRING), billed_drg_code
+        (STRING), audited_drg_code (STRING), dispute_status (STRING), settled_date (DATE), audit_requested_date
+        (DATE)'

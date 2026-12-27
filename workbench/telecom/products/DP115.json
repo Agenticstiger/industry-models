@@ -1,0 +1,235 @@
+{
+ "ref": "DP115",
+ "name": "Cell Usage Daily Aggregate",
+ "layer": "silver",
+ "schema_name": "usage_charging",
+ "table": "cell_usage_daily_aggregate",
+ "domain": "Usage, Mediation and Charging",
+ "domain_code": "usage_charging",
+ "subdomain": "Usage Aggregates and Retail Roaming",
+ "capability": "the daily chargeable usage and rated value carried by each radio cell, anonymised, for site economics and planning",
+ "value_stream": "Revenue",
+ "owner_team": "tc-charging",
+ "grain": "One row per radio cell per usage date, with counts below the anonymity threshold withheld.",
+ "description": "The daily usage of every radio cell in the operator's network: distinct lines that used it, data volume, voice seconds, SMS count, visiting roamers' data, IoT connections' data and the rated value attributed to the cell, built each night from the mediated records and rated events. Counts below the minimum group size are withheld and flagged. It is the cell-level view for site economics and capacity planning, with location only as an aggregate and never per person. Built as a derived silver model on DP097 and DP103.",
+ "business_value": "Without a daily cell view the operator cannot see which sites carry the most chargeable value or where roamers and IoT devices load the network, so capacity spend and site economics are set on guesses.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "network-planners",
+  "billing-operations",
+  "ai-agents"
+ ],
+ "standards": [
+  "3GPP TS 32.298",
+  "Directive 2002/58/EC (ePrivacy) Article 9"
+ ],
+ "derived": true,
+ "build_schedule": "30 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that groups the previous day's rated usage (DP097, own-customer and visitor events) by the serving cell of its mediated record (DP103), counts distinct lines and sums the volumes and rated value, splits IoT connection data by the line's DP066 subscription type, then sets suppressed_flag and withholds the line count for any cell below the minimum group size. Events charged online with no mediated record carry no cell and are left out.",
+ "consumes": [
+  [
+   "DP097",
+   "Rated usage events giving the day's chargeable volume, voice seconds, SMS count, rated value and traffic party class (own customer or inbound visitor)."
+  ],
+  [
+   "DP103",
+   "Mediated records giving the serving cell (cell_id) of each rated event, joined through DP097 mediated_record_id."
+  ],
+  [
+   "DP066",
+   "Subscription type of each line on the usage date, so IoT connection data is counted apart in iot_data_bytes."
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "iot"
+ ],
+ "upstream_systems": "Rated usage events (DP097) and mediated records (DP103) from the charging and mediation platforms, built in Databricks (derived)",
+ "taxonomy_lineage": "Mediation (DP103) and rating (DP097) -> DP115 -> network planning and site economics readers; also read by DP344, DP348",
+ "partition_by": [
+  "usage_date"
+ ],
+ "columns": [
+  {
+   "name": "cell_usage_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CUD-[0-9]{8}-[0-9A-F]{16}$",
+   "desc": "Key built as a hash of the cell and the usage date, prefixed CUD- and the date YYYYMMDD; stable across rebuilds of the same day",
+   "bd": "The one handle a planner uses to point at one cell on one day; it is a hash, so it never reveals the cell or a person.",
+   "example": "CUD-20261201-9F3A1C7B2E4D5A60",
+   "syn": "cell day id; cell usage key"
+  },
+  {
+   "name": "cell_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP230.cell_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^[0-9]{3}-[0-9]{2,3}-[0-9]{7,10}-[0-9]{1,5}$",
+   "desc": "Cell Register (DP230) key of the radio cell that served the usage, in the MCC-MNC-gNB/eNB-cell format",
+   "bd": "Places the day's usage on a cell, so planners compare load and value across sites and decide where capacity is needed.",
+   "example": "001-01-0012345-21",
+   "syn": "radio cell; serving cell; ECGI or NCGI"
+  },
+  {
+   "name": "usage_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Usage date in the home network's local time, the same basis as DP097 usage_date; the time dimension and partition key of the aggregate",
+   "bd": "The day the cell's load and value count in for capacity and site economics; the daily view is what planners compare across weeks.",
+   "example": "2026-12-01",
+   "syn": "usage day; traffic date; cell day"
+  },
+  {
+   "name": "distinct_subscriptions",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count of lines is zero or more",
+   "desc": "Count of distinct own-customer lines with usage on the cell that day; null where suppressed_flag is true",
+   "bd": "How many customers the cell served that day, the load figure planners need, withheld for cells too small to report without identifying anyone.",
+   "example": "412",
+   "syn": "active lines; lines served; distinct lines"
+  },
+  {
+   "name": "data_volume_bytes",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a data volume is zero or more bytes",
+   "desc": "Sum of the day's measured data volume on the cell, uplink plus downlink, in bytes, from DP097 data events",
+   "bd": "The traffic the cell carried, the figure that decides when a cell needs a capacity upgrade and what its data earns.",
+   "example": "18253611008",
+   "syn": "data bytes; cell traffic; data volume"
+  },
+  {
+   "name": "voice_duration_sec",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "voice duration is zero or more seconds",
+   "desc": "Sum of measured call seconds on the cell that day, from DP097 voice events, in seconds",
+   "bd": "Voice load on the cell, for the voice traffic that still runs on 2G and 3G and the capacity behind it.",
+   "example": "86420",
+   "syn": "voice seconds; airtime seconds; call seconds"
+  },
+  {
+   "name": "sms_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a count is zero or more",
+   "desc": "Count of SMS events on the cell that day, outgoing and incoming, from DP097",
+   "bd": "Messaging load, small per event but a clear signal of A2P traffic or a fault that floods a cell.",
+   "example": "5410",
+   "syn": "SMS events; text messages; messages"
+  },
+  {
+   "name": "inbound_roamer_data_bytes",
+   "type": "BIGINT",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a data volume is zero or more bytes",
+   "desc": "Data volume in bytes carried on the cell that day for inbound visitors, from DP097 events with traffic_party_class_code INBOUND_VISITOR; zero when none",
+   "bd": "The data visitors bring to the cell, which the operator settles with their home networks rather than earns as retail value.",
+   "example": "1073741824",
+   "syn": "visitor data; roamer data; inbound data",
+   "req": true
+  },
+  {
+   "name": "iot_data_bytes",
+   "type": "BIGINT",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a data volume is zero or more bytes",
+   "desc": "Data volume in bytes on the cell that day from IoT connections: DP097 data events of lines whose DP066 subscription_type_code is IOT_CONNECTION; zero when none",
+   "bd": "The load IoT devices put on a cell, which separates machine traffic from people's traffic in capacity plans.",
+   "example": "2147483648",
+   "syn": "IoT data; machine data; M2M volume",
+   "req": true
+  },
+  {
+   "name": "rated_value_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "a rated value is zero or positive",
+   "desc": "Sum of rated amounts in EUR ex VAT for own-customer events on the cell that day, from DP097 rated_amount_eur, rounded to cents for the aggregate",
+   "bd": "The retail value the cell earns, the input to site economics; visitor and hosted-partner charges are excluded.",
+   "example": "1842.67",
+   "syn": "cell revenue; rated value; cell value"
+  },
+  {
+   "name": "suppressed_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the distinct line count fell below the minimum group size, so distinct_subscriptions is withheld; the other totals stay",
+   "bd": "Flags the cells whose counts are withheld so no reader takes a line count for a cell that serves very few customers.",
+   "example": "false",
+   "syn": "suppression flag; withheld flag; small cell flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "cell_day_count",
+   "agg": "count_distinct",
+   "expr": "cell_usage_day_id",
+   "desc": "Count of distinct cell and day rows selected; read one usage date at a time for a point in time."
+  },
+  {
+   "name": "data_volume_bytes_sum",
+   "agg": "sum",
+   "expr": "data_volume_bytes",
+   "desc": "Total data bytes carried across the cells and days selected; sum over cells for one day, never add a cell's total twice."
+  },
+  {
+   "name": "rated_value_eur_sum",
+   "agg": "sum",
+   "expr": "rated_value_eur",
+   "desc": "Total rated value in EUR ex VAT across the cells and days selected; the retail value of the cells, excluding visitor and partner charges."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "reported_cell_day_count",
+   "type": "simple",
+   "measure": "cell_day_count",
+   "filter": "suppressed_flag = false",
+   "desc": "Cell-days whose line counts are reported (not withheld) on the usage dates selected."
+  },
+  {
+   "name": "suppressed_cell_day_count",
+   "type": "simple",
+   "measure": "cell_day_count",
+   "filter": "suppressed_flag = true",
+   "desc": "Cell-days whose distinct line count is withheld for the anonymity threshold; read as the share of small cells."
+  },
+  {
+   "name": "cell_rated_value_eur",
+   "type": "simple",
+   "measure": "rated_value_eur_sum",
+   "desc": "Rated value in EUR ex VAT the cells earned on the dates selected; the site economics total, with no line identity."
+  }
+ ],
+ "ai_instructions": "One row per cell per day: read one usage_date at a time and never add a cell's totals across days as if they were distinct lines. distinct_subscriptions is withheld where suppressed_flag is true, so never infer a line count from a suppressed row. The row holds no person and no per-line data, so it can answer network and site questions for any reader. Do not reconstruct a single customer's use of a cell from it.",
+ "ai_questions": "Which ten radio cells carried the most data bytes on 30 November 2026? | How much rated value in EUR ex VAT did own customers' usage earn across all cells on 30 November 2026? | How many cells had their line count withheld as small on 30 November 2026?",
+ "ai_synonyms": "Cell Usage Daily; Site Usage Daily; Cell Traffic Aggregate"
+}

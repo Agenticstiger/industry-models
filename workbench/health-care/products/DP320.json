@@ -1,0 +1,291 @@
+{
+ "ref": "DP320",
+ "name": "National Cost Collection Return",
+ "layer": "gold",
+ "schema_name": "revenue",
+ "table": "national_cost_collection_return",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Patient-Level Costing",
+ "capability": "patient-level cost submitted to the national cost collection, reconciled to the ledger",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per costed patient activity line in a submission to the national cost collection, per cost module, per collection year and submission version.",
+ "description": "The statutory return of the health system's patient-level costs to the national cost collection: one line per costed activity per cost module, per submission and collection year, from the patient cost record (DP312), reconciled to the costing ledger (DP306). Each activity is a keyed-hash token from the trusted pseudonymisation service, never a patient identifier. A statutory return, not secondary use under a data permit: the DP021 opt-out does not apply (the DPO confirms the legal basis).",
+ "business_value": "Without a reconciled return the national cost collection cannot be filed from one source, and the cost weights that set DRG income rest on figures nobody can trace to the audited accounts.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "costing-teams",
+  "finance-controllers",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "costing-teams",
+  "finance-controllers"
+ ],
+ "standards": [
+  "WHO ICD-11",
+  "Regulation (EU) 2016/679 (GDPR) Article 9",
+  "Regulation (EU) 2025/327 (EHDS) Article 71"
+ ],
+ "upstream_systems": "Patient-level cost record (DP312) and costing ledger reconciliation (DP306), built monthly in the cost accounting model and submitted to the national cost collection",
+ "taxonomy_lineage": "DP305, DP312, DP306, DP385, DP006 -> DP320 -> national cost collection submission (external; no written reader)",
+ "sectors": [
+  "hospitals"
+ ],
+ "derived": true,
+ "build_schedule": "0 6 6 * *",
+ "build_desc": "Monthly dbt model on Databricks for the collection year to date: takes each patient cost line of DP312, checks its cost module pool against the reconciled ledger totals in DP306, replaces the patient key with the cost-collection token from the trusted pseudonymisation service, and writes one row per line, cost module and submission version.",
+ "consumes": [
+  [
+   "DP312",
+   "Patient cost lines for the collection year: activity type, cost module inputs, amount and cost type, read per line so the return matches the costed record."
+  ],
+  [
+   "DP305",
+   "Coded episode version in force for each inpatient line: DRG and grouper version, so the return groups the activity as the bill did."
+  ],
+  [
+   "DP306",
+   "Reconciled costing ledger for the year, per cost centre and ledger account: the totals each cost module's lines are checked against for reconciled_to_ledger_flag."
+  ],
+  [
+   "DP385",
+   "General ledger accounts the costs are posted to, read for the ledger account key carried on each line."
+  ]
+ ],
+ "partition_by": [
+  "collection_year_end_date"
+ ],
+ "columns": [
+  {
+   "name": "cost_return_record_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^NCR-[0-9]{10}$",
+   "desc": "Key of one returned cost line for one submission version of a collection year, minted when the line is built and never reused across versions",
+   "bd": "A returned figure is quoted by its key when the collection queries it, so a resubmitted line can be told apart from the original it replaces.",
+   "example": "NCR-0004418721",
+   "syn": "return line key; cost return key"
+  },
+  {
+   "name": "collection_year",
+   "type": "INTEGER",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Year of the national cost collection the line reports, as a four-digit year (the calendar year in which the costing year ends)",
+   "bd": "The collection compares costs one year at a time, so a line is never read against another year's weights.",
+   "example": "2026",
+   "syn": "collection year; costing year"
+  },
+  {
+   "name": "collection_year_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last day of the costing year the return reports, the same date DP312 uses; the time dimension and partition key",
+   "bd": "Closes each collection year at one date, so costs from different years are not added together in the submission.",
+   "example": "2026-12-31",
+   "syn": "year end; collection period end"
+  },
+  {
+   "name": "submission_number",
+   "type": "INTEGER",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "The first submission is version 1",
+   "desc": "Sequence number of the submission the line belongs to: 1 for the original, incremented by one for each resubmission of the collection year (not DP357 submission_version, which is a FIRST, CORRECTED or FINAL label)",
+   "bd": "Shows whether a figure is the original return or a correction, which the collection and the auditors treat differently.",
+   "example": "1",
+   "syn": "submission number; resubmission number"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital that delivered the activity and submits its cost",
+   "bd": "Each hospital files its own return, so costs are compared and challenged hospital by hospital.",
+   "example": "ORG-000147",
+   "syn": "hospital; submitting organisation"
+  },
+  {
+   "name": "patient_activity_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INPATIENT_EPISODE",
+    "OUTPATIENT_ATTENDANCE",
+    "ED_ATTENDANCE",
+    "COMMUNITY_CONTACT"
+   ],
+   "desc": "Kind of patient activity the line costs: an inpatient episode, an outpatient attendance, an emergency department attendance or a community contact",
+   "bd": "Each activity type is priced and reported under its own rules, so the collection reads them separately.",
+   "example": "INPATIENT_EPISODE",
+   "syn": "activity type; care type"
+  },
+  {
+   "name": "pseudonymised_activity_key",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Keyed-hash token of the patient activity in the COST_COLLECTION pseudonymisation domain, issued by the trusted pseudonymisation service (DP020); it links the lines of one activity and carries no patient identifier",
+   "bd": "Lets the collection and an audit follow one activity across its cost lines without the return holding who the patient is.",
+   "example": "CCK-7F3A9C2E41B0D586",
+   "syn": "activity token; cost-collection token"
+  },
+  {
+   "name": "grouper_version",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Version label of the national DRG grouper and cost-weight catalogue the activity was grouped under (DP296)",
+   "bd": "Weights from different catalogue versions are not comparable, so the collection reads the return one grouper version at a time.",
+   "example": "2026.1",
+   "syn": "catalogue version; grouper release"
+  },
+  {
+   "name": "drg_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "desc": "DRG the activity was grouped to, as the national classification codes it (DP296); phi because each line is one patient's activity",
+   "bd": "The DRG an activity is costed against, which the collection uses to set DRG weights and test cost against tariff.",
+   "example": "SYN62B",
+   "syn": "DRG; diagnosis-related group"
+  },
+  {
+   "name": "cost_module_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "Cost module of the national cost collection the cost is reported in: a group of cost centres by cost-type cell, as the national manual defines it; the code list is held by the collection, not here",
+   "bd": "The collection benchmarks hospitals module by module, so a cost moved between modules changes where the hospital looks expensive.",
+   "example": "MOD-03",
+   "syn": "cost module; collection cost cell"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP385.gl_account_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^GL-[0-9]{6}$",
+   "desc": "General Ledger Account Register (DP385) key of the ledger account the reported cost is posted to",
+   "bd": "Ties each returned cost to the ledger account it came from, so the return can be proven against the accounts.",
+   "example": "GL-612100",
+   "syn": "ledger account; GL account"
+  },
+  {
+   "name": "cost_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A returned cost cannot be negative",
+   "desc": "Cost in euro reported for the activity line in this cost module and submission version, from the patient cost record (DP312)",
+   "bd": "The figure the collection uses to set and test DRG weights; a wrong amount moves tariff for every hospital that costs the same activity.",
+   "example": "412.37",
+   "syn": "reported cost; submitted cost"
+  },
+  {
+   "name": "reconciled_to_ledger_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the cost module's total in this return reconciles to the reconciled costing ledger for the year (DP306) and the audited accounts",
+   "bd": "A return that does not reconcile to the accounts is challenged, so this flag says whether its figures can be relied on before filing.",
+   "example": "true",
+   "syn": "ledger reconciled; reconciled flag"
+  },
+  {
+   "name": "validation_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PENDING",
+    "ACCEPTED",
+    "ACCEPTED_WITH_WARNINGS",
+    "REJECTED"
+   ],
+   "desc": "Validation outcome of the line, as DP255 names return validation outcomes: PENDING (not yet validated), ACCEPTED, ACCEPTED_WITH_WARNINGS (kept with a note) or REJECTED (returned for correction)",
+   "bd": "Rejected lines do not reach the collection, so the filed return is short by their cost until they are corrected.",
+   "example": "ACCEPTED",
+   "syn": "validation outcome; line status"
+  }
+ ],
+ "measures": [
+  {
+   "name": "return_line_count",
+   "agg": "count_distinct",
+   "expr": "cost_return_record_id",
+   "desc": "Count of distinct returned cost lines in the selection, each counted once per submission version."
+  },
+  {
+   "name": "submitted_cost_eur",
+   "agg": "sum",
+   "expr": "cost_amount_eur",
+   "desc": "Cost in euro of the selected return lines, summed across lines of one submission version."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "accepted_cost_eur",
+   "type": "simple",
+   "measure": "submitted_cost_eur",
+   "filter": "validation_status IN ('ACCEPTED', 'ACCEPTED_WITH_WARNINGS')",
+   "desc": "Cost in euro of lines that passed local validation without a warning or rejection."
+  },
+  {
+   "name": "reconciled_cost_eur",
+   "type": "simple",
+   "measure": "submitted_cost_eur",
+   "filter": "reconciled_to_ledger_flag = true",
+   "desc": "Cost in euro of lines whose cost module reconciles to the audited ledger."
+  },
+  {
+   "name": "accepted_cost_share",
+   "type": "ratio",
+   "numerator": "accepted_cost_eur",
+   "denominator": "submitted_cost_eur",
+   "desc": "Share of the submitted cost that passed validation; a ratio of sums, never an average of line shares."
+  },
+  {
+   "name": "reconciled_cost_share",
+   "type": "ratio",
+   "numerator": "reconciled_cost_eur",
+   "denominator": "submitted_cost_eur",
+   "desc": "Share of the submitted cost that reconciles to the ledger; below one means part of the return cannot be proven against the accounts."
+  }
+ ],
+ "ai_instructions": "Read one grouper_version and one submission_number at a time: a resubmission replaces its original, so never add the two. Sum cost_amount_eur only within one collection year. Shares are ratios of sums. Patient activity and DRG columns are restricted: answer by year, hospital, activity type and cost module.",
+ "ai_questions": "What share of the submitted cost in 2026 passed validation at each hospital? | Which cost modules carried the largest reconciled cost in the latest collection year? | How many return lines were rejected in each submission version of 2026?",
+ "ai_synonyms": "National Cost Return; Cost Collection Submission; Statutory Costing Return"
+}

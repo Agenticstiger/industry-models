@@ -1,0 +1,314 @@
+{
+ "ref": "DP021",
+ "name": "Engine Condition Daily Aggregate",
+ "layer": "silver",
+ "domain": "Fleet and Technical Management",
+ "domain_code": "fleet_technical",
+ "subdomain": "Hull, Condition and Environmental Equipment",
+ "schema_name": "fleet_technical",
+ "table": "engine_condition_daily_aggregate",
+ "capability": "daily engine and generator condition for maintenance planning and prediction",
+ "value_stream": "Fleet",
+ "owner_team": "sl-fleet",
+ "grain": "One row per engine, generator or turbocharger (a Vessel Component Register position with sensors) per vessel per UTC day, built from that day's sensor readings; natural key vessel_id, component_id and business_date",
+ "description": "The governed daily view of engine condition on ships the group technically manages and has connected: one row per main or auxiliary engine, generator or turbocharger per UTC day, built from the sensor stream (DP004), with readings by quality, alarm readings and channels, running hours, mean load, data coverage, and each channel's daily mean, minimum and maximum. Maintenance planners and the predictive model read it; it keeps the history past the stream's 13 months.",
+ "business_value": "Without a daily engine view, planners and the predictive model trend raw readings that expire after 13 months: a turbocharger drifting over an overhaul interval is missed, and alarms are never set against hours run and load.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "technical-superintendents",
+  "fleet-managers",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "standards": [
+  "ISM Code (SOLAS IX)",
+  "Regulation (EC) No 336/2006"
+ ],
+ "consumes": [
+  [
+   "DP004",
+   "Sensor readings per channel with quality, alarm state, running state and load, deduplicated and grouped into each engine's UTC day."
+  ]
+ ],
+ "derived": true,
+ "build_schedule": "40 1 * * *",
+ "build_desc": "Daily dbt model on Databricks that deduplicates DP004 on component_id, sensor_code and sampled_at, groups readings by component and UTC day, counts readings, GOOD readings, alarm readings and channels, derives running hours from the running signal between consecutive samples, averages load, converts each sensor_code to one unit before its mean, minimum and maximum of GOOD running readings, and rebuilds the last 14 days so readings landed late after a satellite outage are counted.",
+ "upstream_systems": "Derived in the lakehouse (dbt, daily) from the Engine Condition Sensor Stream, joined to the vessel and component masters",
+ "taxonomy_lineage": "DP004 (with DP001, DP002) -> DP021 -> DP031 (Vessel Technical Health Score)",
+ "sectors": [
+  "liner-shipping",
+  "bulk-tanker-shipping",
+  "short-sea-roro"
+ ],
+ "unique": [
+  "engine_day_id",
+  "vessel_id",
+  "component_id",
+  "business_date"
+ ],
+ "partition_by": [
+  "business_date"
+ ],
+ "columns": [
+  {
+   "name": "engine_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EDY-[0-9]{8}$",
+   "desc": "Group surrogate for one engine-day, format EDY plus eight digits, minted when the day is first built for the component and kept when it is rebuilt",
+   "bd": "A stable handle for one engine's day, so model features, health scores and superintendents' notes point at the same row after late readings rebuild it.",
+   "example": "EDY-00412771",
+   "syn": "engine day id; engine-day key"
+  },
+  {
+   "name": "vessel_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.vessel_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Vessel Register (DP001) key of the ship the engine is fitted on, as on the day's readings",
+   "bd": "Rolls engine condition up per ship, so like engines are compared across sister ships and a ship's machinery health is read in one place.",
+   "example": "VSL-000412",
+   "syn": "ship id; vessel key"
+  },
+  {
+   "name": "component_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP002.component_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CMP-[0-9]{7}$",
+   "desc": "Vessel Component Register (DP002) position of the engine, generator or turbocharger the day's readings come from, as DP004 maps them",
+   "bd": "The unit the day describes, so its condition is read against its maintenance jobs, its defects and its running-hours intervals.",
+   "example": "CMP-0004127",
+   "syn": "equipment id; component key; engine id"
+  },
+  {
+   "name": "business_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar day in UTC of the readings' sample time; the as-of date and partition key",
+   "bd": "The day the engine was in that condition; trends, model features and alarm counts run day by day, whatever the ship's local time.",
+   "example": "2026-12-13",
+   "syn": "day; reading date; engine day"
+  },
+  {
+   "name": "reading_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a reading count cannot be negative",
+   "desc": "Distinct readings received for the component that day after deduplication, of every quality",
+   "bd": "The day's data volume; a sudden drop means a gateway or logger fault, not a quiet engine.",
+   "example": "20160",
+   "syn": "readings; reading count"
+  },
+  {
+   "name": "good_reading_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a reading count cannot be negative",
+   "desc": "Readings of signal quality GOOD that day; SUSPECT and SENSOR_FAULT readings count only in reading_count",
+   "bd": "The readings trends and the model may use; a low share of good readings marks sensors to repair before the model is trusted on that engine.",
+   "example": "19874",
+   "syn": "good readings; usable readings"
+  },
+  {
+   "name": "alarm_reading_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "an alarm reading count cannot be negative",
+   "desc": "Readings taken that day while their channel was in alarm in the onboard alarm and monitoring system",
+   "bd": "The day's alarm load on the engine; alarms rising day on day at the same load are an early sign of a fault developing.",
+   "example": "36",
+   "syn": "alarm readings; readings in alarm"
+  },
+  {
+   "name": "channel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a channel count cannot be negative",
+   "desc": "Distinct sensor channels (sensor_code) that sent at least one reading for the component that day",
+   "bd": "Shows whether the engine's full sensor set reported; a missing channel is a gap in the model's inputs for that day.",
+   "example": "14",
+   "syn": "channels reporting; sensor count"
+  },
+  {
+   "name": "alarm_channel_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "an alarm channel count cannot be negative",
+   "desc": "Distinct sensor channels that were in alarm at least once that day",
+   "bd": "Separates one noisy sensor from an engine with several channels in alarm, which superintendents look at first.",
+   "example": "1",
+   "syn": "channels in alarm; alarm channels"
+  },
+  {
+   "name": "running_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 24",
+   "range_msg": "running hours in one day lie between 0 and 24",
+   "desc": "Hours the unit ran that day, derived from DP004's running signal between consecutive samples; 0 to 24",
+   "bd": "Puts the day's alarms and wear on the hours actually run, and adds up to the running hours that maintenance intervals are counted in.",
+   "example": "22.75",
+   "syn": "hours run; daily running hours"
+  },
+  {
+   "name": "mean_engine_load_pct",
+   "type": "DECIMAL(5,2)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "mean engine load is a percentage between 0 and 100",
+   "desc": "Mean engine load while running that day, as a percentage of maximum continuous rating, from DP004 engine_load_pct; null when the unit did not run or reports no load",
+   "bd": "Condition values follow load, so engine-days are compared at like load: a temperature that rises at the same load is wear.",
+   "example": "76.40",
+   "syn": "mean load; average engine load"
+  },
+  {
+   "name": "data_coverage_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "data coverage is a percentage between 0 and 100",
+   "desc": "Share of the day's 24 hours in which the component sent at least one GOOD reading, in percent",
+   "bd": "Days with low coverage are left out of trends and model training, so a satellite outage is not read as a change in the engine.",
+   "example": "97.92",
+   "syn": "data coverage; coverage percent"
+  },
+  {
+   "name": "channel_stats_json",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "JSON object keyed by sensor_code: each channel's unit, count, and the day's mean, minimum and maximum of GOOD readings while running, in one unit per code",
+   "bd": "The per-channel daily values the predictive model and trend charts read; compare a channel only with itself or the same sensor_code on like engines.",
+   "example": "{\"ME.CYL3.EXH_TEMP\":{\"unit\":\"degC\",\"n\":1436,\"mean\":408.2,\"min\":395.0,\"max\":421.5}}",
+   "syn": "channel statistics; sensor daily values"
+  },
+  {
+   "name": "built_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Time (UTC) the row was last built or rebuilt; readings landed late after a satellite outage rebuild the day within 14 days",
+   "bd": "Tells a model when its features for the day were final, so a feature taken as at a date never uses readings that arrived later.",
+   "example": "2026-12-14T01:52:07Z",
+   "syn": "built at; rebuilt at"
+  }
+ ],
+ "measures": [
+  {
+   "name": "engine_day_count",
+   "agg": "count_distinct",
+   "expr": "engine_day_id",
+   "desc": "Count of distinct engine-days in the selection; filter on alarms or coverage for the population wanted."
+  },
+  {
+   "name": "readings_total",
+   "agg": "sum",
+   "expr": "reading_count",
+   "desc": "Readings received across the selected engine-days; adds up over days and engines."
+  },
+  {
+   "name": "good_readings_total",
+   "agg": "sum",
+   "expr": "good_reading_count",
+   "desc": "GOOD readings across the selected engine-days; the numerator of the good reading share."
+  },
+  {
+   "name": "alarm_readings_total",
+   "agg": "sum",
+   "expr": "alarm_reading_count",
+   "desc": "Readings in alarm across the selected engine-days; compared per engine at like load and hours run."
+  },
+  {
+   "name": "running_hours_total",
+   "agg": "sum",
+   "expr": "running_hours",
+   "desc": "Hours run across the selected engine-days; adds up over days to the hours maintenance intervals count."
+  },
+  {
+   "name": "mean_data_coverage_pct",
+   "agg": "avg",
+   "expr": "data_coverage_pct",
+   "desc": "Average share of each day covered by good readings across the selected engine-days; never summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "engine_days_with_alarm_count",
+   "type": "simple",
+   "measure": "engine_day_count",
+   "filter": "alarm_reading_count > 0",
+   "desc": "Engine-days with at least one reading in alarm: the early-warning days superintendents review per engine and week."
+  },
+  {
+   "name": "alarm_engine_day_share",
+   "type": "ratio",
+   "numerator": "engine_days_with_alarm_count",
+   "denominator": "engine_day_count",
+   "desc": "Share of engine-days with an alarm, per engine and month; a rising share on one unit is a fault developing."
+  },
+  {
+   "name": "good_reading_share",
+   "type": "ratio",
+   "numerator": "good_readings_total",
+   "denominator": "readings_total",
+   "desc": "Share of readings of GOOD quality per ship and month: the data coverage the predictive maintenance model depends on."
+  },
+  {
+   "name": "engine_running_hours",
+   "type": "simple",
+   "measure": "running_hours_total",
+   "desc": "Hours each engine or generator ran in the period, the use that running-hours maintenance intervals and wear are read against."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "engine_day_unique_natural_key",
+   "type": "uniqueness",
+   "selector": "vessel_id,component_id,business_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "One row per vessel, component and UTC day; a second row for the same day doubles its alarms and running hours."
+  },
+  {
+   "id": "engine_day_counts_consistent",
+   "type": "accuracy",
+   "selector": "reading_count,good_reading_count,alarm_reading_count,channel_count,alarm_channel_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "good_reading_count and alarm_reading_count are each at most reading_count, and alarm_channel_count is at most channel_count."
+  }
+ ],
+ "ai_instructions": "One row per engine per UTC day, rebuilt when late readings land (built_at). Counts and running hours add up over days; coverage, load and channel values are averaged, never summed. Read channel_stats_json one sensor_code at a time, comparing like engines at like load, and skip days with low data_coverage_pct. Only connected managed ships appear. No personal data.",
+ "ai_questions": "Which engines on vessel VSL-000412 had readings in alarm on more than three days last week? | How many hours did each generator on vessel VSL-000412 run in November 2026? | Which ships had engine-days with less than half of the day covered by good readings last month?",
+ "ai_synonyms": "Engine Daily Condition; Daily Engine Health Aggregate; Engine Condition Summary; Machinery Daily Telemetry"
+}

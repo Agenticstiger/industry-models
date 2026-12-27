@@ -1,0 +1,787 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP422 | Reference Data and Anchors
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic sl.mdm.party-change.v1 -> Databricks Unity Catalog sl_silver.reference.party_change_history (Delta)
+# Lineage   : Master data management hub, DP398 -> DP422 -> no reader in R1; meant for sanctions look-backs (DP166), road carrier vetting (DP256) and party resolution for customs filings
+# Grain     : One row per attribute change per party: each change of one Party Register attribute, or a merge into a surviving party, is an appended event, never edited; a correction is a new event
+# Standards : ISO 17442 (LEI); Regulation (EU) No 952/2013 (Union Customs Code); Regulation (EU) 2016/679 (GDPR)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.sl_reference.party_change_history_v1
+name: Party Change History
+description: 'The history of every change to a Party Register row: each rename, change of party type, country, parent,
+  group membership, status or carrier type, each LEI, EORI, VAT or IMO company number added, changed or removed,
+  and each duplicate merged into its survivor, one event per attribute change with the values before and after,
+  the effective date and the evidence. Renamed, merged or re-parented counterparties still resolve for past bills,
+  claims and sanctions look-backs.'
+domain: Reference Data and Anchors
+tags:
+- shipping-logistics
+- silver
+- domain-aggregated
+- reference
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp422
+  taxonomy-domain: reference
+  industry: shipping-logistics
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: sl-reference
+  business-value: 'Without the history a renamed or merged shipper looks like a new party: sanctions look-backs
+    miss the old name, past bills and claims cannot be tied to today''s entity, and a haulier that changed name
+    or VAT number gets loads without a fresh vetting check.'
+  grain: 'One row per attribute change per party: each change of one Party Register attribute, or a merge into a
+    surviving party, is an appended event, never edited; a correction is a new event'
+  consumers: sanctions-compliance-officers, customs-brokers, carrier-procurement-managers, data-stewards, ai-agents
+  generated-by: industry-models
+  standards: ISO 17442 (LEI); Regulation (EU) No 952/2013 (Union Customs Code); Regulation (EU) 2016/679 (GDPR)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: sl-reference
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-reference'
+    oncall: sl-reference-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Reference Data and Anchors
+    subdomain: Parties and Identifiers
+    businessCapability: dated history of party names, identifiers, parents, status and merges
+    valueStream: Data
+exposes:
+- exposeId: party_change_history
+  title: Party Change History
+  description: 'Without the history a renamed or merged shipper looks like a new party: sanctions look-backs miss
+    the old name, past bills and claims cannot be tied to today''s entity, and a haulier that changed name or VAT
+    number gets loads without a fresh vetting check. Grain: One row per attribute change per party: each change
+    of one Party Register attribute, or a merge into a surviving party, is an appended event, never edited; a correction
+    is a new event'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - silver
+  - domain-aggregated
+  - reference
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_silver
+      schema: reference
+      table: party_change_history
+      region: eu-central-1
+      partitionBy: &id001
+      - effective_from_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_silver
+  contract:
+    schema:
+    - name: party_change_id
+      type: STRING
+      required: true
+      description: Group surrogate key of one party change event, PCH- and nine digits, minted by the master data
+        hub when the change is committed; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Party Change ID
+      businessDefinition: Cites one change in a sanctions file, a vetting review or an audit, so the same change
+        is never counted twice when events are replayed.
+      validationRules:
+      - type: regex
+        constraint: ^PCH-[0-9]{9}$
+        message: Value must match pattern ^PCH-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: PCH-000412771
+        synonyms: party change key; change event id
+    - name: party_id
+      type: STRING
+      required: true
+      description: Party Register (DP398) key of the party that changed
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Party ID
+      businessDefinition: Links every former name and identifier to the one party key, so a rename or a new EORI
+        never splits a counterparty's bills, claims and screening history.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000412771
+        synonyms: party key; counterparty id
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: party_change_type_code
+      type: STRING
+      required: true
+      description: 'What changed, a list this product owns: one value per Party Register attribute (LEGAL_NAME,
+        PARTY_TYPE, COUNTRY, LEI, EORI, VAT_NUMBER, PARENT, STATUS and the rest) plus MERGED_INTO'
+      sensitivity: none
+      businessName: Party Change Type Code
+      businessDefinition: 'Routes each change: renames, country, parent and identifier changes start sanctions look-backs
+        and haulier re-vetting; MERGED_INTO retires a duplicate into its survivor; STATUS dates each block.'
+      validationRules:
+      - type: enum
+        constraint: LEGAL_NAME,PARTY_TYPE,NATURAL_PERSON,GROUP_ENTITY,COUNTRY,LEI,EORI,VAT_NUMBER,IMO_COMPANY_NUMBER,CARRIER_TYPE,PARENT,STATUS,MERGED_INTO
+        message: 'Value must be one of: LEGAL_NAME, PARTY_TYPE, NATURAL_PERSON, GROUP_ENTITY, COUNTRY, LEI, EORI,
+          VAT_NUMBER, IMO_COMPANY_NUMBER, CARRIER_TYPE, PARENT, STATUS, MERGED_INTO'
+      tags:
+      - dimension
+      labels:
+        example: LEGAL_NAME
+        synonyms: change type; changed attribute
+    - name: previous_value
+      type: STRING
+      required: false
+      description: Value before the change, as text in the Party Register's format for the attribute (a party_id
+        for PARENT); null when the attribute was empty
+      sensitivity: pii
+      businessName: Previous Value
+      businessDefinition: Keeps former names and identifiers joinable, so a past bill, claim or sanctions hit under
+        an old name or EORI still finds the party; a sole trader's value is personal data.
+      labels:
+        example: Example Freight Services B.V.
+        synonyms: old value; former value
+    - name: new_value
+      type: STRING
+      required: false
+      description: Value after the change, as text in the same format as previous_value; null when an identifier
+        was removed and on MERGED_INTO rows
+      sensitivity: pii
+      businessName: New Value
+      businessDefinition: The value in force from the effective date; screening and stewards compare it with the
+        register to find a change that has not reached a downstream system.
+      labels:
+        example: Example Forwarding B.V.
+        synonyms: new value; changed value
+    - name: merged_into_party_id
+      type: STRING
+      required: false
+      description: Party Register (DP398) key of the surviving party a duplicate was merged into; set on MERGED_INTO
+        rows only
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Merged Into Party ID
+      businessDefinition: Redirects the past bookings, bills and filings of a retired duplicate to its survivor,
+        so credit exposure and sanctions history are read on one entity.
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000400012
+        synonyms: surviving party; merge target
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: natural_person_flag
+      type: BOOLEAN
+      required: true
+      description: True when the party was a natural person (sole trader, self-employed courier, owner-driver) at
+        the change, as the Party Register held it
+      sensitivity: none
+      businessName: Natural Person Flag
+      businessDefinition: Marks events whose before and after values are personal data under GDPR; agents give counts
+        only for them, and the data protection officer reviews access to them.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: sole trader flag; individual
+    - name: carrier_type_code
+      type: STRING
+      required: false
+      description: Carrier type of the party at the change, from the Party Register's list (DP398); null for parties
+        that are not carriers
+      sensitivity: none
+      businessName: Carrier Type Code
+      businessDefinition: Lets road vetting pick the changes to hauliers, and the air and sea desks those to their
+        carriers, without the current register, whose value may since have changed.
+      validationRules:
+      - type: enum
+        constraint: SEA_CARRIER,NVOCC,AIRLINE,ROAD_HAULIER,RAIL_UNDERTAKING,INLAND_WATERWAY_CARRIER
+        message: 'Value must be one of: SEA_CARRIER, NVOCC, AIRLINE, ROAD_HAULIER, RAIL_UNDERTAKING, INLAND_WATERWAY_CARRIER'
+      tags:
+      - dimension
+      labels:
+        example: ROAD_HAULIER
+        synonyms: carrier type; carrier kind
+    - name: correction_flag
+      type: BOOLEAN
+      required: true
+      description: True when the event corrects a keying error rather than recording a real-world change, as the
+        data steward marks it
+      sensitivity: none
+      businessName: Correction Flag
+      businessDefinition: Keeps typo fixes out of rename, re-parenting and identifier-change counts and out of sanctions
+        look-backs, while the corrected value is still kept.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: correction; data fix
+    - name: party_change_source_code
+      type: STRING
+      required: true
+      description: What prompted the change, a list this product owns, recorded by the master data hub
+      sensitivity: none
+      businessName: Party Change Source Code
+      businessDefinition: STEWARD_ENTRY a steward's edit; GLEIF_RECORD an LEI record update; VIES_CHECK and EORI_CHECK
+        a validation result; COUNTERPARTY_NOTICE the party's own notice; DUPLICATE_MERGE a merge.
+      validationRules:
+      - type: enum
+        constraint: STEWARD_ENTRY,GLEIF_RECORD,VIES_CHECK,EORI_CHECK,COUNTERPARTY_NOTICE,DUPLICATE_MERGE
+        message: 'Value must be one of: STEWARD_ENTRY, GLEIF_RECORD, VIES_CHECK, EORI_CHECK, COUNTERPARTY_NOTICE,
+          DUPLICATE_MERGE'
+      tags:
+      - dimension
+      labels:
+        example: COUNTERPARTY_NOTICE
+        synonyms: change source; trigger
+    - name: source_document_ref
+      type: STRING
+      required: false
+      description: Reference of the document that evidences the change in the group's document store (registry extract,
+        GLEIF record, party letter); null for automated checks
+      sensitivity: internal
+      businessName: Source Document Ref
+      businessDefinition: Gives the proof behind a rename, re-parenting or identifier change, so a reviewer checks
+        the change against its source, not a second-hand copy.
+      labels:
+        example: DOC-PTY-2026-004127
+        synonyms: evidence reference; source document
+    - name: effective_from_date
+      type: DATE
+      required: true
+      description: Date the change took effect for the party (registry, GLEIF or customs date), not the date it
+        was keyed; the partition key
+      sensitivity: none
+      businessName: Effective From Date
+      businessDefinition: Fixes when each value applied, so a past booking, claim or sanctions hit is checked against
+        the name and identifiers the party had on that day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-10-01'
+        synonyms: effective date; valid from; change date
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the change was committed in the master data hub
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders same-day changes and shows how late a real-world change reached the register; a
+        long gap after the effective date is a stewarding finding.
+      labels:
+        example: '2026-10-03T09:41:07Z'
+        synonyms: commit time; change time
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: party_change_history_key_unique
+        type: uniqueness
+        selector: party_change_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (party_change_id) must be unique per record.
+      - id: party_change_history_required_complete
+        type: completeness
+        selector: party_id,party_change_type_code,natural_person_flag,correction_flag,party_change_source_code,effective_from_date,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: party_change_history_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: party_change_history_party_change_id_valid
+        type: valid_values
+        selector: party_change_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PCH-[0-9]{9}$.
+      - id: party_change_history_party_change_type_code_valid
+        type: valid_values
+        selector: party_change_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: LEGAL_NAME, PARTY_TYPE, NATURAL_PERSON, GROUP_ENTITY, COUNTRY, LEI,
+          EORI, VAT_NUMBER, IMO_COMPANY_NUMBER, CARRIER_TYPE, PARENT, STATUS, MERGED_INTO.'
+      - id: party_change_history_carrier_type_code_valid
+        type: valid_values
+        selector: carrier_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SEA_CARRIER, NVOCC, AIRLINE, ROAD_HAULIER, RAIL_UNDERTAKING, INLAND_WATERWAY_CARRIER.'
+      - id: party_change_history_party_change_source_code_valid
+        type: valid_values
+        selector: party_change_source_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: STEWARD_ENTRY, GLEIF_RECORD, VIES_CHECK, EORI_CHECK, COUNTERPARTY_NOTICE,
+          DUPLICATE_MERGE.'
+      - id: party_change_history_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: party_change_history_party_id_ref
+        type: valid_values
+        selector: party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null party_id must exist in Party Register (DP398).
+      - id: party_change_history_merged_into_party_id_ref
+        type: valid_values
+        selector: merged_into_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null merged_into_party_id must exist in Party Register (DP398).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-reference
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-sanctions-compliance-officers
+      - group:sl-customs-brokers
+      - group:sl-carrier-procurement-managers
+      - group:sl-data-stewards
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-silver-reference-pipeline
+      columnRestrictions:
+      - principal: group:sl-ai-agent-gateway
+        columns:
+        - previous_value
+        - new_value
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:sl-ai-agents
+        columns:
+        - previous_value
+        - new_value
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Dated history of party names, identifiers, parents, status and merges within the Reference
+        Data and Anchors domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: party_change_history_semantic_model
+    description: 'Business semantics of Party Change History (DP422) for analysts, BI tools and AI agents. Grain:
+      One row per attribute change per party: each change of one Party Register attribute, or a merge into a surviving
+      party, is an appended event, never edited; a correction is a new event Exports to an Open Semantic Interchange
+      (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: effective_from_date
+    entities:
+    - name: party_change_id
+      type: primary
+      expr: party_change_id
+      description: 'Primary key. One row per attribute change per party: each change of one Party Register attribute,
+        or a merge into a surviving party, is an appended event, never edited; a correction is a new event'
+    - name: party_id
+      type: foreign
+      expr: party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the party that changed
+    - name: merged_into_party_id
+      type: foreign
+      expr: merged_into_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the surviving party a duplicate was merged into; set on MERGED_INTO rows only
+    dimensions:
+    - name: party_change_type_code
+      type: categorical
+      expr: party_change_type_code
+      description: 'What changed, a list this product owns: one value per Party Register attribute (LEGAL_NAME,
+        PARTY_TYPE, COUNTRY, LEI, EORI, VAT_NUMBER, PARENT, STATUS and the rest) plus MERGED_INTO'
+    - name: natural_person_flag
+      type: categorical
+      expr: natural_person_flag
+      description: True when the party was a natural person (sole trader, self-employed courier, owner-driver) at
+        the change, as the Party Register held it
+    - name: carrier_type_code
+      type: categorical
+      expr: carrier_type_code
+      description: Carrier type of the party at the change, from the Party Register's list (DP398); null for parties
+        that are not carriers
+    - name: correction_flag
+      type: categorical
+      expr: correction_flag
+      description: True when the event corrects a keying error rather than recording a real-world change, as the
+        data steward marks it
+    - name: party_change_source_code
+      type: categorical
+      expr: party_change_source_code
+      description: What prompted the change, a list this product owns, recorded by the master data hub
+    - name: effective_from_date
+      type: time
+      expr: effective_from_date
+      description: Date the change took effect for the party (registry, GLEIF or customs date), not the date it
+        was keyed; the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: party_change_count
+      description: Count of distinct party change events selected; filter correction_flag = false for real-world
+        changes.
+      agg: count_distinct
+      expr: party_change_id
+      createMetric: false
+      aggTimeDimension: effective_from_date
+    - name: changed_party_count
+      description: Count of distinct parties with at least one selected change, a count of parties and never of
+        events.
+      agg: count_distinct
+      expr: party_id
+      createMetric: false
+      aggTimeDimension: effective_from_date
+    metrics:
+    - name: legal_identity_change_count
+      description: Real changes to parties' names, country, parent or legal identifiers in the period; each one
+        widens the sanctions look-back to the former values.
+      type: simple
+      measure: party_change_count
+      filter: party_change_type_code IN ('LEGAL_NAME', 'COUNTRY', 'PARENT', 'LEI', 'EORI', 'VAT_NUMBER', 'IMO_COMPANY_NUMBER')
+        AND correction_flag = false
+      owner: sl-reference
+    - name: hauliers_with_identity_change
+      description: Road hauliers whose name, country, parent, tax identifiers or status changed in the period; each
+        needs a vetting re-check before its next award.
+      type: simple
+      measure: changed_party_count
+      filter: carrier_type_code = 'ROAD_HAULIER' AND party_change_type_code IN ('LEGAL_NAME', 'COUNTRY', 'PARENT',
+        'EORI', 'VAT_NUMBER', 'STATUS') AND correction_flag = false
+      owner: sl-reference
+    - name: eori_change_count
+      description: EORI numbers added, changed or removed in the period; filings lodged under the old number around
+        the effective date are checked.
+      type: simple
+      measure: party_change_count
+      filter: party_change_type_code = 'EORI' AND correction_flag = false
+      owner: sl-reference
+    - name: merged_duplicate_party_count
+      description: Duplicate parties merged into a surviving party in the period; the stewards' measure of how far
+        the one-legal-entity rule has been applied.
+      type: simple
+      measure: changed_party_count
+      filter: party_change_type_code = 'MERGED_INTO'
+      owner: sl-reference
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per attribute change per party: each change of one Party Register attribute, or a merge into
+        a surviving party, is an appended event, never edited; a correction is a new event'
+      ai-instructions: 'Events are immutable: count distinct party_change_id, and drop correction_flag = true for
+        real-world changes. Join on party_id. Value on a date: new_value of the latest event on or before it, else
+        previous_value of the first event, else the register''s value. previous_value and new_value can be a sole
+        trader''s name or identifiers and are withheld from agents: give counts.'
+      ai-example-questions: How many road hauliers changed name, VAT number or status in the last 90 days? | How
+        many duplicate parties were merged into a surviving party in 2026? | How many EORI numbers were added, changed
+        or removed in each month of 2026?
+      ai-synonyms: Party History; Counterparty Change Log; Party Master History; Business Partner Change History
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp422_party_change_history.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+builds:
+- id: ingest-party-change-history
+  description: Continuously lands sl.mdm.party-change.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table sl_silver.reference.party_change_history on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - party_change_history
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.mdm.party-change.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_silver/reference/dlq/party_change_history
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.mdm.party-change.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-party-change-history-v1
+consumes:
+- productId: bronze.sl_reference.party_register_v1
+  exposeId: party_register
+  versionConstraint: ^1.0.0
+  purpose: Column merged_into_party_id is a foreign key into DP398, so this product reads that port to resolve and
+    validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: bronze.sl_reference.party_register_v1
+    exposeId: party_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Master data management hub, party change events with before and after values (over Redpanda),
+      appended as immutable events and joined to the Party Register on party_id
+    taxonomy-lineage: Master data management hub, DP398 -> DP422 -> no reader in R1; meant for sanctions look-backs
+      (DP166), road carrier vetting (DP256) and party resolution for customs filings
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-reference
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/dp422_party_change_history.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/silver/dp422_party_change_history.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-sanctions-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-customs-brokers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-carrier-procurement-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-silver-reference-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: party_change_history
+    rules:
+    - id: party_change_history_merge_has_survivor
+      type: accuracy
+      selector: party_change_type_code,merged_into_party_id,party_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Every MERGED_INTO event names a surviving merged_into_party_id other than the party itself, and
+        only MERGED_INTO events carry one.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: party_change_type_code (STRING), merged_into_party_id
+        (STRING), party_id (STRING)'
+    - id: party_change_history_values_differ
+      type: accuracy
+      selector: party_change_type_code,previous_value,new_value
+      threshold: 1.0
+      operator: '>='
+      severity: warn
+      description: On every event other than MERGED_INTO, previous_value and new_value differ (nulls compared as
+        equal); an event that changes nothing is a replay or an emitter fault.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: party_change_type_code (STRING), previous_value
+        (STRING), new_value (STRING)'

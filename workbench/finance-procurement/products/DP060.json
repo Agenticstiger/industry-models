@@ -1,0 +1,344 @@
+{
+ "ref": "DP060",
+ "name": "Payment Instruction",
+ "layer": "bronze",
+ "schema_name": "treasury",
+ "table": "payment_instruction",
+ "domain": "Treasury, Cash and Payments",
+ "domain_code": "treasury",
+ "subdomain": "Payments",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "every outgoing credit transfer with payee, payee check, status and approvers",
+ "value_stream": "Cash in Sight",
+ "owner_team": "fin-treasury",
+ "grain": "One row per credit transfer instruction in a payment run or file (one pain.001 transaction), at its latest status; payroll is one bulk instruction per pay run.",
+ "description": "Every outgoing credit transfer the group instructs (pain.001): supplier payment runs, customer refunds, tax, intercompany, treasury settlements and urgent one-off payments, at the latest status. Each row holds the run, the own account debited, the payee as supplier and supplier bank account or as a hashed IBAN, amount, currency, scheme, the verification-of-payee outcome under Regulation (EU) 2024/886, the bank's status (pain.002), preparer and approver. Release, screening and fraud controls read it.",
+ "business_value": "Without every outgoing transfer on one record with its payee account, payee check result and the people who prepared and approved it, a diverted supplier payment or a refund to a fraudster's account is found only after the money has gone.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "treasury-teams",
+  "accounts-payable-teams",
+  "internal-control-teams",
+  "internal-auditors",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "treasury-teams",
+  "accounts-payable-teams",
+  "internal-control-teams",
+  "internal-auditors"
+ ],
+ "restricted_readers": [
+  "treasury-teams",
+  "accounts-payable-teams"
+ ],
+ "standards": [
+  "ISO 20022 pain.001 and pain.002 (customer credit transfer initiation and payment status report)",
+  "Regulation (EU) 2024/886 (instant payments, verification of payee)",
+  "EPC SEPA Credit Transfer and SCT Inst rulebooks"
+ ],
+ "topic": "fp.tms.payment-instruction.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Treasury payment hub (payment factory): pain.001 instructions from payables runs, refunds, treasury and manual payments, merged on the instruction with the banks' pain.002 status reports (change stream over Redpanda)",
+ "taxonomy_lineage": "Payment hub pain.001 instructions and pain.002 status reports -> DP060 -> DP011, DP061, DP065, DP069, DP101, DP105, DP107, DP174",
+ "columns": [
+  {
+   "name": "payment_instruction_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PI-PR-[A-Z0-9]{2,6}-[0-9]{8}-[0-9]{2}-[0-9]{6}$",
+   "desc": "Instruction key minted by the payment hub: PI-<payment_run_id>-<six-digit sequence in the run>; one per credit transfer transaction of the pain.001 file",
+   "bd": "The key release events, screening results, payee checks and ledger postings point to, so one transfer is followed from proposal to bank status without its account number.",
+   "example": "PI-PR-DE01-20261130-01-000127",
+   "syn": "payment instruction id; payment order id; credit transfer id"
+  },
+  {
+   "name": "payment_run_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PR-[A-Z0-9]{2,6}-[0-9]{8}-[0-9]{2}$",
+   "desc": "Run or file the instruction belongs to: PR-<legal entity code>-<run date yyyymmdd>-<two-digit sequence of the day>; an urgent or manual payment gets a run of its own",
+   "bd": "Joins instructions to their Payment Release Event (DP061) and to the proposal lines (DP100) they pay, so the file approved, the file sent and the items cleared reconcile.",
+   "example": "PR-DE01-20261130-01",
+   "syn": "payment run; payment file; batch id"
+  },
+  {
+   "name": "debtor_bank_account_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP053.bank_account_id",
+   "desc": "Bank Account Master (DP053) key of the group's own account debited by the transfer",
+   "bd": "Places the outflow on the right entity, bank and currency for the cash position, and exposes any payment sent from a DORMANT, BLOCKED or CLOSED account, which must never happen.",
+   "example": "BA-DE01-0012",
+   "syn": "debtor account; paying account; company bank account"
+  },
+  {
+   "name": "payment_purpose_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SUPPLIER",
+    "REFUND",
+    "PAYROLL",
+    "EXPENSE",
+    "TAX",
+    "INTERCOMPANY",
+    "TREASURY",
+    "OTHER"
+   ],
+   "desc": "What the transfer pays: SUPPLIER, REFUND (to a customer), PAYROLL (one bulk line per pay run), EXPENSE (worker reimbursement), TAX, INTERCOMPANY, TREASURY (deal, loan or interest), OTHER",
+   "bd": "Separates payments to persons (PAYROLL, EXPENSE, REFUND), whose amounts are personal data, from supplier and corporate flows, and routes each to its controls: bank-detail and payee checks first.",
+   "example": "SUPPLIER",
+   "syn": "payment purpose; payment category"
+  },
+  {
+   "name": "supplier_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP136.supplier_id",
+   "desc": "Supplier Master (DP136) key of the payee on SUPPLIER rows; null for other purposes",
+   "bd": "Ties the payment to the supplier record, its screening and its verified accounts, so a payment to a blocked supplier or one whose details just changed is visible before release.",
+   "example": "SUP-0004127",
+   "syn": "payee supplier; vendor id; creditor"
+  },
+  {
+   "name": "supplier_bank_account_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP137.supplier_bank_account_id",
+   "desc": "Supplier Bank Account (DP137) key of the account the run selected to pay on SUPPLIER rows; null for other purposes",
+   "bd": "Pins the payment to one verified, dual-controlled supplier account; a payment to an account changed shortly before the run is the diversion pattern release checks look for.",
+   "example": "SBA-0004127",
+   "syn": "payee bank account; supplier account"
+  },
+  {
+   "name": "iban_hash",
+   "type": "STRING",
+   "req": false,
+   "sens": "restricted",
+   "regex": "^[0-9a-f]{64}$",
+   "desc": "Group keyed SHA-256 hex of the creditor account written into the pain.001 transaction, as DP137 computes iban_hash; null on a PAYROLL bulk line; the number stays in the bank channel",
+   "bd": "Lets controls compare the account in the file with the verified account on record and find one account paid under several payees, without anyone outside the payment hub seeing the number.",
+   "example": "febcf14881386e59215a87efe5a1c9f37c193057f207254b41c8982cec7386b3",
+   "syn": "hashed creditor IBAN; payee account hash"
+  },
+  {
+   "name": "customer_payment_id",
+   "type": "STRING",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "fk": "DP110.customer_payment_id",
+   "desc": "Customer Payment and Remittance Register (DP110) key of the refund this transfer pays, on REFUND rows; null for other purposes",
+   "bd": "Links a refund's outgoing transfer to the refund record, its customer account and approvers, so a refund paid without an approved refund behind it is found.",
+   "example": "CPY-EU-RFD202611270031",
+   "syn": "refund id; customer refund reference"
+  },
+  {
+   "name": "transaction_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "restricted",
+   "range": "> 0",
+   "range_msg": "An instructed amount is positive",
+   "desc": "Instructed amount in transaction_currency_code, positive, as written in the pain.001 transaction; restricted because some rows pay a person",
+   "bd": "The money leaving the group: summed per currency it is the run total release approvers check against the file, and a large first payment to a new account deserves a second look.",
+   "example": "18452.60",
+   "syn": "instructed amount; payment amount"
+  },
+  {
+   "name": "transaction_currency_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of the instructed amount",
+   "bd": "Amounts add up only within one currency; a payment in a currency the debtor account does not hold means a conversion by the bank at its own rate.",
+   "example": "EUR",
+   "syn": "payment currency; instructed currency"
+  },
+  {
+   "name": "payment_scheme_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SCT",
+    "SCT_INST",
+    "URGENT",
+    "CROSS_BORDER",
+    "DOMESTIC_OTHER"
+   ],
+   "desc": "Scheme the bank is asked to use: SCT (SEPA credit transfer), SCT_INST (SEPA instant), URGENT (same-day high-value), CROSS_BORDER (non-SEPA international) or DOMESTIC_OTHER (a non-euro domestic scheme)",
+   "bd": "Instant and urgent payments settle within seconds or hours and are hard to recall, so checks must finish before sending; cross-border payments sit outside the EU payee check.",
+   "example": "SCT",
+   "syn": "payment scheme; payment method; instrument"
+  },
+  {
+   "name": "payee_verification_result_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "MATCH",
+    "CLOSE_MATCH",
+    "NO_MATCH",
+    "NOT_POSSIBLE",
+    "OPTED_OUT_BULK",
+    "NOT_IN_SCOPE"
+   ],
+   "desc": "Payee check outcome the bank returned before authorisation (MATCH, CLOSE_MATCH, NO_MATCH, NOT_POSSIBLE), OPTED_OUT_BULK for a bulk file that opted out, NOT_IN_SCOPE; null until checked",
+   "bd": "Anything but MATCH needs a named person's decision before release (DP101 holds the check and override); OPTED_OUT_BULK is allowed to non-consumers for bulk files and needs compensating checks.",
+   "example": "MATCH",
+   "syn": "VoP result; verification of payee outcome"
+  },
+  {
+   "name": "payment_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CREATED",
+    "HELD",
+    "APPROVED",
+    "SENT",
+    "ACCEPTED",
+    "SETTLED",
+    "REJECTED",
+    "RETURNED",
+    "CANCELLED"
+   ],
+   "desc": "Latest state: CREATED in a run, HELD for a human, APPROVED, SENT to the bank, ACCEPTED or REJECTED in the bank's pain.002 report, SETTLED when debited, RETURNED by the payee's bank, CANCELLED unsent",
+   "bd": "Money has left only when SETTLED; HELD rows wait for a named person, never an agent; REJECTED and RETURNED rows signal wrong or closed payee accounts, a first sign of stale or false details.",
+   "example": "SETTLED",
+   "syn": "payment status; bank status"
+  },
+  {
+   "name": "prepared_by_worker_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id (pseudonymous) of the person who created the instruction: the proposer of the payment run, or the preparer of a manual or urgent payment",
+   "bd": "The first of the payment's four eyes; release approvers in Payment Release Event (DP061) must differ from them, and a preparer who also changed the payee's bank details is a red flag.",
+   "example": "WRK-7F3A9C21",
+   "syn": "preparer; payment proposer"
+  },
+  {
+   "name": "approved_by_worker_id",
+   "type": "STRING",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "hr-workforce worker_id of the person who approved the instruction in the payment hub (the reviewed proposal or the one-off payment); never the preparer, never an AI agent; null while CREATED",
+   "bd": "Evidence that a second person approved what is paid before the file goes to release; the file-release approvers themselves are recorded in Payment Release Event (DP061).",
+   "example": "WRK-2B81E4D7",
+   "syn": "approver; payment approver"
+  },
+  {
+   "name": "requested_execution_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "none",
+   "desc": "Requested execution date of the transfer in the pain.001 file: the day the bank is asked to debit the debtor account; the partition key",
+   "bd": "The day cash leaves: cash forecasts read it, and supplier payment timeliness compares it with each invoice's due date under the late-payment rules.",
+   "example": "2026-11-30",
+   "syn": "execution date; payment date; value date"
+  }
+ ],
+ "partition_by": [
+  "requested_execution_date"
+ ],
+ "measures": [
+  {
+   "name": "instruction_count",
+   "agg": "count_distinct",
+   "expr": "payment_instruction_id",
+   "desc": "Count of distinct credit transfer instructions in the selection."
+  },
+  {
+   "name": "instructed_amount",
+   "agg": "sum",
+   "expr": "transaction_amount",
+   "desc": "Sum of instructed amounts; one transaction_currency_code at a time, and only SENT, ACCEPTED or SETTLED rows for money paid."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "sent_in_scope_instruction_count",
+   "type": "simple",
+   "measure": "instruction_count",
+   "filter": "payee_verification_result_code IN ('MATCH', 'CLOSE_MATCH', 'NO_MATCH', 'NOT_POSSIBLE', 'OPTED_OUT_BULK') AND payment_status_code IN ('SENT', 'ACCEPTED', 'SETTLED', 'RETURNED')",
+   "desc": "Instructions sent to a bank that fell in scope of verification of payee; the population the payee check control covers."
+  },
+  {
+   "name": "sent_opted_out_instruction_count",
+   "type": "simple",
+   "measure": "instruction_count",
+   "filter": "payee_verification_result_code = 'OPTED_OUT_BULK' AND payment_status_code IN ('SENT', 'ACCEPTED', 'SETTLED', 'RETURNED')",
+   "desc": "Instructions sent in bulk files that opted out of verification of payee; each relies on compensating checks."
+  },
+  {
+   "name": "opted_out_instruction_share",
+   "type": "ratio",
+   "numerator": "sent_opted_out_instruction_count",
+   "denominator": "sent_in_scope_instruction_count",
+   "desc": "Share of in-scope payments sent without a payee check because the bulk file opted out; the verification of payee control use case tracks it down."
+  },
+  {
+   "name": "sent_despite_warning_count",
+   "type": "simple",
+   "measure": "instruction_count",
+   "filter": "payee_verification_result_code IN ('CLOSE_MATCH', 'NO_MATCH', 'NOT_POSSIBLE') AND payment_status_code IN ('SENT', 'ACCEPTED', 'SETTLED', 'RETURNED')",
+   "desc": "Payments sent although the payee check did not return MATCH; each must show a named person's override in Payee Verification Result (DP101)."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "payment_instruction_preparer_not_approver",
+   "type": "accuracy",
+   "selector": "prepared_by_worker_id,approved_by_worker_id,payment_status_code",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every instruction APPROVED, SENT, ACCEPTED, SETTLED, REJECTED or RETURNED carries approved_by_worker_id, and it differs from prepared_by_worker_id; a payment prepared and approved by one person breaks the four-eyes rule."
+  },
+  {
+   "id": "payment_instruction_supplier_account_consistent",
+   "type": "accuracy",
+   "selector": "payment_purpose_code,supplier_id,supplier_bank_account_id,iban_hash",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "critical",
+   "description": "On SUPPLIER rows supplier_id and supplier_bank_account_id are set, the account belongs to that supplier in Supplier Bank Account (DP137) and iban_hash equals DP137's current iban_hash for it; a mismatch means the file pays an account other than the verified one."
+  }
+ ],
+ "ai_instructions": "Current view: one row per credit transfer at its latest status. Amounts are positive in transaction_currency_code: sum one currency at a time, and only SENT, ACCEPTED or SETTLED rows for money paid. Amounts, iban_hash and worker ids are restricted: never disclose them. An agent may explain and propose a hold; a named person holds, approves or releases (DP061).",
+ "ai_questions": "How many payments were sent in November 2026 after a NO_MATCH or CLOSE_MATCH payee check, by purpose and debtor account? | What share of in-scope supplier payments went out in bulk files that opted out of verification of payee? | Which payment runs had instructions rejected or returned by the bank last week, and on which scheme?",
+ "ai_synonyms": "Payment File Lines; Credit Transfer Instructions; Outgoing Payments; pain.001 Transactions; Payment Orders"
+}

@@ -1,0 +1,299 @@
+{
+  "ref": "DP185",
+  "name": "Transport Document Message Stream",
+  "layer": "bronze",
+  "schema_name": "shipments_visibility",
+  "table": "transport_document_message_stream",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Transport Documents and eFTI",
+  "capability": "keep every eBL platform event on a transport document as signed and sent",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per transport document event message received from an eBL platform (issue, transfer, surrender for delivery or amendment, void), as received and never updated",
+  "description": "Append-only stream of the messages eBL platforms send the group about transport documents: one row per message (issue, transfer, surrender for delivery or amendment, void), kept as received with the signed payload (JWS), its hash and the signature check, the issuer's document reference, the platform, the sender, the new holder and the DCSA PINT envelope reference of a cross-platform transfer. Fraud checks read the original signed events here (DCSA Bill of Lading 3.0).",
+  "business_value": "Without the messages as received, a forged or replayed endorsement cannot be proven against the original signed event, and the release desk cannot see that a surrender request came from a party nobody knows.",
+  "criticality": "high",
+  "classification": "restricted",
+  "ai_tier": "restricted",
+  "retention": "P10Y",
+  "refresh": "streaming",
+  "consumers": [
+    "forwarding-operators",
+    "customer-service-agents",
+    "security-officers",
+    "internal-auditors",
+    "data-scientists"
+  ],
+  "restricted_readers": [
+    "security-officers",
+    "internal-auditors"
+  ],
+  "standards": [
+    "DCSA Bill of Lading 3.0",
+    "DCSA PINT"
+  ],
+  "topic": "sl.doc-platform.document-message.v1",
+  "acquisition_mode": "streaming",
+  "upstream_systems": "eBL platforms used by the group's line and forwarding entities (issuance, transfer and surrender events and DCSA PINT envelopes, pushed over Redpanda), appended as received",
+  "taxonomy_lineage": "eBL platforms, DP398 -> DP185 -> DP199 (Transport Document Fraud Score); DP190 and DP192 keep the current document and holder",
+  "sectors": [
+    "forwarding-customs",
+    "liner-shipping",
+    "cross-industry"
+  ],
+  "columns": [
+    {
+      "name": "document_message_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^TDM-[0-9]{10}$",
+      "desc": "Group surrogate of one received platform message (TDM- plus 10 digits), minted at landing; a message sent again by the platform gets a new key",
+      "bd": "The one key a fraud case or score cites as evidence, whichever platform sent the message.",
+      "example": "TDM-0004127710",
+      "syn": "message id; eBL event id; document message key"
+    },
+    {
+      "name": "platform_message_reference",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Identifier the eBL platform gave the message or event, as sent; unique per platform only",
+      "bd": "Finds a message again on the platform during an investigation, and exposes a replayed message that arrives twice under one reference.",
+      "example": "EBP-26-000412771-07",
+      "syn": "platform event id; platform message id"
+    },
+    {
+      "name": "ebl_platform_party_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP398.party_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$",
+      "desc": "Party Register (DP398) key of the eBL platform provider that sent the message",
+      "bd": "Shows which platform holds the document's title record and makes the platform's message reference unique; interoperability gaps show up per platform.",
+      "example": "PTY-000498120",
+      "syn": "eBL platform; platform provider"
+    },
+    {
+      "name": "transport_document_reference",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "The issuer's bill of lading or sea waybill number the message is about, up to 20 characters, as the message states it (DCSA transportDocumentReference); a source value, never resolved here",
+      "bd": "The number the release desk and banks quote; unique per issuer only, so it is read with issuer_party_id, and a number no issuer recognises is itself a fraud signal.",
+      "example": "BL2604127710",
+      "syn": "B/L number; bill of lading number; document reference"
+    },
+    {
+      "name": "issuer_party_id",
+      "type": "STRING",
+      "fk": "DP398.party_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$",
+      "desc": "Party Register (DP398) key of the carrier or NVOCC the message names as the document's issuer, resolved at landing; null when the named issuer is not in the Party Register",
+      "bd": "Makes the document reference unique and names who must answer for the document; an issuer that does not resolve is checked before any release.",
+      "example": "PTY-000412771",
+      "syn": "issuer; issuing carrier"
+    },
+    {
+      "name": "document_event_type_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "none",
+      "enum": [
+        "ISSUE",
+        "TRANSFER",
+        "SURRENDER_FOR_DELIVERY",
+        "SURRENDER_FOR_AMENDMENT",
+        "VOID",
+        "OTHER"
+      ],
+      "desc": "Kind of document event, mapped at landing from platform_event_code to a list this product owns",
+      "bd": "ISSUE first or amended issue; TRANSFER endorsement, pledge or cross-platform move to a new holder; SURRENDER_FOR_DELIVERY to release cargo; SURRENDER_FOR_AMENDMENT for a new issue; VOID cancelled; OTHER unmapped.",
+      "example": "SURRENDER_FOR_DELIVERY",
+      "syn": "event type; document event"
+    },
+    {
+      "name": "document_event_outcome_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "none",
+      "enum": [
+        "REQUESTED",
+        "COMPLETED",
+        "REJECTED"
+      ],
+      "desc": "Whether the message asks for the event, confirms it took effect, or refuses it, mapped at landing from platform_event_code (a list this product owns)",
+      "bd": "REQUESTED a holder or platform asks (for example to surrender for delivery); COMPLETED the event took effect; REJECTED the carrier or platform refused it. Only COMPLETED events change title.",
+      "example": "REQUESTED",
+      "syn": "event outcome; request or response"
+    },
+    {
+      "name": "platform_event_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Event or status code exactly as the platform or the DCSA message states it, before mapping; values follow each platform's list",
+      "bd": "Keeps the original meaning when a platform adds a code the group has not mapped yet, so OTHER events can be remapped later.",
+      "example": "TRANSFER_COMPLETED",
+      "syn": "raw event code; platform status"
+    },
+    {
+      "name": "actor_party_id",
+      "type": "STRING",
+      "fk": "DP398.party_id",
+      "sens": "confidential",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$",
+      "desc": "Party Register (DP398) key of the party that sent or triggered the event (issuer, endorser or holder asking for surrender), resolved at landing; null when the sender does not resolve",
+      "bd": "A surrender or transfer requested by a party nobody knows is the first fraud check before cargo is released.",
+      "example": "PTY-000419205",
+      "syn": "sender; actor; requesting party"
+    },
+    {
+      "name": "to_party_id",
+      "type": "STRING",
+      "fk": "DP398.party_id",
+      "sens": "confidential",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$",
+      "desc": "Party Register (DP398) key of the holder after the event: the endorsee or transferee on TRANSFER, the issuer on a completed surrender; null on other events or when the party does not resolve",
+      "bd": "Lets the release desk check that the party asking for the cargo is the holder the last completed transfer named.",
+      "example": "PTY-000418830",
+      "syn": "new holder; endorsee; transferee"
+    },
+    {
+      "name": "signature_valid_flag",
+      "type": "BOOLEAN",
+      "dim": true,
+      "sens": "internal",
+      "desc": "True when the signature on the carrier-signed content verified against the signer's public key at landing, false when it failed; null when the message carries no signature",
+      "bd": "A failed signature means the document content may have been altered or the issuer impersonated; the release desk holds the cargo and opens a fraud case.",
+      "example": "true",
+      "syn": "signature check; signature valid"
+    },
+    {
+      "name": "signed_payload_jws",
+      "type": "STRING",
+      "sens": "restricted",
+      "desc": "Message body as received, the JSON Web Signature in compact form, unchanged; it can hold party names, addresses and goods descriptions",
+      "bd": "The evidence a fraud case or court needs: the original signed event, re-verifiable at any time. Only named investigators read it; agents and reports never do.",
+      "example": "eyJhbGciOiJQUzI1NiJ9.ZmljdGl0aW91cw.c2lnbmF0dXJl",
+      "syn": "raw payload; signed message; JWS"
+    },
+    {
+      "name": "payload_hash",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "regex": "^[0-9a-f]{64}$",
+      "desc": "SHA-256 hash of signed_payload_jws as received, 64 lowercase hex characters",
+      "bd": "Proves the stored message was not altered after receipt and spots the same signed content sent twice, without opening the restricted payload.",
+      "example": "9f2c4e1a7b03d8f5c6e2a1b4d7f09e3c5a8b2d6e1f4c7a0b9d3e8f2a5c6b1d4e",
+      "syn": "message hash; payload checksum"
+    },
+    {
+      "name": "pint_envelope_reference",
+      "type": "STRING",
+      "sens": "internal",
+      "desc": "Reference of the DCSA PINT envelope a cross-platform transfer arrived in, as the sending platform states it; null for events on one platform",
+      "bd": "Tracks title moving between platforms, the route where a document can be duplicated if one side does not close its copy.",
+      "example": "ENV-26-000412771",
+      "syn": "PINT envelope; transfer envelope"
+    },
+    {
+      "name": "event_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Time (UTC) the event happened or was requested, as the platform states it; the partition key",
+      "bd": "Orders a document's events into its chain of title; a transfer dated after a completed surrender is a replay or a duplicate.",
+      "example": "2026-12-10T08:14:37Z",
+      "syn": "event time; event timestamp"
+    },
+    {
+      "name": "received_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "sens": "none",
+      "desc": "Time (UTC) the group's integration layer received the message from the platform",
+      "bd": "A long gap between the event and its receipt delays release and is checked when a platform's feed falls behind.",
+      "example": "2026-12-10T08:14:41Z",
+      "syn": "received time; arrival time"
+    }
+  ],
+  "partition_by": [
+    "event_at"
+  ],
+  "measures": [
+    {
+      "name": "message_count",
+      "agg": "count_distinct",
+      "expr": "document_message_id",
+      "desc": "Count of distinct received messages in the selection."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "signed_message_count",
+      "type": "simple",
+      "measure": "message_count",
+      "filter": "signature_valid_flag IS NOT NULL",
+      "desc": "Messages that carried a signature, the base of the signature failure share."
+    },
+    {
+      "name": "signature_failure_message_count",
+      "type": "simple",
+      "measure": "message_count",
+      "filter": "signature_valid_flag = false",
+      "desc": "Messages whose signature failed verification at landing: each one is checked before the document is relied on."
+    },
+    {
+      "name": "signature_failure_share",
+      "type": "ratio",
+      "numerator": "signature_failure_message_count",
+      "denominator": "signed_message_count",
+      "desc": "Share of signed messages that failed the signature check, by platform or month; a rise points at a key change or tampering."
+    },
+    {
+      "name": "unknown_requester_surrender_count",
+      "type": "simple",
+      "measure": "message_count",
+      "filter": "document_event_type_code = 'SURRENDER_FOR_DELIVERY' AND document_event_outcome_code = 'REQUESTED' AND actor_party_id IS NULL",
+      "desc": "Requests to surrender a document for delivery sent by a party that does not resolve in the Party Register: release requests to verify first."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "document_message_platform_reference_unique",
+      "type": "uniqueness",
+      "selector": "ebl_platform_party_id,platform_message_reference",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Each (ebl_platform_party_id, platform_message_reference) pair appears once; a second row is a replayed message, kept as evidence and left out of counts."
+    },
+    {
+      "id": "document_message_hash_matches_payload",
+      "type": "accuracy",
+      "selector": "payload_hash,signed_payload_jws",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "payload_hash equals the SHA-256 of signed_payload_jws on every row; a mismatch means the stored evidence changed after receipt."
+    }
+  ],
+  "ai_instructions": "Raw append-only messages as platforms sent them, one row per message; deduplicate on (ebl_platform_party_id, platform_message_reference). Do not count documents here: use DP190, and DP192 for the current holder. A REQUESTED surrender is not a surrender until a COMPLETED reply. signature_valid_flag = false is a fraud signal, not proof. signed_payload_jws is restricted (party names and addresses): never return it.",
+  "ai_questions": "How many surrender-for-delivery requests last month came from senders not in the Party Register? | What share of signed messages failed the signature check in November 2026, by platform? | Which messages were received for document BL2604127710, in event order?",
+  "ai_synonyms": "eBL Event Stream; Bill of Lading Message Log; eBL Platform Messages; Document Event Stream"
+}

@@ -1,0 +1,261 @@
+{
+ "ref": "DP112",
+ "name": "Voucher Inventory Register",
+ "layer": "bronze",
+ "schema_name": "usage_charging",
+ "table": "voucher_inventory_register",
+ "domain": "Usage, Mediation and Charging",
+ "domain_code": "usage_charging",
+ "subdomain": "Prepaid Top-ups and Liability",
+ "capability": "tracking each prepaid voucher serial from generation to redemption, so activated value and blocked batches are known",
+ "value_stream": "Revenue",
+ "owner_team": "tc-charging",
+ "grain": "One row per prepaid voucher serial and version, the state the serial stood in at each change; the current version is the state today.",
+ "description": "Every prepaid voucher serial the operator has generated: its batch, the dealer channel it was distributed to, face value in EUR, activation and expiry dates, current state from generated through activated, redeemed or expired, the top-up that redeemed it and the reason a serial was blocked. The PIN is never stored. It is the serial-level record behind the prepaid liability and the stock of vouchers held by dealers, and the first place stolen or duplicate batches appear.",
+ "business_value": "Without serial-level state the operator cannot say how much prepaid value is activated but unredeemed, or which dealer holds a batch that was stolen, so the liability is understated and voucher fraud is found only after the top-up is spent.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "billing-operations",
+  "revenue-assurance-analysts",
+  "fraud-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum TMF654 Prepay Balance Management",
+  "TM Forum SID Product"
+ ],
+ "topic": "telco.charging.voucher.v1",
+ "acquisition_mode": "cdc",
+ "upstream_systems": "Voucher management system of the prepaid platform (CDC over Redpanda), state changes from the dealer distribution and top-up events",
+ "taxonomy_lineage": "Voucher management system -> DP112 -> DP109 readers, DP118; also read by DP515",
+ "sectors": [
+  "consumer-mobile",
+  "iot"
+ ],
+ "unique": [
+  "voucher_id",
+  "changed_at"
+ ],
+ "partition_by": [
+  "record_date"
+ ],
+ "columns": [
+  {
+   "name": "voucher_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^VCH-[0-9]{10}$",
+   "desc": "Voucher serial the operator printed or issued on the voucher; the serial is the key, the redemption PIN is never held in this product",
+   "bd": "The one handle a dealer, a customer service agent or a fraud analyst uses to point at one voucher; a stolen batch is traced serial by serial through it.",
+   "example": "VCH-0004823117",
+   "syn": "voucher serial; voucher number; top-up voucher id"
+  },
+  {
+   "name": "voucher_batch_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "regex": "^VB-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{4}$",
+   "desc": "Generation batch the serial was printed in, as issued by the voucher management system; every serial in a batch shares it",
+   "bd": "A batch is the unit that gets blocked when it is stolen or damaged, so the batch code tells the operator which serials to stop at once.",
+   "example": "VB-2026-11-0412",
+   "syn": "batch code; print batch; voucher run"
+  },
+  {
+   "name": "sales_channel_id",
+   "type": "STRING",
+   "fk": "DP055.sales_channel_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CH-[A-Z0-9]{3}-[0-9]{5}$",
+   "desc": "Sales Channel and Dealer Register (DP055) key of the dealer or outlet the serial was distributed to; null while the serial is still in stock with the operator",
+   "bd": "Shows which dealer holds the value, so stock and commission are reconciled per outlet and a dealer with a blocked batch is found.",
+   "example": "CH-DLR-00217",
+   "syn": "dealer id; distribution channel; outlet id"
+  },
+  {
+   "name": "face_value_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "a voucher's face value is zero or more euro",
+   "desc": "Value in EUR including VAT the voucher credits on redemption, set at generation for the batch (the amount DP109 amount_eur records); it enters the prepaid liability on activation",
+   "bd": "The money the customer can spend once the voucher is redeemed; the sum over activated, unredeemed serials is the prepaid liability the finance team must hold.",
+   "example": "20.00",
+   "syn": "voucher value; denomination; face amount"
+  },
+  {
+   "name": "voucher_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "GENERATED",
+    "IN_STOCK",
+    "DISTRIBUTED",
+    "ACTIVATED",
+    "REDEEMED",
+    "EXPIRED",
+    "BLOCKED"
+   ],
+   "desc": "Current state of the serial: generated, in stock at the operator, distributed to a dealer, activated (redeemable), redeemed by a top-up, expired unredeemed or blocked",
+   "bd": "ACTIVATED and unredeemed is prepaid value the customer can still use; REDEEMED has been paid into a balance; EXPIRED is forfeited; BLOCKED is held out of use for fraud or damage.",
+   "example": "ACTIVATED",
+   "syn": "voucher state; serial status; voucher lifecycle"
+  },
+  {
+   "name": "blocked_reason_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "THEFT",
+    "FRAUD",
+    "DAMAGED_BATCH"
+   ],
+   "desc": "Reason the serial or its batch was blocked; null unless voucher_status_code is BLOCKED",
+   "bd": "Separates a stolen batch, a fraud pattern and a damaged print run, which trigger different recoveries from the dealer and the printer.",
+   "example": "THEFT",
+   "syn": "block reason; blocking cause; stop reason"
+  },
+  {
+   "name": "activation_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the serial was made redeemable, from the activation event; null until activated",
+   "bd": "Starts the period in which the value must be redeemed, and marks when the value enters the prepaid liability.",
+   "example": "2026-11-03",
+   "syn": "activated on; redeemable from; activation day"
+  },
+  {
+   "name": "expiry_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Last date the serial can be redeemed, set from the tariff validity at activation; null where the voucher does not expire",
+   "bd": "After this date unredeemed value is forfeited, and the forfeiture is the revenue the operator may recognise.",
+   "example": "2027-02-03",
+   "syn": "expires on; last redemption date; validity end"
+  },
+  {
+   "name": "redeemed_topup_id",
+   "type": "STRING",
+   "fk": "DP109.topup_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^TUP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$",
+   "desc": "Top-up and Voucher Events (DP109) key of the top-up that redeemed this serial; null until the serial is redeemed",
+   "bd": "Ties each redeemed serial to the balance it credited, so the liability roll-forward shows every voucher paid into a customer's balance once.",
+   "example": "TUP-2026-11-0048211",
+   "syn": "redeeming top-up; top-up that used the voucher; redemption id"
+  },
+  {
+   "name": "state_change_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Business date of the state change this version records, as the voucher management system dates it; may precede record_date when a dealer feed arrives late",
+   "bd": "The business as-of date for the voucher's state: an activation or redemption on this day moves value in or out of the liability.",
+   "example": "2026-11-03",
+   "syn": "state date; voucher change date; status date"
+  },
+  {
+   "name": "change_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "INSERT",
+    "UPDATE",
+    "DELETE"
+   ],
+   "desc": "CDC operation that produced this version: INSERT for a new serial, UPDATE for a state change, DELETE where a serial is withdrawn",
+   "bd": "Shows whether a row is a new serial or a change to one; a DELETE leaves the serial out of the liability.",
+   "example": "UPDATE",
+   "syn": "change operation; cdc type; version operation"
+  },
+  {
+   "name": "changed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "none",
+   "desc": "Time in UTC the voucher management system recorded this version of the serial",
+   "bd": "Orders the versions of one serial so the state in force today is the latest version, never an earlier one.",
+   "example": "2026-11-03T09:12:44Z",
+   "syn": "version time; change time; recorded at"
+  },
+  {
+   "name": "record_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "none",
+   "desc": "Calendar date of changed_at in the home network's local time; the time dimension and partition key of the register",
+   "bd": "The day a version entered the register, used for daily completeness checks against the printer and dealer feeds.",
+   "example": "2026-11-03",
+   "syn": "register date; load date; version date",
+   "tdim": true,
+   "granularity": "day"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the latest version of each serial, the state in force today; false on every earlier version",
+   "bd": "Filter on true to count the serials as they stand now; every liability and stock figure uses only current versions.",
+   "example": "true",
+   "syn": "current flag; latest version flag; in force flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "voucher_count",
+   "agg": "count_distinct",
+   "expr": "voucher_id",
+   "desc": "Count of distinct voucher serials; read with current_version_flag = true for the serials as they stand."
+  },
+  {
+   "name": "face_value_eur_sum",
+   "agg": "sum",
+   "expr": "face_value_eur",
+   "non_additive": true,
+   "desc": "Sum of face values in EUR including VAT across the serials selected; filter current_version_flag = true so each serial counts once at its present state."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "activated_voucher_count",
+   "type": "simple",
+   "measure": "voucher_count",
+   "filter": "voucher_status_code = 'ACTIVATED' AND current_version_flag = true",
+   "desc": "Serials activated and still redeemable at the date read: the population of unredeemed prepaid value."
+  },
+  {
+   "name": "activated_unredeemed_value_eur",
+   "type": "simple",
+   "measure": "face_value_eur_sum",
+   "filter": "voucher_status_code = 'ACTIVATED' AND current_version_flag = true",
+   "desc": "Face value in EUR including VAT of activated, unredeemed serials; the voucher part of the prepaid liability the finance team holds."
+  },
+  {
+   "name": "blocked_voucher_count",
+   "type": "simple",
+   "measure": "voucher_count",
+   "filter": "voucher_status_code = 'BLOCKED' AND current_version_flag = true",
+   "desc": "Serials blocked for theft, fraud or a damaged batch and held out of use; the count for dealer and printer recovery."
+  }
+ ],
+ "ai_instructions": "One row per serial per version: read only rows with current_version_flag = true to see the state today, and never add rows across versions. The PIN is never held here. Face value is the amount a voucher credits on redemption, so sum it only over ACTIVATED serials for the liability, never over the whole stock. Voucher-level data is not per-line traffic and carries no subscriber identity.",
+ "ai_questions": "How many activated prepaid voucher serials were still unredeemed on 30 November 2026? | What was the face value in EUR of activated, unredeemed vouchers on 30 November 2026? | How many voucher serials were blocked for theft in November 2026, by batch code?",
+ "ai_synonyms": "Voucher Register; Prepaid Voucher Stock; Top-up Voucher Inventory"
+}

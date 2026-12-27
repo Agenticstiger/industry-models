@@ -1,0 +1,334 @@
+{
+ "ref": "DP459",
+ "name": "Warehouse Space Utilisation Weekly",
+ "layer": "gold",
+ "schema_name": "warehousing",
+ "table": "warehouse_space_utilisation_weekly",
+ "domain": "Warehousing and Contract Logistics",
+ "domain_code": "warehousing",
+ "subdomain": "Sites, Locations and Items",
+ "capability": "weekly occupied, free and blocked storage positions per site and zone type",
+ "value_stream": "Operations",
+ "owner_team": "sl-warehousing",
+ "grain": "One row per warehouse site, storage zone type (the temperature regime and storage location type of its locations) and ISO week, Monday to Sunday in the site's local calendar; the current week holds the days closed so far",
+ "description": "Weekly space use of each contract-logistics site by storage zone type: the storage locations and positions in the layout and, over the week's closed days, the position-days the site held, those blocked for counts or rack repair, those client stock occupied and those free to sell, with the week's peak. Built from the daily stock snapshot and the location register, it is the occupancy figure site, sales and property teams use for rent, pricing and tenders.",
+ "business_value": "Without it occupancy is each site manager's estimate: free chilled or reserve positions go unsold while tenders are turned down as full, and lease renewals and rate reviews run without knowing how much paid-for space sits empty or blocked.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "warehouse-managers",
+  "key-account-managers",
+  "pricing-managers",
+  "executives",
+  "ai-agents"
+ ],
+ "standards": [
+  "GS1 SSCC",
+  "GS1 CBV 2.0.0"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived daily by dbt from the Warehouse Inventory Register's daily stock snapshot and the Warehouse Zone and Location Register's layout, for the sites of the Warehouse Site Register)",
+ "taxonomy_lineage": "WMS location master and stock positions -> DP319, DP321, DP328 -> DP459 -> site capacity, pricing, tender and lease reviews (no product reads it yet)",
+ "sectors": [
+  "contract-logistics"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model on Databricks for ACTIVE and SUSPENDED DP319 sites, adding the day just closed to the current ISO week: each DP321 storage location (PICK_FACE, RESERVE, BONDED, QUARANTINE; not RETIRED or DELETE) gives max_logistic_unit_count positions (1 where null) and its status, as the layout stands at that day's build; the day's DP328 snapshot gives occupied positions per location (distinct SSCCs, 1 for stock without one, capped at the location's positions). Days add up by site, temperature regime, location type and week; a closed week is frozen with the layout it had.",
+ "consumes": [
+  [
+   "DP321",
+   "Storage locations with location type, temperature regime, status and max_logistic_unit_count: the capacity and blocked positions of each day."
+  ],
+  [
+   "DP328",
+   "Daily closing stock positions per location with their SSCC: the positions client stock occupied each day."
+  ],
+  [
+   "DP319",
+   "Site status, so only ACTIVE and SUSPENDED sites are reported."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "space_utilisation_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SPU-[0-9]{6}-[0-9]{8}$",
+   "desc": "Group surrogate of one site, zone type and week row: SPU-, the ISO year and week (yyyyww) and an 8-digit sequence; kept on rebuild by merging on the natural key",
+   "bd": "The reference a site, sales or property review cites for one week's occupancy, so the rebuilt current week replaces its row instead of adding one.",
+   "example": "SPU-202649-00041277",
+   "syn": "space utilisation key; occupancy row id"
+  },
+  {
+   "name": "warehouse_site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP319.warehouse_site_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^WHS-[0-9]{4}$",
+   "desc": "Warehouse Site Register (DP319) key of the site whose storage locations the row counts",
+   "bd": "Space is leased, priced and sold site by site: a full site beside an emptying one is the first question in a tender or a transfer of stock.",
+   "example": "WHS-0041",
+   "syn": "site; warehouse; distribution centre"
+  },
+  {
+   "name": "week_start_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "week",
+   "sens": "internal",
+   "desc": "Monday that starts the ISO week the row covers, in the site's local calendar as DP328 snapshot dates are; the partition key",
+   "bd": "The period capacity is reviewed on: week on week the trend shows a site filling up before peak season or emptying after a client exit.",
+   "example": "2026-11-30",
+   "syn": "week; ISO week; week start"
+  },
+  {
+   "name": "temperature_regime_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "AMBIENT",
+    "CONTROLLED_AMBIENT",
+    "CHILLED",
+    "FROZEN"
+   ],
+   "desc": "Temperature regime of the locations counted, DP321's list (the group's bands, shared with DP320 items)",
+   "bd": "AMBIENT has no control, CONTROLLED_AMBIENT a monitored band, CHILLED is above 0 C and FROZEN below; cold space is read apart, since ambient space cannot take a chilled client.",
+   "example": "CHILLED",
+   "syn": "storage temperature; temperature regime"
+  },
+  {
+   "name": "location_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PICK_FACE",
+    "RESERVE",
+    "BONDED",
+    "QUARANTINE"
+   ],
+   "desc": "Storage location type of the locations counted: DP321's list without DOCK_DOOR and STAGING, which are handling places, not storage",
+   "bd": "PICK_FACE is picked from; RESERVE is the bulk space clients pay to store in; BONDED holds non-Union goods under customs warehousing; QUARANTINE holds stock on hold. Reserve space is what sales can sell.",
+   "example": "RESERVE",
+   "syn": "location use; storage type"
+  },
+  {
+   "name": "snapshot_day_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 7",
+   "range_msg": "A week has at most 7 snapshot days",
+   "desc": "Days of the week whose closing stock snapshot (DP328 snapshot_date) is in the row: 7 for a closed week, fewer for the current one",
+   "bd": "Shows whether the week is complete; position-days of a part week are compared with a full week's only per day counted.",
+   "example": "7",
+   "syn": "days counted; snapshot days"
+  },
+  {
+   "name": "storage_location_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A location count cannot be negative",
+   "desc": "Storage locations of the row in the DP321 layout on the last day counted (not RETIRED or DELETE), whatever their status",
+   "bd": "The size of the zone type in slots: a fall shows locations retired in a re-layout, a rise new racking or a new chamber.",
+   "example": "4120",
+   "syn": "locations; slots; storage locations"
+  },
+  {
+   "name": "storage_position_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A position count cannot be negative",
+   "desc": "Positions those locations hold on the last day counted: the sum of DP321 max_logistic_unit_count, 1 where it is null",
+   "bd": "The pallet positions the site can offer in this zone type, the capacity tenders and rate cards quote; a stock, read one week at a time.",
+   "example": "4380",
+   "syn": "pallet positions; storage capacity; capacity positions"
+  },
+  {
+   "name": "capacity_position_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Position-days cannot be negative",
+   "desc": "Positions of the row's storage locations summed over the days counted, each day with the layout as it stood at that day's build",
+   "bd": "The space the site paid for over the week: the base of the occupancy, free and blocked shares, and additive across sites, zone types and weeks.",
+   "example": "30660",
+   "syn": "capacity days; available position-days"
+  },
+  {
+   "name": "blocked_position_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Position-days cannot be negative",
+   "desc": "Part of capacity_position_days in locations whose DP321 location_status was BLOCKED or UNDER_MAINTENANCE on the day",
+   "bd": "Paid-for space that cannot take stock: count blocks and rack repairs left open cost the site positions it could otherwise sell.",
+   "example": "420",
+   "syn": "blocked days; out-of-use position-days"
+  },
+  {
+   "name": "occupied_position_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Position-days cannot be negative",
+   "desc": "Positions holding client stock summed over the days counted: per location and DP328 snapshot date, distinct SSCCs held (one for stock without an SSCC), never above the location's positions",
+   "bd": "The space client stock used: over capacity it is the occupancy a board reads, and over the days counted the average positions held.",
+   "example": "26115",
+   "syn": "occupied pallet days; used position-days; position-days"
+  },
+  {
+   "name": "free_position_days",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Position-days cannot be negative",
+   "desc": "Positions of AVAILABLE locations not holding stock, summed over the days counted: each AVAILABLE location's positions less its occupied positions",
+   "bd": "The space sales can sell now: free positions per day show how much a new client could bring in without moving any stock.",
+   "example": "4125",
+   "syn": "free position-days; sellable space; empty positions"
+  },
+  {
+   "name": "peak_occupied_positions",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Occupied positions cannot be negative",
+   "desc": "Highest number of occupied positions on any one day counted in the week, by the same counting rule as occupied_position_days",
+   "bd": "Shows how close the zone type came to full: a weekly average of 85% can hide days at 98%, when putaway slows and overflow storage starts to cost.",
+   "example": "3812",
+   "syn": "peak occupancy; maximum positions used"
+  }
+ ],
+ "partition_by": [
+  "week_start_date"
+ ],
+ "unique": [
+  "space_utilisation_id",
+  "warehouse_site_id",
+  "temperature_regime_code",
+  "location_type",
+  "week_start_date"
+ ],
+ "measures": [
+  {
+   "name": "utilisation_row_count",
+   "agg": "count_distinct",
+   "expr": "space_utilisation_id",
+   "desc": "Site, zone type and week rows in the selection."
+  },
+  {
+   "name": "site_count",
+   "agg": "count_distinct",
+   "expr": "warehouse_site_id",
+   "desc": "Distinct sites in the selection."
+  },
+  {
+   "name": "storage_position_capacity",
+   "agg": "sum",
+   "expr": "storage_position_count",
+   "non_additive": true,
+   "desc": "Positions in the layout on the last day counted; a stock, so add it across sites and zone types within one week, never across weeks."
+  },
+  {
+   "name": "capacity_position_days_total",
+   "agg": "sum",
+   "expr": "capacity_position_days",
+   "desc": "Position-days of capacity; a flow of days, additive across sites, zone types and weeks."
+  },
+  {
+   "name": "blocked_position_days_total",
+   "agg": "sum",
+   "expr": "blocked_position_days",
+   "desc": "Position-days blocked or under maintenance; a flow of days, additive across rows."
+  },
+  {
+   "name": "occupied_position_days_total",
+   "agg": "sum",
+   "expr": "occupied_position_days",
+   "desc": "Position-days occupied by client stock; a flow of days, additive across rows."
+  },
+  {
+   "name": "free_position_days_total",
+   "agg": "sum",
+   "expr": "free_position_days",
+   "desc": "Free position-days in available locations; a flow of days, additive across rows."
+  },
+  {
+   "name": "peak_occupied_positions_max",
+   "agg": "max",
+   "expr": "peak_occupied_positions",
+   "desc": "Highest daily occupied positions among the selected rows; read per site and zone type within one week, never added across rows."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "position_utilisation_share",
+   "type": "ratio",
+   "numerator": "occupied_position_days_total",
+   "denominator": "capacity_position_days_total",
+   "desc": "Share of the position-days in the layout that client stock occupied, by site, zone type, week or month: a ratio of totals, never an average of weekly shares."
+  },
+  {
+   "name": "free_position_share",
+   "type": "ratio",
+   "numerator": "free_position_days_total",
+   "denominator": "capacity_position_days_total",
+   "desc": "Share of the position-days in the layout that stood free in available locations: the sellable space sales and tenders can offer."
+  },
+  {
+   "name": "blocked_position_share",
+   "type": "ratio",
+   "numerator": "blocked_position_days_total",
+   "denominator": "capacity_position_days_total",
+   "desc": "Share of the position-days in the layout lost to blocked or under-repair locations: paid-for space inventory control and maintenance must release."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "space_utilisation_days_within_capacity",
+   "type": "accuracy",
+   "selector": "capacity_position_days,blocked_position_days,occupied_position_days,free_position_days,snapshot_day_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "occupied_position_days and blocked_position_days plus free_position_days are each at most capacity_position_days, and every position-day column is zero when snapshot_day_count is 0."
+  },
+  {
+   "id": "space_utilisation_occupancy_reconciles_to_stock",
+   "type": "accuracy",
+   "selector": "warehouse_site_id,week_start_date,occupied_position_days",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "Per site and week, occupied_position_days plus the position-days of DP328 stock at DOCK_DOOR and STAGING locations equal the positions counted from all the week's DP328 rows; a gap means stock sits at a location missing from DP321.",
+   "tags": [
+    "reconciliation"
+   ]
+  }
+ ],
+ "ai_instructions": "One row per site, zone type and ISO week. Position-days add across sites, zone types and weeks: divide totals for shares, never average shares. storage_position_count is a stock: add it within one week only. A row with snapshot_day_count under 7 is a part week. Floor area in m2 is a site figure in DP319, not split here. No client or personal data is held.",
+ "ai_questions": "What share of chilled reserve positions at site WHS-0041 was occupied in the week starting 30 November 2026? | Which sites had the most free reserve position-days last week? | How many position-days were blocked for counts or rack repair across the group's sites in November 2026?",
+ "ai_synonyms": "Warehouse Occupancy; Space Utilisation Report; Pallet Position Occupancy; Site Capacity Use"
+}

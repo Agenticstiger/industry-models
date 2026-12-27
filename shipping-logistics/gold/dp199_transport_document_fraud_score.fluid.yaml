@@ -1,0 +1,873 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP199 | Shipments, Documents and Visibility
+# Tier      : Consumer/Agent -> layer: gold
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_gold.shipments_visibility.transport_document_fraud_score (Delta)
+# Lineage   : DP185, DP190, DP192, DP438, DP181, DP189 -> DP199 -> no product reader yet (the release desk and the ebl-adoption-and-fraud use case read it; its alerts open DP438 cases)
+# Grain     : One row per registered transport document (DP190) per hourly scoring run that re-scored it: documents with a new platform message, title transfer or status change, and every document with a release request still open
+# Standards : DCSA Bill of Lading 3.0; DCSA PINT
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: gold.sl_shipments_visibility.transport_document_fraud_score_v1
+name: Transport Document Fraud Score
+description: 'Fraud risk score per transport document per scoring run, with its reasons: a failed signature, two
+  live copies of one number, use after surrender or void, a release or transfer request from an unknown sender,
+  a requester who is not the holder or consignee on file, an on-board date before loading. It scores the document
+  and the events around it, never a person, and recommends none, verify or hold; staff decide any hold. Closed fraud
+  cases (DP438) label it (DCSA Bill of Lading 3.0).'
+domain: Shipments, Documents and Visibility
+tags:
+- shipping-logistics
+- gold
+- consumer-aligned
+- shipments-visibility
+- class-confidential
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp199
+  taxonomy-domain: shipments_visibility
+  industry: shipping-logistics
+  layer: gold
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P7Y
+  owner-team: sl-shipments
+  business-value: Forged, duplicated and replayed bills reach the release desk on paper and as eBLs. Without a score
+    the desk checks every bill or none, cargo goes to a party not entitled to it, and the group cannot show which
+    checks catch fraud.
+  grain: 'One row per registered transport document (DP190) per hourly scoring run that re-scored it: documents
+    with a new platform message, title transfer or status change, and every document with a release request still
+    open'
+  consumers: forwarding-operators, security-officers, internal-auditors, data-scientists, ai-agents
+  generated-by: industry-models
+  standards: DCSA Bill of Lading 3.0; DCSA PINT
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Gold
+  productType: CDP
+  owner:
+    team: sl-shipments
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-shipments'
+    oncall: sl-shipments-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Shipments, Documents and Visibility
+    subdomain: Transport Documents and eFTI
+    businessCapability: flag transport documents to verify before cargo is released, with the reasons
+    valueStream: Customer
+exposes:
+- exposeId: transport_document_fraud_score
+  title: Transport Document Fraud Score
+  description: 'Forged, duplicated and replayed bills reach the release desk on paper and as eBLs. Without a score
+    the desk checks every bill or none, cargo goes to a party not entitled to it, and the group cannot show which
+    checks catch fraud. Grain: One row per registered transport document (DP190) per hourly scoring run that re-scored
+    it: documents with a new platform message, title transfer or status change, and every document with a release
+    request still open'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - gold
+  - consumer-aligned
+  - shipments-visibility
+  - class-confidential
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P7Y
+    data-category: consumer-aligned
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_gold
+      schema: shipments_visibility
+      table: transport_document_fraud_score
+      region: eu-central-1
+      partitionBy:
+      - scored_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_gold
+  contract:
+    schema:
+    - name: fraud_score_id
+      type: STRING
+      required: true
+      description: 'Group surrogate of one document''s score in one run: FRS, the year of the run and a nine-digit
+        sequence; minted when the run writes the row, never reused'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Fraud Score ID
+      businessDefinition: The reference a verification call, a hold or a fraud case cites, tying the decision to
+        the exact score, reasons and model behind it.
+      validationRules:
+      - type: regex
+        constraint: ^FRS-[0-9]{4}-[0-9]{9}$
+        message: Value must match pattern ^FRS-[0-9]{4}-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: FRS-2026-000412771
+        synonyms: fraud score id; document score key
+    - name: transport_document_id
+      type: STRING
+      required: true
+      description: Transport Document Register (DP190) key of the document scored; its issuer, number, type, level
+        and status are read there
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Transport Document ID
+      businessDefinition: The bill or waybill the release desk acts on; join on it, never on the printed number,
+        which is unique per issuer only.
+      validationRules:
+      - type: regex
+        constraint: ^TD-[0-9]{10}$
+        message: Value must match pattern ^TD-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: TD-0000412771
+        synonyms: transport document; bill of lading; document scored
+        references: silver.sl_shipments_visibility.transport_document_register_v1.transport_document_id
+    - name: scored_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the run scored the document, with every input as held at that instant (no later message,
+        transfer or case outcome); the partition key
+      sensitivity: internal
+      businessName: Scored At
+      businessDefinition: 'The as-of time: the release desk acts on the latest score per document, and precision
+        is judged on scores made before the case outcome was known.'
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-10T08:50:00Z'
+        synonyms: scoring time; run time; as-of time
+    - name: model_version
+      type: STRING
+      required: true
+      description: Version of the scoring rules and model that produced the score; only the production version writes
+        here, challengers are scored offline
+      sensitivity: internal
+      businessName: Model Version
+      businessDefinition: Scores of two versions are never mixed; alert volumes and confirmed fraud are compared
+        release by release before a new version replaces the old.
+      labels:
+        example: TDFS-1.2
+        synonyms: model release; model version
+    - name: electronic_flag
+      type: BOOLEAN
+      required: true
+      description: True when the document is an eBL on a platform, false for paper originals; copied from DP190
+        at the run
+      sensitivity: internal
+      businessName: Electronic Flag
+      businessDefinition: 'Paper carries fewer signals (no signature, no recorded holder), so flags and confirmed
+        fraud are reported for paper and eBLs apart: the evidence for the eBL case.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: eBL; electronic document
+    - name: release_request_open_flag
+      type: BOOLEAN
+      required: true
+      description: True when, at scored_at, a surrender-for-delivery request has no completed or rejected reply
+        in DP185, or DP190 shows PENDING_SURRENDER_FOR_DELIVERY
+      sensitivity: internal
+      businessName: Release Request Open Flag
+      businessDefinition: Marks documents at the point of release, the release desk's live queue; a hold is only
+        recommended on these, and they are re-scored every run until resolved.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: release pending; surrender requested
+    - name: signature_failure_flag
+      type: BOOLEAN
+      required: true
+      description: True when a DP185 message about the document (matched on issuer and number) failed its signature
+        check (signature_valid_flag false); false otherwise, always for paper
+      sensitivity: confidential
+      businessName: Signature Failure Flag
+      businessDefinition: 'The carrier-signed content may have been altered or the issuer impersonated: the strongest
+        single reason to check with the issuer before release.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: signature failed; signature check failure
+    - name: duplicate_document_flag
+      type: BOOLEAN
+      required: true
+      description: True when the issuer's number is on more than one DP190 row, or ISSUE or TRANSFER messages for
+        it come from two eBL platforms with no completed PINT transfer between them (DP185)
+      sensitivity: confidential
+      businessName: Duplicate Document Flag
+      businessDefinition: 'Two live copies of one bill let two parties claim the same cargo: a forged or double-issued
+        original, or a cross-platform transfer one side did not close.'
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: duplicate bill; two originals; double issue
+    - name: event_after_surrender_flag
+      type: BOOLEAN
+      required: true
+      description: True when a transfer or surrender request (DP185) or a title transfer (DP192) is dated after
+        the document's completed surrender for delivery or void, or a message repeats an earlier reference or payload
+        hash
+      sensitivity: confidential
+      businessName: Event After Surrender Flag
+      businessDefinition: A document used after it was handed back or cancelled, or a replayed message, is the pattern
+        of a cloned or stolen bill; such a request is never released on.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: replay; use after surrender
+    - name: unknown_requester_flag
+      type: BOOLEAN
+      required: true
+      description: True when a TRANSFER or SURRENDER_FOR_DELIVERY message on the document came from a sender that
+        does not resolve in the Party Register (DP185 actor_party_id null)
+      sensitivity: confidential
+      businessName: Unknown Requester Flag
+      businessDefinition: A release or transfer asked for by a party nobody knows is checked before cargo moves;
+        a signal about the request, never a judgement on a person.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: unknown requester; unresolved sender
+    - name: holder_mismatch_flag
+      type: BOOLEAN
+      required: false
+      description: True when an open surrender request's sender is neither the holder of the latest completed DP192
+        transfer (to-order eBL) nor the DP181 consignee (straight eBL); null for paper
+      sensitivity: confidential
+      businessName: Holder Mismatch Flag
+      businessDefinition: The party asking for the cargo is not the one entitled to it on file, so the holder or
+        consignee is asked first. Only the mismatch is kept, never who asked.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: holder mismatch; consignee mismatch
+    - name: on_board_date_mismatch_flag
+      type: BOOLEAN
+      required: false
+      description: True when DP190 on_board_date is before the date of the first actual (ACT) loading milestone
+        on a sea leg of the document's shipment in DP189; null when either is missing
+      sensitivity: confidential
+      businessName: On Board Date Mismatch Flag
+      businessDefinition: A bill dated on board before the goods were loaded is a known letter-of-credit fraud and
+        a claims risk; the issuer and the bank are asked before release.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: pre-dated bill; on-board date before loading
+    - name: fraud_risk_score
+      type: DECIMAL(5,4)
+      required: true
+      description: 'Score from 0 to 1 combining the signals with document features as held at scored_at: type, negotiability,
+        version, platform hops and request timing'
+      sensitivity: confidential
+      businessName: Fraud Risk Score
+      businessDefinition: Orders the release desk's checks and sets the verify and hold thresholds; a rank, not
+        a probability of fraud, never summed or shown to a customer, holder or requester.
+      validationRules:
+      - type: range
+        constraint: '>= 0 AND <= 1'
+        message: The score is between 0 and 1
+      labels:
+        example: '0.8700'
+        synonyms: fraud score; document risk score
+    - name: recommended_action_code
+      type: STRING
+      required: true
+      description: 'Action the run recommends, a list this product owns: NONE, VERIFY before release, or HOLD the
+        open release for review; a recommendation only'
+      sensitivity: internal
+      businessName: Recommended Action Code
+      businessDefinition: NONE release as normal; VERIFY confirm with the issuer, holder or bank first; HOLD a person
+        reviews before any release. The score never holds cargo itself; staff decide.
+      validationRules:
+      - type: enum
+        constraint: NONE,VERIFY,HOLD
+        message: 'Value must be one of: NONE, VERIFY, HOLD'
+      tags:
+      - dimension
+      labels:
+        example: HOLD
+        synonyms: recommended action; release recommendation
+    - name: document_fraud_case_id
+      type: STRING
+      required: false
+      description: Transport Document Fraud Case Register (DP438) key of the first case on the document reported
+        after this score, merged in by later runs; null when none was opened
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Document Fraud Case ID
+      businessDefinition: Links an alert to the investigation it led to, so every hold is followed to an outcome
+        and an alert that opened no case is seen.
+      validationRules:
+      - type: regex
+        constraint: ^TDF-[0-9]{4}-[0-9]{8}$
+        message: Value must match pattern ^TDF-[0-9]{4}-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: TDF-2026-00004127
+        synonyms: fraud case; case number
+        references: silver.sl_shipments_visibility.transport_document_fraud_case_register_v1.document_fraud_case_id
+    - name: fraud_case_outcome_code
+      type: STRING
+      required: false
+      description: Finding of the linked DP438 case once CLOSED, copied from it (its list); null while open or with
+        no case. The observed outcome the score is labelled and judged on
+      sensitivity: internal
+      businessName: Fraud Case Outcome Code
+      businessDefinition: CONFIRMED_FRAUD is the positive label, NOT_CONFIRMED the negative; CONFIRMED_ERROR and
+        INCONCLUSIVE stay out of training. No case means no label, not a negative.
+      validationRules:
+      - type: enum
+        constraint: CONFIRMED_FRAUD,CONFIRMED_ERROR,NOT_CONFIRMED,INCONCLUSIVE
+        message: 'Value must be one of: CONFIRMED_FRAUD, CONFIRMED_ERROR, NOT_CONFIRMED, INCONCLUSIVE'
+      tags:
+      - dimension
+      labels:
+        example: CONFIRMED_FRAUD
+        synonyms: case outcome; confirmed outcome; label
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: transport_document_fraud_score_key_unique
+        type: uniqueness
+        selector: fraud_score_id,transport_document_id,scored_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (fraud_score_id, transport_document_id, scored_at) must be unique per record.
+      - id: transport_document_fraud_score_required_complete
+        type: completeness
+        selector: transport_document_id,scored_at,model_version,electronic_flag,release_request_open_flag,signature_failure_flag,duplicate_document_flag,event_after_surrender_flag,unknown_requester_flag,fraud_risk_score,recommended_action_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: transport_document_fraud_score_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: transport_document_fraud_score_fraud_score_id_valid
+        type: valid_values
+        selector: fraud_score_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^FRS-[0-9]{4}-[0-9]{9}$.
+      - id: transport_document_fraud_score_transport_document_id_valid
+        type: valid_values
+        selector: transport_document_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TD-[0-9]{10}$.
+      - id: transport_document_fraud_score_recommended_action_code_valid
+        type: valid_values
+        selector: recommended_action_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: NONE, VERIFY, HOLD.'
+      - id: transport_document_fraud_score_document_fraud_case_id_valid
+        type: valid_values
+        selector: document_fraud_case_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TDF-[0-9]{4}-[0-9]{8}$.
+      - id: transport_document_fraud_score_fraud_case_outcome_code_valid
+        type: valid_values
+        selector: fraud_case_outcome_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CONFIRMED_FRAUD, CONFIRMED_ERROR, NOT_CONFIRMED, INCONCLUSIVE.'
+      - id: transport_document_fraud_score_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: transport_document_fraud_score_transport_document_id_ref
+        type: valid_values
+        selector: transport_document_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null transport_document_id must exist in Transport Document Register (DP190).
+      - id: transport_document_fraud_score_document_fraud_case_id_ref
+        type: valid_values
+        selector: document_fraud_case_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null document_fraud_case_id must exist in Transport Document Fraud Case Register
+          (DP438).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-shipments
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-forwarding-operators
+      - group:sl-security-officers
+      - group:sl-internal-auditors
+      - group:sl-data-scientists
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-gold-shipments_visibility-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Flag transport documents to verify before cargo is released, with the reasons within the
+        Shipments, Documents and Visibility domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: transport_document_fraud_score_semantic_model
+    description: 'Business semantics of Transport Document Fraud Score (DP199) for analysts, BI tools and AI agents.
+      Grain: One row per registered transport document (DP190) per hourly scoring run that re-scored it: documents
+      with a new platform message, title transfer or status change, and every document with a release request still
+      open Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: scored_at
+    entities:
+    - name: fraud_score_id
+      type: primary
+      expr: fraud_score_id
+      description: 'Primary key. One row per registered transport document (DP190) per hourly scoring run that re-scored
+        it: documents with a new platform message, title transfer or status change, and every document with a release
+        request still open'
+    - name: transport_document_id
+      type: foreign
+      expr: transport_document_id
+      description: References Transport Document Register (DP190); joins to its primary entity of the same name.
+        Transport Document Register (DP190) key of the document scored; its issuer, number, type, level and status
+        are read there
+    - name: document_fraud_case_id
+      type: foreign
+      expr: document_fraud_case_id
+      description: References Transport Document Fraud Case Register (DP438); joins to its primary entity of the
+        same name. Transport Document Fraud Case Register (DP438) key of the first case on the document reported
+        after this score, merged in by later runs; null when none was opened
+    dimensions:
+    - name: scored_at
+      type: time
+      expr: scored_at
+      description: Time (UTC) the run scored the document, with every input as held at that instant (no later message,
+        transfer or case outcome); the partition key
+      typeParams:
+        timeGranularity: day
+    - name: electronic_flag
+      type: categorical
+      expr: electronic_flag
+      description: True when the document is an eBL on a platform, false for paper originals; copied from DP190
+        at the run
+    - name: release_request_open_flag
+      type: categorical
+      expr: release_request_open_flag
+      description: True when, at scored_at, a surrender-for-delivery request has no completed or rejected reply
+        in DP185, or DP190 shows PENDING_SURRENDER_FOR_DELIVERY
+    - name: signature_failure_flag
+      type: categorical
+      expr: signature_failure_flag
+      description: True when a DP185 message about the document (matched on issuer and number) failed its signature
+        check (signature_valid_flag false); false otherwise, always for paper
+    - name: duplicate_document_flag
+      type: categorical
+      expr: duplicate_document_flag
+      description: True when the issuer's number is on more than one DP190 row, or ISSUE or TRANSFER messages for
+        it come from two eBL platforms with no completed PINT transfer between them (DP185)
+    - name: event_after_surrender_flag
+      type: categorical
+      expr: event_after_surrender_flag
+      description: True when a transfer or surrender request (DP185) or a title transfer (DP192) is dated after
+        the document's completed surrender for delivery or void, or a message repeats an earlier reference or payload
+        hash
+    - name: unknown_requester_flag
+      type: categorical
+      expr: unknown_requester_flag
+      description: True when a TRANSFER or SURRENDER_FOR_DELIVERY message on the document came from a sender that
+        does not resolve in the Party Register (DP185 actor_party_id null)
+    - name: holder_mismatch_flag
+      type: categorical
+      expr: holder_mismatch_flag
+      description: True when an open surrender request's sender is neither the holder of the latest completed DP192
+        transfer (to-order eBL) nor the DP181 consignee (straight eBL); null for paper
+    - name: on_board_date_mismatch_flag
+      type: categorical
+      expr: on_board_date_mismatch_flag
+      description: True when DP190 on_board_date is before the date of the first actual (ACT) loading milestone
+        on a sea leg of the document's shipment in DP189; null when either is missing
+    - name: recommended_action_code
+      type: categorical
+      expr: recommended_action_code
+      description: 'Action the run recommends, a list this product owns: NONE, VERIFY before release, or HOLD the
+        open release for review; a recommendation only'
+    - name: fraud_case_outcome_code
+      type: categorical
+      expr: fraud_case_outcome_code
+      description: Finding of the linked DP438 case once CLOSED, copied from it (its list); null while open or with
+        no case. The observed outcome the score is labelled and judged on
+    measures:
+    - name: scored_document_count
+      description: Distinct documents scored in the selection; a document scored in several runs counts once.
+      agg: count_distinct
+      expr: transport_document_id
+      createMetric: false
+      aggTimeDimension: scored_at
+    - name: fraud_score_row_count
+      description: Scores (one document in one run) in the selection, the runs' workload.
+      agg: count_distinct
+      expr: fraud_score_id
+      createMetric: false
+      aggTimeDimension: scored_at
+    - name: fraud_risk_score_avg
+      description: Mean score over the selected scores, to watch the score's level by version and month; never summed.
+      agg: avg
+      expr: fraud_risk_score
+      createMetric: false
+      aggTimeDimension: scored_at
+    metrics:
+    - name: flagged_document_count
+      description: 'Documents the score flagged for verification or a hold: the checks it asked the release desk
+        to make.'
+      type: simple
+      measure: scored_document_count
+      filter: recommended_action_code IN ('VERIFY', 'HOLD')
+      owner: sl-shipments
+    - name: hold_recommended_document_count
+      description: Documents with an open release request on which the score recommended a hold for review.
+      type: simple
+      measure: scored_document_count
+      filter: recommended_action_code = 'HOLD'
+      owner: sl-shipments
+    - name: flagged_document_share
+      description: Share of scored documents flagged for verification or a hold, by paper or eBL and month; a rise
+        with no more confirmed fraud means the thresholds need review.
+      type: ratio
+      numerator: flagged_document_count
+      denominator: scored_document_count
+      owner: sl-shipments
+    - name: confirmed_fraud_flagged_document_count
+      description: 'Flagged documents whose case closed as confirmed fraud: the frauds the score caught.'
+      type: simple
+      measure: scored_document_count
+      filter: recommended_action_code IN ('VERIFY', 'HOLD') AND fraud_case_outcome_code = 'CONFIRMED_FRAUD'
+      owner: sl-shipments
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per registered transport document (DP190) per hourly scoring run that re-scored it: documents
+        with a new platform message, title transfer or status change, and every document with a release request
+        still open'
+      ai-instructions: 'Many rows per document: act on the latest scored_at per transport_document_id. The score
+        ranks documents, never people: never name or infer a requester or holder, and never tell a customer, holder
+        or requester a document is flagged. HOLD is a recommendation; staff decide. Count documents, not rows; never
+        sum the score. Read fraud_case_outcome_code as a label only.'
+      ai-example-questions: Which documents with an open release request are flagged VERIFY or HOLD in the latest
+        run, and for which reasons? | What share of paper and electronic documents scored in November 2026 were
+        flagged? | How many documents flagged last quarter were later confirmed as fraud?
+      ai-synonyms: B/L Fraud Score; eBL Fraud Check; Document Release Risk Score; Bill of Lading Risk Score
+  lifecycle:
+    state: preview
+    retention: P7Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/dp199_transport_document_fraud_score.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/README.md
+consumes:
+- productId: silver.sl_shipments_visibility.transport_document_register_v1
+  exposeId: transport_document_register
+  versionConstraint: ^1.0.0
+  purpose: 'Documents scored: issuer, number, type, negotiable and electronic flags, on-board date, version, status
+    and shipment; two rows for one issuer''s number set the duplicate signal.'
+  tags:
+  - derivation-input
+- productId: bronze.sl_shipments_visibility.transport_document_message_stream_v1
+  exposeId: transport_document_message_stream
+  versionConstraint: ^1.0.0
+  purpose: 'Platform messages on each document (issuer and number): failed signatures, unknown senders, repeated
+    references or hashes, events after surrender, open surrender requests and cross-platform transfers.'
+  tags:
+  - derivation-input
+- productId: silver.sl_shipments_visibility.document_title_transfer_register_v1
+  exposeId: document_title_transfer_register
+  versionConstraint: ^1.0.0
+  purpose: 'Completed title transfers: the holder an eBL surrender request is checked against, and transfers dated
+    after a completed surrender.'
+  tags:
+  - derivation-input
+- productId: bronze.sl_shipments_visibility.shipment_party_role_register_v1
+  exposeId: shipment_party_role_register
+  versionConstraint: ^1.0.0
+  purpose: The shipment's CONSIGNEE, the party entitled to take delivery under a straight eBL or a sea waybill.
+  tags:
+  - derivation-input
+- productId: silver.sl_shipments_visibility.shipment_milestone_events_v1
+  exposeId: shipment_milestone_events
+  versionConstraint: ^1.0.0
+  purpose: Actual (ACT) loading milestones on the shipment's sea legs, checked against the bill's on-board date.
+  tags:
+  - derivation-input
+- productId: silver.sl_shipments_visibility.transport_document_fraud_case_register_v1
+  exposeId: transport_document_fraud_case_register
+  versionConstraint: ^1.0.0
+  purpose: 'Fraud cases opened on the document after the score and their outcome once CLOSED: the label, merged
+    in by later runs.'
+  tags:
+  - derivation-input
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: silver.sl_shipments_visibility.transport_document_register_v1
+    exposeId: transport_document_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_shipments_visibility.transport_document_message_stream_v1
+    exposeId: transport_document_message_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_shipments_visibility.document_title_transfer_register_v1
+    exposeId: document_title_transfer_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_shipments_visibility.shipment_party_role_register_v1
+    exposeId: shipment_party_role_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_shipments_visibility.shipment_milestone_events_v1
+    exposeId: shipment_milestone_events
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_shipments_visibility.transport_document_fraud_case_register_v1
+    exposeId: transport_document_fraud_case_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  labels:
+    upstream-systems: Databricks lakehouse (derived, hourly dbt) from the transport document register, eBL platform
+      messages, title transfers, shipment party roles, milestones and the document fraud case register
+    taxonomy-lineage: DP185, DP190, DP192, DP438, DP181, DP189 -> DP199 -> no product reader yet (the release desk
+      and the ebl-adoption-and-fraud use case read it; its alerts open DP438 cases)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-shipments
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P7Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/dp199_transport_document_fraud_score.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/gold/dp199_transport_document_fraud_score.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-forwarding-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-security-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-internal-auditors
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-scientists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-gold-shipments_visibility-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: transport_document_fraud_score
+    rules:
+    - id: document_fraud_score_hold_only_on_open_release
+      type: accuracy
+      selector: recommended_action_code,release_request_open_flag
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: recommended_action_code is HOLD only where release_request_open_flag is true; a hold with nothing
+        to release would stop no cargo and fill the desk's queue.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: recommended_action_code (STRING), release_request_open_flag
+        (BOOLEAN)'
+    - id: document_fraud_score_label_needs_case
+      type: accuracy
+      selector: fraud_case_outcome_code,document_fraud_case_id
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: fraud_case_outcome_code is set only where document_fraud_case_id is, and equals that DP438 case's
+        outcome once it is CLOSED; a label without its case cannot be audited.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: fraud_case_outcome_code (STRING), document_fraud_case_id
+        (STRING)'

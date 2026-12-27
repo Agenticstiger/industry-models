@@ -1,0 +1,352 @@
+{
+ "ref": "DP135",
+ "name": "Spend Cube Monthly",
+ "layer": "gold",
+ "schema_name": "procurement",
+ "table": "spend_cube_monthly",
+ "domain": "Sourcing, Contracts and Purchasing",
+ "domain_code": "procurement",
+ "subdomain": "Spend and Savings",
+ "product_kind": "core",
+ "industry_scope": "universal",
+ "sectors": [
+  "cross-industry"
+ ],
+ "capability": "measuring spend, contract coverage and price leakage by category and supplier",
+ "value_stream": "Buy Well",
+ "owner_team": "fin-procurement",
+ "grain": "One row per buying legal entity, supplier, spend category, cost centre and calendar month of posting: net invoiced spend excluding VAT in EUR, with its purchase-order, contract and price-compliance parts.",
+ "description": "The group's monthly spend cube: net invoiced spend excluding VAT in EUR per buying entity, supplier, spend category, cost centre and posting month, from posted supplier invoice lines less credit notes, with the parts bought without a purchase order, on an active contract, outside a contract that was available, and above the contracted unit price. Category managers, buyers and budget holders track spend under management, maverick buying and price leakage on it; the Supplier Context View reads it.",
+ "business_value": "Without one cube built from posted invoice lines, category plans rest on unclassified spend, buying around contracts and prices above contract go unseen, and savings claims cannot be checked against the ledger.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "procurement-managers",
+  "category-managers",
+  "buyers",
+  "budget-holders",
+  "ai-agents"
+ ],
+ "standards": [
+  "Regulation (EC) No 2195/2002 (CPV)",
+  "Commission Recommendation 2003/361/EC (SME definition)",
+  "Directive 2014/24/EU Article 33 (call-offs under framework agreements)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived daily by dbt from the payables, purchasing, contract and supplier master products)",
+ "taxonomy_lineage": "DP098, DP099, DP123, DP125, DP126, DP129, DP136, DP192 -> DP135 -> DP145",
+ "derived": true,
+ "build_schedule": "30 5 * * *",
+ "build_desc": "Daily dbt model on Databricks: takes current DP099 lines of DP098 documents posted and not REJECTED or CANCELLED, subtracts credit-note lines, and classifies each line by its order line's category (DP126), else its contract's (DP125), else its item's (DP192), else the one active DP123 category whose default account is the line's account; unmatched lines stay unclassified. Lines are grouped by entity, supplier, category, cost centre and posting month; contract and price tests run as at the document date.",
+ "consumes": [
+  [
+   "DP099",
+   "Current invoice and credit-note lines: net amount in EUR and in the invoice currency, quantity and unit, order line, contract, item and cost centre; credit-note lines are subtracted."
+  ],
+  [
+   "DP098",
+   "Header of each line's document: supplier, buying entity, document date and the posting date that fixes the month; unposted, rejected and cancelled documents are left out."
+  ],
+  [
+   "DP126",
+   "Spend category of the order line an invoice line bills, the first source of the line's category."
+  ],
+  [
+   "DP125",
+   "Contract versions in force on the document date: status, term, supplier, entity and category, for the on-contract test, the category of contract lines without an order, and whether an active contract was available."
+  ],
+  [
+   "DP129",
+   "UNIT_PRICE terms of the line's contract, item and unit valid on the document date, the agreed price that leakage is measured against."
+  ],
+  [
+   "DP192",
+   "Group spend category of the item billed, for lines with neither an order line nor a contract."
+  ],
+  [
+   "DP123",
+   "Category versions valid at posting: the addressable and purchase-order-required flags, and the default account that classifies the remaining lines."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "spend_cube_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SPC-[0-9]{6}-[0-9a-f]{16}$",
+   "desc": "Cell key minted by the build: SPC-, the month as yyyymm and the first 16 hex characters of a SHA-256 of entity, supplier, category and cost centre keys (an empty string for a null)",
+   "bd": "Stays the same on every daily rebuild of the month, so a category review, a savings validation or the supplier view keeps citing the same spend cell.",
+   "example": "SPC-202611-7c41e09a2b5d3f18",
+   "syn": "spend cell; spend cube key"
+  },
+  {
+   "name": "month_start_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "none",
+   "desc": "First day of the calendar month the lines were posted in (DP098 posting_date); the current month is month to date until it ends; the partition key",
+   "bd": "Places spend in the month the ledger booked it, so the cube reconciles to the accounts month by month and months add up to the year.",
+   "example": "2026-11-01",
+   "syn": "spend month; posting month"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP184.legal_entity_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Legal Entity Anchor (DP184) key of the group entity the invoices are addressed to and that pays them, from DP098",
+   "bd": "Splits spend by buying company, so each entity's category plans, budgets and public-buyer duties are read from its own spend.",
+   "example": "LE-529900T8BM49AURSDO55",
+   "syn": "buying entity; company"
+  },
+  {
+   "name": "supplier_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP136.supplier_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Supplier Master (DP136) key of the supplier that issued the invoices and credit notes, from DP098",
+   "bd": "The supplier the spend went to: ranks suppliers within a category, finds the long tail and gives the Supplier Context View its spend figure.",
+   "example": "SUP-0004127",
+   "syn": "supplier; vendor"
+  },
+  {
+   "name": "spend_category_id",
+   "type": "STRING",
+   "fk": "DP123.spend_category_id",
+   "sens": "none",
+   "semanticType": "identifier",
+   "desc": "Spend Category Taxonomy (DP123) key of the lines: the order line's category, else the contract's, else the item's, else the one category defaulting to the account; null when unclassified",
+   "bd": "The category managers plan and source by; a null is spend nobody has classified, which category plans cannot address until it is mapped.",
+   "example": "CAT-0412",
+   "syn": "category; commodity group"
+  },
+  {
+   "name": "cost_centre_id",
+   "type": "STRING",
+   "fk": "DP004.cost_centre_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Cost Centre Hierarchy (DP004) key the lines are charged to (DP099); null for lines posted to stock, an asset or a project without a cost centre",
+   "bd": "Ties spend to the budget holder who consumed it, so maverick buying is followed up with the right department, not only the supplier.",
+   "example": "CC-DE-4120",
+   "syn": "cost centre; department"
+  },
+  {
+   "name": "industry_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "TELCO",
+    "FINANCIAL_SERVICES",
+    "ENERGY_UTILITIES",
+    "HEALTH_CARE",
+    "SHIPPING_LOGISTICS",
+    "OTHER"
+   ],
+   "desc": "Industry business the spend belongs to, from the cost centre (DP004) or, with no cost centre, the buying entity (DP184): TELCO, FINANCIAL_SERVICES, ENERGY_UTILITIES, HEALTH_CARE or OTHER",
+   "bd": "Lets one cube serve every industry of the group, so network, plant or clinical supply spend is compared within its own business; SHIPPING_LOGISTICS the shipping and logistics group (ring added in S3).",
+   "example": "ENERGY_UTILITIES",
+   "syn": "industry; business line"
+  },
+  {
+   "name": "addressable_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "sens": "none",
+   "desc": "DP123 addressable_flag of the category version valid at posting: true when procurement can influence the spend; null on unclassified spend",
+   "bd": "Separates spend sourcing can act on from taxes, levies, intercompany charges and similar, so spend under management is measured on addressable spend only.",
+   "example": "true",
+   "syn": "addressable spend; influenceable"
+  },
+  {
+   "name": "po_required_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "sens": "none",
+   "desc": "DP123 po_required_flag of the category version valid at posting: true when group buying policy requires a purchase order; null on unclassified spend",
+   "bd": "Marks the categories where invoices without an order breach policy, so no-PO spend in them is chased and no-PO categories such as rent are not.",
+   "example": "true",
+   "syn": "PO policy; order required"
+  },
+  {
+   "name": "sme_status_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MICRO",
+    "SMALL",
+    "MEDIUM",
+    "LARGE",
+    "NOT_ASSESSED"
+   ],
+   "desc": "Supplier's size class at the end of the month, from the Supplier Master (DP136) list under Commission Recommendation 2003/361/EC",
+   "bd": "MICRO, SMALL and MEDIUM are SMEs; LARGE is not; NOT_ASSESSED awaits a declaration. Shows the share of spend with SMEs, which public buyers and sustainability reports track.",
+   "example": "SMALL",
+   "syn": "SME class; supplier size"
+  },
+  {
+   "name": "invoiced_spend_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Net line amounts excluding VAT in EUR (DP099 line_amount_eur) of invoices posted in the month, less those of credit notes; negative when credits exceed invoices",
+   "bd": "Total spend of the cell as the ledger booked it: the base every share in the cube is taken of, and the figure category plans and supplier reviews start from.",
+   "example": "48210.50",
+   "syn": "net spend; invoiced spend; spend"
+  },
+  {
+   "name": "non_po_spend_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Part of invoiced_spend_eur on lines that reference no purchase order line (DP099 purchase_order_line_id null), in EUR, credit notes subtracted",
+   "bd": "Spend committed without an order: in purchase-order-required categories it is maverick buying that bypassed approval before the commitment was made.",
+   "example": "3120.00",
+   "syn": "no-PO spend; spend without order"
+  },
+  {
+   "name": "on_contract_spend_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Part of invoiced_spend_eur on lines naming a DP125 contract that was ACTIVE on the document date, with the same supplier and covering the buying entity, in EUR",
+   "bd": "Spend bought on negotiated terms: over addressable spend it is spend under management, the core measure of procurement's reach.",
+   "example": "41090.50",
+   "syn": "contracted spend; spend under contract"
+  },
+  {
+   "name": "off_contract_spend_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Part of invoiced_spend_eur not on contract although a DP125 contract in the same category was ACTIVE for the buying entity on the document date, in EUR",
+   "bd": "Spend that went around a contract the group already had: the maverick spend to move on contract, valued at the contract price gap.",
+   "example": "4000.00",
+   "syn": "maverick spend; off-contract spend"
+  },
+  {
+   "name": "contract_price_leakage_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Leakage is an overcharge and is never negative",
+   "desc": "On on-contract invoice lines with a valid un-indexed DP129 UNIT_PRICE for the same item, unit and currency: invoiced less agreed unit price, times quantity, where positive, in EUR at the line's rate",
+   "bd": "Money invoiced above the agreed price that can be claimed back; indexed prices are left out until the index is applied, so the figure is never overstated.",
+   "example": "612.40",
+   "syn": "price leakage; overcharge"
+  },
+  {
+   "name": "invoice_line_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count is never negative",
+   "desc": "Number of current invoice lines (not credit-note lines) posted in the month in the cell, from DP099",
+   "bd": "Shows how fragmented the spend is: many small lines to one supplier point to catalogue or consolidated invoicing, and to the tail spend worth cleaning up.",
+   "example": "37",
+   "syn": "line count; invoice lines"
+  }
+ ],
+ "partition_by": [
+  "month_start_date"
+ ],
+ "measures": [
+  {
+   "name": "spend_cell_count",
+   "agg": "count_distinct",
+   "expr": "spend_cube_id",
+   "desc": "Count of distinct spend cells in the selection."
+  },
+  {
+   "name": "supplier_count",
+   "agg": "count_distinct",
+   "expr": "supplier_id",
+   "desc": "Count of distinct suppliers with spend in the selection."
+  },
+  {
+   "name": "invoiced_spend_total_eur",
+   "agg": "sum",
+   "expr": "invoiced_spend_eur",
+   "desc": "Net invoiced spend excluding VAT in EUR; a flow that adds across cells and months."
+  },
+  {
+   "name": "non_po_spend_total_eur",
+   "agg": "sum",
+   "expr": "non_po_spend_eur",
+   "desc": "Net spend on lines without a purchase order, in EUR."
+  },
+  {
+   "name": "on_contract_spend_total_eur",
+   "agg": "sum",
+   "expr": "on_contract_spend_eur",
+   "desc": "Net spend on lines under a contract active on the document date, in EUR."
+  },
+  {
+   "name": "off_contract_spend_total_eur",
+   "agg": "sum",
+   "expr": "off_contract_spend_eur",
+   "desc": "Net spend outside a contract while one was available in the category, in EUR."
+  },
+  {
+   "name": "contract_price_leakage_total_eur",
+   "agg": "sum",
+   "expr": "contract_price_leakage_eur",
+   "desc": "Amount invoiced above agreed contract unit prices, in EUR; the leakage to claim back."
+  },
+  {
+   "name": "invoice_line_total",
+   "agg": "sum",
+   "expr": "invoice_line_count",
+   "desc": "Number of invoice lines behind the selected spend."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "addressable_spend_eur",
+   "type": "simple",
+   "measure": "invoiced_spend_total_eur",
+   "filter": "addressable_flag = true",
+   "desc": "Net spend in categories procurement can influence, the base of spend under management."
+  },
+  {
+   "name": "contract_price_leakage_eur",
+   "desc": "Amount invoiced above the agreed un-indexed contract unit price on on-contract lines, in EUR, by supplier, category and month; the overcharge to claim back, falling as claims and match checks stop repeats.",
+   "type": "simple",
+   "measure": "contract_price_leakage_total_eur",
+   "filter": "contract_price_leakage_eur > 0"
+  },
+  {
+   "name": "addressable_off_contract_spend_eur",
+   "desc": "Addressable spend bought outside a contract although one in the same category was active for the buying entity on the document date: the maverick spend to move on contract.",
+   "type": "simple",
+   "measure": "off_contract_spend_total_eur",
+   "filter": "addressable_flag = true"
+  },
+  {
+   "name": "po_policy_breach_spend_eur",
+   "type": "simple",
+   "measure": "non_po_spend_total_eur",
+   "filter": "po_required_flag = true",
+   "desc": "Spend without a purchase order in categories where buying policy requires one: the no-PO maverick spend to chase."
+  }
+ ],
+ "ai_instructions": "One row per entity, supplier, category, cost centre and posting month, net of VAT in EUR with credit notes subtracted: sum across cells and months. Non-PO, on-contract and off-contract spend are parts of invoiced spend, not a split of it. Spend under management is summed addressable on-contract over summed addressable spend. A null category is unclassified spend. The agent explains spend and flags leakage; buyers and category managers decide.",
+ "ai_questions": "Which suppliers took the most spend outside an available contract in category CAT-0412 over the last three months? | What share of addressable spend was on contract in 2026 to date, by buying entity? | How much was invoiced above contracted unit prices last month, by supplier?",
+ "ai_synonyms": "Spend Cube; Spend Analytics Cube; Monthly Spend by Supplier and Category; Spend Under Management"
+}

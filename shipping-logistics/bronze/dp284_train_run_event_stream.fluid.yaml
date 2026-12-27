@@ -1,0 +1,687 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP284 | Rail, Intermodal and Inland Waterways
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic sl.rail-ops.train-run-event.v1 -> Databricks Unity Catalog sl_bronze.rail_intermodal.train_run_event_stream (Delta)
+# Lineage   : Train running feeds, DP398, DP399 -> DP284 -> DP196, DP295, DP301; DP453 carries its key
+# Grain     : One row per train run event (departure, passage, arrival)
+# Standards : Implementing Regulation (EU) 2026/253 (TEL TSI)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.sl_rail_intermodal.train_run_event_stream_v1
+name: Train Run Event Stream
+description: 'Stream of the train run events on the freight paths the group''s trains use: each departure, passage
+  and arrival, with the TEL TSI Train ID and Path ID, the group path key, the actual time in UTC, the planned time
+  from the working timetable, the place on the group''s location master, the reporting infrastructure manager, the
+  delay against plan and the reported delay reason. Punctuality, delay claims and rail-road corridor comparisons
+  rest on it.'
+domain: Rail, Intermodal and Inland Waterways
+tags:
+- shipping-logistics
+- bronze
+- source-aligned
+- rail-intermodal
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp284
+  taxonomy-domain: rail_intermodal
+  industry: shipping-logistics
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: sl-intermodal
+  business-value: Without a timed event stream the group cannot prove that a train was late, cannot compare rail
+    and road punctuality on a corridor, and cannot claim delay costs back from the infrastructure manager.
+  grain: One row per train run event (departure, passage, arrival)
+  consumers: rail-and-intermodal-planners, control-tower-analysts, transport-planners, ai-agents
+  generated-by: industry-models
+  standards: Implementing Regulation (EU) 2026/253 (TEL TSI)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: sl-intermodal
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-intermodal'
+    oncall: sl-intermodal-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Rail, Intermodal and Inland Waterways
+    subdomain: Train Paths and Running
+    businessCapability: one time-stamped record of every train departure, passage and arrival on a freight path
+    valueStream: Operations
+exposes:
+- exposeId: train_run_event_stream
+  title: Train Run Event Stream
+  description: 'Without a timed event stream the group cannot prove that a train was late, cannot compare rail and
+    road punctuality on a corridor, and cannot claim delay costs back from the infrastructure manager. Grain: One
+    row per train run event (departure, passage, arrival)'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - bronze
+  - source-aligned
+  - rail-intermodal
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_bronze
+      schema: rail_intermodal
+      table: train_run_event_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - event_at
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_bronze
+  contract:
+    schema:
+    - name: train_run_event_id
+      type: STRING
+      required: true
+      description: Surrogate key of one train run event (departure, passage or arrival), minted when the event is
+        received
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Train Run Event ID
+      businessDefinition: The handle for one timed event on a train, so a delay is counted once even when the infrastructure
+        manager sends it twice.
+      validationRules:
+      - type: regex
+        constraint: ^TRE-[0-9]{9}$
+        message: Value must match pattern ^TRE-[0-9]{9}$
+      tags:
+      - primary-key
+      labels:
+        example: TRE-000412771
+        synonyms: run event id; event id
+    - name: train_path_id
+      type: STRING
+      required: false
+      description: Rail Train Path Register (DP289) key of the path version the train runs on, matched at landing
+        from tel_path_id; a plain attribute, as DP289 is silver; null when the path is not one of the group's
+      sensitivity: internal
+      businessName: Train Path ID
+      businessDefinition: Ties the run to the path version the group booked, so a late run is set against the slot
+        it was sold on and against the units booked on it.
+      validationRules:
+      - type: regex
+        constraint: ^TPA-[0-9]{4}-[0-9]{8}$
+        message: Value must match pattern ^TPA-[0-9]{4}-[0-9]{8}$
+      labels:
+        example: TPA-2026-00412771
+        synonyms: group path key; booked path
+    - name: tel_path_id
+      type: STRING
+      required: false
+      description: TEL TSI Path ID object identifier of the path as the reporting infrastructure manager sends it,
+        held as received (DP289 holds the same value as tel_path_id)
+      sensitivity: internal
+      businessName: Tel Path ID
+      businessDefinition: The manager's own reference for the path; it is what the event arrives with and what a
+        delay claim quotes back to the manager.
+      labels:
+        example: TEL-PTH-00412771
+        synonyms: path id; IM path reference
+    - name: tel_train_id
+      type: STRING
+      required: true
+      description: TEL TSI Train ID object identifier of the train as the infrastructure manager reports it, the
+        same identifier DP289 holds as tel_train_id
+      sensitivity: internal
+      businessName: Tel Train ID
+      businessDefinition: Follows one train across its events, from first departure to final arrival, and matches
+        the run to its departure in DP301 without matching on times.
+      labels:
+        example: TEL-TRN-00412771
+        synonyms: train id; TEL train identifier
+    - name: run_event_type_code
+      type: STRING
+      required: true
+      description: 'Kind of run event: DEPARTURE, PASSAGE or ARRIVAL'
+      sensitivity: none
+      businessName: Run Event Type Code
+      businessDefinition: DEPARTURE shows whether the train left on time; ARRIVAL is what the freight customer is
+        told; PASSAGE shows where time was lost. Named apart from other event lists (DP297, DP340).
+      validationRules:
+      - type: enum
+        constraint: DEPARTURE,PASSAGE,ARRIVAL
+        message: 'Value must be one of: DEPARTURE, PASSAGE, ARRIVAL'
+      tags:
+      - dimension
+      labels:
+        example: ARRIVAL
+        synonyms: event type; run event kind
+    - name: event_at
+      type: TIMESTAMP
+      required: true
+      description: Actual time (UTC) of the run event as the infrastructure manager reported it
+      sensitivity: none
+      businessName: Event At
+      businessDefinition: The clock for delay and punctuality figures; a late report still carries the time the
+        train really passed.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-12-04T14:12:40Z'
+        synonyms: actual time; event time; as of time
+    - name: planned_at
+      type: TIMESTAMP
+      required: false
+      description: Planned time (UTC) of the event from the working timetable for the path
+      sensitivity: none
+      businessName: Planned At
+      businessDefinition: The baseline the delay is measured against, so a delay is only as large as the gap to
+        the timetable the group booked.
+      labels:
+        example: '2026-12-04T14:10:00Z'
+        synonyms: planned time; timetable time
+    - name: location_id
+      type: STRING
+      required: true
+      description: Location Register (DP399) key of the place where the event happened, resolved through its TEL
+        TSI rail location code
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Location ID
+      businessDefinition: Places the event on the group's facility list, so a delay at a terminal or a junction
+        is compared across trains and corridors.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{6}$
+        message: Value must match pattern ^LOC-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-000412
+        synonyms: location; event place; station
+        references: bronze.sl_reference.location_register_v1.location_id
+    - name: infrastructure_manager_party_id
+      type: STRING
+      required: true
+      description: Party Register (DP398) key of the infrastructure manager that reported the event, resolved at
+        landing from its company code
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Infrastructure Manager Party ID
+      businessDefinition: Says whose network the delay happened on, which decides who must answer for it and who
+        bears the delay cost.
+      validationRules:
+      - type: regex
+        constraint: ^PTY-[0-9]{9}$
+        message: Value must match pattern ^PTY-[0-9]{9}$
+      tags:
+      - foreign-key
+      labels:
+        example: PTY-000418820
+        synonyms: reporting infrastructure manager; network owner
+        references: bronze.sl_reference.party_register_v1.party_id
+    - name: delay_min
+      type: DECIMAL(10,2)
+      required: true
+      description: Delay against the planned time in minutes; negative where the train was early
+      sensitivity: none
+      businessName: Delay Min
+      businessDefinition: The lateness that drives customer credits and delay claims; negative values show early
+        running and are not netted against delays.
+      labels:
+        example: '17.00'
+        synonyms: delay; lateness; minutes late
+    - name: delay_reason_code
+      type: STRING
+      required: false
+      description: Delay reason code as the infrastructure manager reports it on the event, held as received with
+        no list copied; null where no reason was given
+      sensitivity: none
+      businessName: Delay Reason Code
+      businessDefinition: Says why the train was late, so a delay caused by the group's own handling is kept apart
+        from one caused by the network.
+      labels:
+        example: DR-0412
+        synonyms: delay reason; delay code
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: train_run_event_stream_key_unique
+        type: uniqueness
+        selector: train_run_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (train_run_event_id) must be unique per record.
+      - id: train_run_event_stream_required_complete
+        type: completeness
+        selector: tel_train_id,run_event_type_code,event_at,location_id,infrastructure_manager_party_id,delay_min
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: train_run_event_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: train_run_event_stream_train_run_event_id_valid
+        type: valid_values
+        selector: train_run_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TRE-[0-9]{9}$.
+      - id: train_run_event_stream_train_path_id_valid
+        type: valid_values
+        selector: train_path_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TPA-[0-9]{4}-[0-9]{8}$.
+      - id: train_run_event_stream_run_event_type_code_valid
+        type: valid_values
+        selector: run_event_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: DEPARTURE, PASSAGE, ARRIVAL.'
+      - id: train_run_event_stream_location_id_valid
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{6}$.
+      - id: train_run_event_stream_infrastructure_manager_party_id_valid
+        type: valid_values
+        selector: infrastructure_manager_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PTY-[0-9]{9}$.
+      - id: train_run_event_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: train_run_event_stream_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Location Register (DP399).
+      - id: train_run_event_stream_infrastructure_manager_party_id_ref
+        type: valid_values
+        selector: infrastructure_manager_party_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null infrastructure_manager_party_id must exist in Party Register (DP398).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-intermodal
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-rail-and-intermodal-planners
+      - group:sl-control-tower-analysts
+      - group:sl-transport-planners
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-bronze-rail_intermodal-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: One time-stamped record of every train departure, passage and arrival on a freight path
+        within the Rail, Intermodal and Inland Waterways domain only; outputs must respect the product's classification
+        and sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: train_run_event_stream_semantic_model
+    description: 'Business semantics of Train Run Event Stream (DP284) for analysts, BI tools and AI agents. Grain:
+      One row per train run event (departure, passage, arrival) Exports to an Open Semantic Interchange (Apache
+      Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_at
+    entities:
+    - name: train_run_event_id
+      type: primary
+      expr: train_run_event_id
+      description: Primary key. One row per train run event (departure, passage, arrival)
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: References Location Register (DP399); joins to its primary entity of the same name. Location
+        Register (DP399) key of the place where the event happened, resolved through its TEL TSI rail location code
+    - name: infrastructure_manager_party_id
+      type: foreign
+      expr: infrastructure_manager_party_id
+      description: References Party Register (DP398); joins to its primary entity of the same name. Party Register
+        (DP398) key of the infrastructure manager that reported the event, resolved at landing from its company
+        code
+    dimensions:
+    - name: run_event_type_code
+      type: categorical
+      expr: run_event_type_code
+      description: 'Kind of run event: DEPARTURE, PASSAGE or ARRIVAL'
+    - name: event_at
+      type: time
+      expr: event_at
+      description: Actual time (UTC) of the run event as the infrastructure manager reported it
+      typeParams:
+        timeGranularity: hour
+    measures:
+    - name: train_run_event_count
+      description: Count of distinct train run events received; events are not trains, so count trains with train_count.
+      agg: count_distinct
+      expr: train_run_event_id
+      createMetric: false
+      aggTimeDimension: event_at
+    - name: train_count
+      description: Count of distinct trains (TEL TSI Train IDs) with an event in the selection.
+      agg: count_distinct
+      expr: tel_train_id
+      createMetric: false
+      aggTimeDimension: event_at
+    - name: average_delay_min
+      description: Average delay in minutes across the selected events; an average, never a sum of delays.
+      agg: avg
+      expr: delay_min
+      createMetric: false
+      aggTimeDimension: event_at
+    metrics:
+    - name: delayed_event_count
+      description: 'Run events reported later than plan: the numerator of rail punctuality.'
+      type: simple
+      measure: train_run_event_count
+      filter: delay_min > 0
+      owner: sl-intermodal
+    - name: arrival_event_count
+      description: Arrivals reported on the stream, the base against which arrival punctuality is read.
+      type: simple
+      measure: train_run_event_count
+      filter: run_event_type_code = 'ARRIVAL'
+      owner: sl-intermodal
+    - name: delayed_departure_count
+      description: 'Departure events reported later than plan: the trains held at departure, the base for composition-caused
+        holds once delay reasons are mapped.'
+      type: simple
+      measure: train_run_event_count
+      filter: run_event_type_code = 'DEPARTURE' AND delay_min > 0
+      owner: sl-intermodal
+    - name: uncoded_delayed_event_count
+      description: 'Delayed run events with no delay reason code: delay the operator cannot yet attribute to a delay
+        class or party. A falling count shows attribution closing.'
+      type: simple
+      measure: train_run_event_count
+      filter: delay_min > 0 AND delay_reason_code IS NULL
+      owner: sl-intermodal
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per train run event (departure, passage, arrival)
+      ai-instructions: Append-only events, one row per run event as reported; count events with count_distinct train_run_event_id,
+        and trains with count distinct tel_train_id. Negative delay_min means early and is never netted against
+        delays. Read delay_reason_code only as reported. Train and path ids are operational references, not personal
+        data.
+      ai-example-questions: What share of train arrivals at LOC-000431 in November 2026 were more than 15 minutes
+        late? | Which infrastructure manager reported the most delay minutes on path TPA-2026-00412771? | What was
+        the planned and actual time of train TEL-TRN-00412771 at its last arrival?
+      ai-synonyms: Train Punctuality Feed; Rail Run Events; Train Running Stream; Train Movement Events
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp284_train_run_event_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+builds:
+- id: ingest-train-run-event-stream
+  description: Continuously lands sl.rail-ops.train-run-event.v1 events from the Redpanda Kafka cluster into the
+    governed Delta table sl_bronze.rail_intermodal.train_run_event_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - train_run_event_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - sl.rail-ops.train-run-event.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/sl_bronze/rail_intermodal/dlq/train_run_event_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: sl.rail-ops.train-run-event.v1
+    kafka-cluster: sl-redpanda-events
+    consumer-group: forge-sl-train-run-event-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.sl_shipments_visibility.shipment_leg_predicted_arrival_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_rail_intermodal.track_access_charge_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.sl_rail_intermodal.intermodal_departure_performance_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.sl_rail_intermodal.train_delay_attribution_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Train running feeds from infrastructure managers, forwarded by the group's rail operations
+      platform (streaming over Redpanda)
+    taxonomy-lineage: Train running feeds, DP398, DP399 -> DP284 -> DP196, DP295, DP301; DP453 carries its key
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-intermodal
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/dp284_train_run_event_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/bronze/dp284_train_run_event_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-rail-and-intermodal-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-control-tower-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-transport-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-bronze-rail_intermodal-pipeline
+    permissions:
+    - write
+    - insert
+    - update

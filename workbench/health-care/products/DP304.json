@@ -1,0 +1,314 @@
+{
+ "ref": "DP304",
+ "name": "Coded Diagnosis and Procedure Line",
+ "layer": "silver",
+ "schema_name": "revenue",
+ "table": "coded_diagnosis_and_procedure_line",
+ "domain": "Clinical Coding, Costing and Revenue",
+ "domain_code": "revenue",
+ "subdomain": "Clinical Coding and Documentation Integrity",
+ "capability": "code-level diagnoses and procedures of each coded episode version",
+ "value_stream": "Episode to Payment",
+ "owner_team": "hc-revenue-cycle",
+ "grain": "One row per diagnosis or procedure code on a coded episode version (DP305), as finalised and grouped: one row per DP295 line of the FINAL abstract version, billing lines and any parallel dual-coding lines alike; current_version_flag marks the lines of each case's version in force.",
+ "description": "Every code on each final coded version of a billable hospital episode: code role (principal, other or admitting diagnosis, principal or other procedure) and order, the code and its classification edition (an ICD-11 cluster as WHO writes it) with its DP002 key, present-on-admission status, whether the grouper used it to set the DRG, the procedure record and date, and any AI coding assistant behind it (FHIR R5 Claim). Audits, queries, the national return and grouper-impact studies work here.",
+ "business_value": "Without code lines the health system cannot show a payer which diagnosis or procedure set a DRG, send the national case-level return, find the comorbidities documentation misses, or measure what an AI coding assistant changes before payers find the errors.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "clinical-coders",
+  "revenue-cycle-teams",
+  "regulatory-reporting",
+  "quality-and-safety-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinical-coders",
+  "revenue-cycle-teams",
+  "regulatory-reporting"
+ ],
+ "standards": [
+  "WHO ICD-10 and ICD-11",
+  "WHO ICD-11 Reference Guide",
+  "HL7 FHIR R5 Claim"
+ ],
+ "topic": "health.drg-grouper.coded-line.v1",
+ "acquisition_mode": "incremental_merge",
+ "upstream_systems": "Encoder and certified DRG grouper (each finalised version's code lines with the grouper's per-code result, over Redpanda), conformed to the coding abstract (DP295), the coded episode version (DP305), terminology (DP002), procedure records (DP094) and the AI inventory (DP383)",
+ "taxonomy_lineage": "Encoder and DRG grouper, DP295, DP305, DP002, DP094, DP383 -> DP304 -> DP230, DP275, DP309, DP315, DP319; also read by DP226, DP280",
+ "sectors": [
+  "hospitals",
+  "outpatient"
+ ],
+ "partition_by": [
+  "discharge_date"
+ ],
+ "columns": [
+  {
+   "name": "coded_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CL-[0-9]{12}$",
+   "desc": "Key of one code line on one coded version: 'CL-' and the twelve digits of the DP295 coding_abstract_line_id it comes from, so a rebuild never re-keys a line",
+   "bd": "Lets an audit finding, a documentation query or a return error point at the exact code it concerns, on the coded version that was billed; a recoded case gets new lines.",
+   "example": "CL-000214877301",
+   "syn": "code line; coded line; abstract line"
+  },
+  {
+   "name": "coded_episode_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP305.coded_episode_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CE-[0-9]{10}$",
+   "desc": "Coded Episode and DRG Register (DP305) key of the coded and grouped episode version the line belongs to",
+   "bd": "Ties each code to the DRG, weight and bill of one version, so a code removed on recoding stays on the version that was billed and audited.",
+   "example": "CE-0004418721",
+   "syn": "coded episode; coded version; DRG episode"
+  },
+  {
+   "name": "coding_abstract_line_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP295.coding_abstract_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Clinical Coding Abstract Extract (DP295) key of the encoder line on the FINAL abstract version this code was taken from",
+   "bd": "Traces each billed code to its encoder line, coder and code source (coder, AI suggestion accepted or edited, documentation query); DP295's line_type maps to code_role here.",
+   "example": "CAL-000214877301",
+   "syn": "abstract line; encoder line",
+   "regex": "^CAL-[0-9]{12}$"
+  },
+  {
+   "name": "code_role",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRINCIPAL_DIAGNOSIS",
+    "OTHER_DIAGNOSIS",
+    "ADMITTING_DIAGNOSIS",
+    "PRINCIPAL_PROCEDURE",
+    "OTHER_PROCEDURE"
+   ],
+   "desc": "Role of the code on the coded version, after FHIR Claim.diagnosis.type (principal, admitting) and Claim.procedure.type (primary, secondary); the pack list DP338 uses",
+   "bd": "PRINCIPAL_DIAGNOSIS sets the DRG family; OTHER_DIAGNOSIS: secondary ones; ADMITTING_DIAGNOSIS: at admission, where asked; PRINCIPAL_PROCEDURE: the main one, if the standard names one; OTHER_PROCEDURE: the rest.",
+   "example": "OTHER_DIAGNOSIS",
+   "syn": "code role; diagnosis type; line type"
+  },
+  {
+   "name": "sequence_number",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "A code position starts at 1",
+   "desc": "Position of the code among the diagnoses or among the procedures of the version (FHIR Claim.diagnosis.sequence, Claim.procedure.sequence), in DP295's order; the principal diagnosis is 1",
+   "bd": "Keeps the order the national return and the bill reproduce, such as an aetiology code before its manifestation code, and matches the claim lines (DP338); an ordinal, never a measure.",
+   "example": "2",
+   "syn": "line number; sequence"
+  },
+  {
+   "name": "assigned_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "phi",
+   "desc": "Code exactly as assigned in classification_edition, as DP295 holds it: ICD-10 codes with their dot, an ICD-11 cluster as WHO writes it (stem codes joined by '/', extension codes by '&')",
+   "bd": "The diagnosis or procedure that sets the DRG and the return; an ICD-11 cluster keeps laterality and severity the stem alone loses. Health data: restricted categories are labelled in DP022, never flagged.",
+   "example": "U90.9",
+   "syn": "assigned code; classification code; ICD code"
+  },
+  {
+   "name": "classification_edition",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "Classification and edition of the code as the encoder labels it (DP295): the national ICD-10 modification, ICD-11 MMS or the national procedure classification, with its year or release",
+   "bd": "Mandatory on every line: grouping, coding rules and the national return depend on the edition, and a catalogue or ICD-11 change is studied by comparing lines across editions.",
+   "example": "ICD-10 national modification 2026",
+   "syn": "classification edition; code system version"
+  },
+  {
+   "name": "coded_terminology_code_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP002.terminology_code_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^TRM-[0-9]{10}$",
+   "desc": "Clinical Terminology and Code Map Register (DP002) key of the assigned code, or of an ICD-11 cluster's first stem code, in its classification edition",
+   "bd": "Joins each code to DP002 maps and displays, so grouper, ICD-11 and SNOMED CT studies map it without parsing strings; it reveals the condition, so it is health data.",
+   "example": "TRM-0006104472",
+   "syn": "assigned code; classification code; ICD code"
+  },
+  {
+   "name": "dual_coding_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True on lines of a parallel classification coded beside the billing one (for example ICD-11 lines in a dual-coding study), which the grouper did not use; false on billing lines",
+   "bd": "Billing, the DRG and the national return read false lines only; true lines measure ICD-11 readiness and the funding shift a classification change would bring.",
+   "example": "false",
+   "syn": "dual coding; parallel coding; shadow coding"
+  },
+  {
+   "name": "diagnosis_onset",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "PRESENT_ON_ADMISSION",
+    "AROSE_DURING_EPISODE",
+    "UNKNOWN"
+   ],
+   "desc": "Whether the condition was present on admission (FHIR R5 Claim.diagnosis.onAdmission), where the national coding standard records it; null on procedures and where not recorded",
+   "bd": "AROSE_DURING_EPISODE marks complications and hospital-acquired conditions for safety review and fair risk adjustment; UNKNOWN means the record did not say, a query target.",
+   "example": "PRESENT_ON_ADMISSION",
+   "syn": "present on admission; condition onset; POA"
+  },
+  {
+   "name": "drg_relevant_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the grouper reports that the code affected the DRG or its weight on this version; false for codes that changed neither and for every parallel line",
+   "bd": "Focuses audits and documentation review on the codes that move income: payers challenge DRG-relevant secondary diagnoses first, so the record must support each one.",
+   "example": "true",
+   "syn": "grouping relevant; DRG relevant; weight relevant"
+  },
+  {
+   "name": "procedure_id",
+   "type": "STRING",
+   "fk": "DP094.procedure_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PX-[0-9]{11}$",
+   "desc": "Clinical Procedure Record (DP094) key of the documented procedure the code classifies; null on diagnoses and on procedures coded from documents with no procedure record",
+   "bd": "A coded procedure with no procedure record is unsupported in an audit, and a documented procedure with no code is lost income; the link finds both, and the performer.",
+   "example": "PX-20261030994",
+   "syn": "procedure record; documented procedure"
+  },
+  {
+   "name": "procedure_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the procedure was performed, as coded on PROCEDURE lines (DP295 procedure_date, FHIR R5 Claim.procedure.date); null on diagnosis lines",
+   "bd": "The national case-level return and the grouper need each procedure's date: daily coded treatments are counted by it, and a date outside the stay is an error payers reject.",
+   "example": "2026-10-30",
+   "syn": "procedure date; date performed"
+  },
+  {
+   "name": "ai_system_id",
+   "type": "STRING",
+   "fk": "DP383.ai_system_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AI-[0-9]{4}$",
+   "desc": "AI System Inventory (DP383) key of the coding assistant whose suggestion the coder accepted or edited into this line, from DP295; null when the coder assigned it unaided",
+   "bd": "Lets the AI coding pilot and the deployer's monitoring compare audited errors and DRG-relevant codes with and without the assistant, per registered system.",
+   "example": "AI-0063",
+   "syn": "coding assistant; AI system"
+  },
+  {
+   "name": "discharge_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Discharge date (local calendar day) of the billable episode, copied from DP305; the time dimension and partition key",
+   "bd": "Cases, returns and catalogues count by discharge date, so lines are read for the same period as their episodes and with the edition then in force.",
+   "example": "2026-11-04",
+   "syn": "discharge date; separation date"
+  },
+  {
+   "name": "current_version_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "desc": "True on the lines of each case's current coded version in DP305; set false when a recoded version supersedes it or the case is merged into another",
+   "bd": "Filter for today's coding: without it a recoded case's old and new codes are both counted, and removed codes still look billed.",
+   "example": "true",
+   "syn": "current version; latest coding"
+  }
+ ],
+ "measures": [
+  {
+   "name": "coded_line_count",
+   "agg": "count_distinct",
+   "expr": "coded_line_id",
+   "desc": "Count of distinct code lines; filter current_version_flag = true and dual_coding_flag = false for billed coding."
+  },
+  {
+   "name": "coded_episode_count",
+   "agg": "count_distinct",
+   "expr": "coded_episode_id",
+   "desc": "Count of distinct coded episode versions with lines in the selection; never add it across code roles."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "current_secondary_diagnosis_line_count",
+   "type": "simple",
+   "measure": "coded_line_count",
+   "filter": "current_version_flag = true AND dual_coding_flag = false AND code_role = 'OTHER_DIAGNOSIS'",
+   "desc": "Secondary (other) diagnoses on current billing coding, by discharge period and hospital; per coded case it is the coding depth documentation integrity tracks."
+  },
+  {
+   "name": "current_drg_relevant_secondary_line_count",
+   "type": "simple",
+   "measure": "coded_line_count",
+   "filter": "current_version_flag = true AND dual_coding_flag = false AND code_role = 'OTHER_DIAGNOSIS' AND drg_relevant_flag = true",
+   "desc": "Secondary (other) diagnoses on current billing coding that moved the DRG or its weight: the codes audit defence must be able to support from the record."
+  },
+  {
+   "name": "drg_relevant_secondary_share",
+   "type": "ratio",
+   "numerator": "current_drg_relevant_secondary_line_count",
+   "denominator": "current_secondary_diagnosis_line_count",
+   "desc": "Share of current secondary diagnoses that are DRG-relevant; a sudden rise in one hospital or DRG family is where payer and internal audits look first."
+  },
+  {
+   "name": "current_ai_assisted_line_count",
+   "type": "simple",
+   "measure": "coded_line_count",
+   "filter": "current_version_flag = true AND dual_coding_flag = false AND ai_system_id IS NOT NULL",
+   "desc": "Current billing code lines that came from an AI coding assistant's accepted or edited suggestion, by system and month; the exposure the AI coding pilot is audited on."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "coded_line_key_and_single_principal",
+   "type": "accuracy",
+   "selector": "coded_line_id,coding_abstract_line_id,coded_episode_id,code_role,dual_coding_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "coded_line_id is 'CL-' + the twelve digits of coding_abstract_line_id; each coded_episode_id has exactly one PRINCIPAL_DIAGNOSIS and at most one PRINCIPAL_PROCEDURE line with dual_coding_flag = false, from a FINAL DP295 version; otherwise keys drift or a DRG has no principal diagnosis."
+  },
+  {
+   "id": "coded_line_current_flag_matches_episode",
+   "type": "accuracy",
+   "selector": "coded_episode_id,current_version_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "current_version_flag on every line equals DP305 current_version_flag for its coded_episode_id; a mismatch counts superseded codes as billed or drops the codes of the version in force."
+  }
+ ],
+ "ai_instructions": "Read current_version_flag = true for billed coding and dual_coding_flag = false for the billing classification; parallel lines serve ICD-11 studies only. Count distinct coded_line_id; never sum sequence_number. assigned_code and the DP002 key are health data, denied: give counts and shares by code role, flags, edition, AI system and discharge month. Never infer a restricted category from a count.",
+ "ai_questions": "What share of current secondary diagnosis lines discharged in October 2026 were DRG-relevant? | How many current billing code lines came from an AI coding assistant's suggestion last month, by AI system? | How many coded episode versions discharged in 2026 carry ICD-11 dual-coding lines?",
+ "ai_synonyms": "Coded Lines; Diagnosis and Procedure Codes; Coded Diagnoses; DRG Code Lines; Coding Abstract Lines"
+}

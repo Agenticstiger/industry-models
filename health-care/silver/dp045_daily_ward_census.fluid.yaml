@@ -1,0 +1,916 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP045 | Patient Access and Flow
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_silver.access.daily_ward_census (Delta)
+# Lineage   : DP001, DP006, DP008, DP037, DP047, DP054 -> DP045 -> DP058, DP067, DP164, DP229, DP233, DP380, DP381; also read by DP060, DP093
+# Grain     : One row per physical ward and census date (DP001 WARD rows, virtual wards excluded): beds available, closed, opened for escalation and occupied at the daily census time (23:59 by default), with the day's admissions, transfers in and out, discharges, outlier patients and occupied bed days.
+# Standards : HL7 FHIR R5 Location; HL7 v2 ADT; OECD, Eurostat and WHO Joint Questionnaire on Non-Monetary Health Care Statistics
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_access.daily_ward_census_v1
+name: Daily Ward Census
+description: The health system's single ward-day count of beds and patients. For each ward and census date it holds
+  the beds available, closed and opened for escalation and the beds occupied at the midnight census, with the day's
+  admissions, transfers, discharges, outlier patients and time-weighted occupied bed days, built from ward stays,
+  bed events and inpatient stays. Infection and harm rates, safe-staffing returns, antimicrobial use per bed day,
+  bed-day costing and occupancy returns all divide by it.
+domain: Patient Access and Flow
+tags:
+- health-care
+- silver
+- domain-aggregated
+- access
+- class-internal
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp045
+  taxonomy-domain: access
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-patient-flow
+  business-value: Without one ward-day denominator, infection rates, nurse hours per patient day and bed-day costs
+    are each divided by a different bed count, so wards cannot be compared and the occupancy reported to the ministry
+    never matches the costing.
+  grain: 'One row per physical ward and census date (DP001 WARD rows, virtual wards excluded): beds available, closed,
+    opened for escalation and occupied at the daily census time (23:59 by default), with the day''s admissions,
+    transfers in and out, discharges...'
+  consumers: bed-managers, infection-prevention-teams, workforce-planners, costing-teams, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Location; HL7 v2 ADT; OECD, Eurostat and WHO Joint Questionnaire on Non-Monetary Health
+    Care Statistics
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-patient-flow
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-patient-flow'
+    oncall: hc-patient-flow-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Patient Access and Flow
+    subdomain: Bed Management and Discharge
+    businessCapability: one bed and bed-day count per ward and day, the denominator of rates and costs
+    valueStream: Right Care, Right Time
+exposes:
+- exposeId: daily_ward_census
+  title: Daily Ward Census
+  description: 'Without one ward-day denominator, infection rates, nurse hours per patient day and bed-day costs
+    are each divided by a different bed count, so wards cannot be compared and the occupancy reported to the ministry
+    never matches the costing. Grain: One row per physical ward and census date (DP001 WARD rows, virtual wards
+    excluded): beds available, closed, opened for escalation and occupied at the daily census time (23:59 by default),
+    with the day''s admissions, transfers in and out, discharges, outlier patients and occupied bed days.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - access
+  - class-internal
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: internal
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: access
+      table: daily_ward_census
+      region: eu-central-1
+      partitionBy:
+      - census_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: ward_census_id
+      type: STRING
+      required: true
+      description: 'Key of one ward''s census on one date: WC-, the seven digits of location_id and the census date
+        as yyyymmdd, derived from the natural key'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ward Census ID
+      businessDefinition: Lets infection, staffing and costing products cite the exact ward-day denominator they
+        divided by, and lets a restated day replace its own row.
+      validationRules:
+      - type: regex
+        constraint: ^WC-[0-9]{7}-[0-9]{8}$
+        message: Value must match pattern ^WC-[0-9]{7}-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: WC-0021450-20261123
+        synonyms: ward census key; ward day id
+    - name: location_id
+      type: STRING
+      required: true
+      description: Care Location Register (DP001) key of the ward or unit counted (location_type WARD), critical
+        care and assessment units included, virtual wards excluded
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Location ID
+      businessDefinition: The census unit for staffing, infection surveillance and bed-day costing; beds and bays
+        roll up to it through their DP001 parent locations.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-0021450
+        synonyms: ward; unit; ward location
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: organisation_id
+      type: STRING
+      required: true
+      description: Organisation Register (DP006) key of the hospital the ward belonged to on the census date, from
+        the ward's DP001 version in force
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Organisation ID
+      businessDefinition: Rolls ward-days up to the hospital for occupancy returns and the morning bed position;
+        a ward moved to another hospital counts there from its change date.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: ORG-000147
+        synonyms: hospital; provider organisation
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: specialty_id
+      type: STRING
+      required: false
+      description: Service and Specialty Hierarchy (DP008) key of the specialty the ward was designated for on the
+        census date (DP001 version); null for mixed wards
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Specialty ID
+      businessDefinition: The specialty outlier patients are counted against and a cut for specialty bed pools;
+        the bed category (general and acute, critical care, maternity, mental health) is DP001 bed_category by location_id.
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: SPC-0110
+        synonyms: ward specialty; designated specialty
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: census_date
+      type: DATE
+      required: true
+      description: Calendar date counted; beds and patients are taken at the census time at the end of this date
+        (23:59 local time by default, a national parameter); the partition key
+      sensitivity: internal
+      businessName: Census Date
+      businessDefinition: The day every flow and exposure figure belongs to; summed over a run of dates, the census
+        counts become the bed days of that period.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-23'
+        synonyms: census day; as of date; bed day date
+    - name: beds_available
+      type: INTEGER
+      required: true
+      description: Beds of the ward open for patients at the census time, occupied or vacant, escalation beds included
+        and closed beds excluded (DP037 bed status)
+      sensitivity: internal
+      businessName: Beds Available
+      businessDefinition: The capacity the ward could use that night; summed over dates it gives available bed days,
+        the denominator of bed occupancy.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A bed count cannot be negative.
+      labels:
+        example: '28'
+        synonyms: open beds; available beds
+    - name: beds_closed
+      type: INTEGER
+      required: true
+      description: Beds of the ward's active bed base (DP001 BED locations) closed or blocked at the census time
+        for staffing, infection control, maintenance or estates work
+      sensitivity: internal
+      businessName: Beds Closed
+      businessDefinition: 'Capacity lost to closures: an outbreak or a staffing gap shows here first, and closed
+        bed days are what a ward manager has to account for.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A bed count cannot be negative.
+      labels:
+        example: '2'
+        synonyms: closed beds; blocked beds
+    - name: escalation_beds_open
+      type: INTEGER
+      required: true
+      description: Beds open at the census time above the ward's baseline bed base (surge or escalation beds), counted
+        inside beds_available
+      sensitivity: internal
+      businessName: Escalation Beds Open
+      businessDefinition: Shows how much of the night's capacity came from extra beds opened under pressure, which
+        staffing and safety reviews treat as a warning sign.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A bed count cannot be negative.
+      labels:
+        example: '1'
+        synonyms: surge beds; escalation beds
+    - name: beds_occupied
+      type: INTEGER
+      required: true
+      description: 'Beds with a patient at the census time: ward segments (DP054) open then, inpatient, day-case
+        and observation patients and beds held during leave included'
+      sensitivity: internal
+      businessName: Beds Occupied
+      businessDefinition: The midnight occupancy that bed returns and nurse hours per patient day use; summed over
+        dates it is occupied bed days by the midnight method.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A bed count cannot be negative.
+      labels:
+        example: '27'
+        synonyms: occupied beds; midnight census; patients at census
+    - name: occupied_bed_days
+      type: DECIMAL(7,2)
+      required: true
+      description: 'Patient time on the ward during the census date in days: hours each ward segment (DP054) was
+        open between 00:00 and 24:00 local time, summed and divided by 24'
+      sensitivity: internal
+      businessName: Occupied Bed Days
+      businessDefinition: Exposure denominator that also counts day cases and patients who left before midnight;
+        infection and harm rates per 1,000 bed days use it, midnight returns use beds_occupied.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Occupied bed days cannot be negative.
+      labels:
+        example: '27.85'
+        synonyms: patient days; exposure days; time-weighted bed days
+    - name: admissions_count
+      type: INTEGER
+      required: true
+      description: 'Inpatient stays (DP047) whose first ward segment began on this ward on the census date: patients
+        admitted to hospital directly onto the ward'
+      sensitivity: internal
+      businessName: Admissions Count
+      businessDefinition: Admission demand by ward and day; summed over a hospital's wards it equals the hospital's
+        admissions, because each stay starts on exactly one ward.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative.
+      labels:
+        example: '6'
+        synonyms: admissions; new admissions
+    - name: transfers_in_count
+      type: INTEGER
+      required: true
+      description: Ward segments (DP054) that began on this ward on the census date after a segment of the same
+        stay on another ward
+      sensitivity: internal
+      businessName: Transfers In Count
+      businessDefinition: Internal moves into the ward; heavy transfer traffic points to outlier placement and adds
+        the falls, infection and handover risks of each move.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative.
+      labels:
+        example: '3'
+        synonyms: transfers in; ward moves in
+    - name: transfers_out_count
+      type: INTEGER
+      required: true
+      description: Ward segments (DP054) on this ward that ended on the census date with the patient moving to another
+        ward of the same stay
+      sensitivity: internal
+      businessName: Transfers Out Count
+      businessDefinition: Moves out that free beds without a discharge; read with transfers in, it shows whether
+        a ward is a staging post, such as an assessment unit, or a destination.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative.
+      labels:
+        example: '4'
+        synonyms: transfers out; ward moves out
+    - name: discharges_count
+      type: INTEGER
+      required: true
+      description: Inpatient stays (DP047) whose last ward segment ended on this ward on the census date with the
+        patient leaving hospital, deaths included
+      sensitivity: internal
+      businessName: Discharges Count
+      businessDefinition: Discharge flow by ward and day; summed over a hospital's wards it equals the hospital's
+        discharges, which flow teams track against admissions every day.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative.
+      labels:
+        example: '5'
+        synonyms: discharges; departures
+    - name: outlier_patients_count
+      type: INTEGER
+      required: true
+      description: Patients counted in beds_occupied whose responsible specialty differs from the ward's specialty_id
+        (the DP054 outlier flag at the census time)
+      sensitivity: internal
+      businessName: Outlier Patients Count
+      businessDefinition: Patients boarded on another specialty's ward; outliers stay longer and move more, so a
+        rising count is an early sign the bed pools are out of balance.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative.
+      labels:
+        example: '3'
+        synonyms: outliers; boarders; off-specialty patients
+    - name: census_complete_flag
+      type: BOOLEAN
+      required: true
+      description: True when every ADT and bed event feed for the ward flowed for the whole census date; false after
+        a PAS or bed system outage until back-entry is rebuilt
+      sensitivity: internal
+      businessName: Census Complete Flag
+      businessDefinition: Keeps ward-days built from incomplete events out of infection and staffing rates until
+        late entries arrive and the day is restated.
+      labels:
+        example: 'true'
+        synonyms: complete census flag; full feed flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: daily_ward_census_key_unique
+        type: uniqueness
+        selector: ward_census_id,location_id,census_date
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (ward_census_id, location_id, census_date) must be unique per record.
+      - id: daily_ward_census_required_complete
+        type: completeness
+        selector: location_id,organisation_id,census_date,beds_available,beds_closed,escalation_beds_open,beds_occupied,occupied_bed_days,admissions_count,transfers_in_count,transfers_out_count,discharges_count,outlier_patients_count,census_complete_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: daily_ward_census_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: daily_ward_census_ward_census_id_valid
+        type: valid_values
+        selector: ward_census_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WC-[0-9]{7}-[0-9]{8}$.
+      - id: daily_ward_census_location_id_valid
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: daily_ward_census_organisation_id_valid
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: daily_ward_census_specialty_id_valid
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: daily_ward_census_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: daily_ward_census_location_id_ref
+        type: valid_values
+        selector: location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null location_id must exist in Care Location Register (DP001).
+      - id: daily_ward_census_organisation_id_ref
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null organisation_id must exist in Organisation Register (DP006).
+      - id: daily_ward_census_specialty_id_ref
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      - id: daily_ward_census_bed_balance
+        type: accuracy
+        selector: beds_available,beds_occupied,escalation_beds_open,outlier_patients_count
+        threshold: 0.99
+        operator: '>='
+        severity: warn
+        description: beds_occupied and escalation_beds_open do not exceed beds_available, and outlier_patients_count
+          does not exceed beds_occupied; more patients than open beds means a bed status or ward segment is wrong.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-patient-flow
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-bed-managers
+      - group:hc-infection-prevention-teams
+      - group:hc-workforce-planners
+      - group:hc-costing-teams
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-access-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: One bed and bed-day count per ward and day, the denominator of rates and costs within the
+        Patient Access and Flow domain only; outputs must respect the product's classification and sovereignty policy,
+        and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: daily_ward_census_semantic_model
+    description: 'Business semantics of Daily Ward Census (DP045) for analysts, BI tools and AI agents. Grain: One
+      row per physical ward and census date (DP001 WARD rows, virtual wards excluded): beds available, closed, opened
+      for escalation and occupied at the daily census time (23:59 by default), with the day''s admissions, transfers
+      in and out, discharges, outlier patients and occupied bed days. Exports to an Open Semantic Interchange (Apache
+      Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: census_date
+    entities:
+    - name: ward_census_id
+      type: primary
+      expr: ward_census_id
+      description: 'Primary key. One row per physical ward and census date (DP001 WARD rows, virtual wards excluded):
+        beds available, closed, opened for escalation and occupied at the daily census time (23:59 by default),
+        with the day''s admissions, transfers in and out, discharges, outlier patients and occupied bed days.'
+    - name: location_id
+      type: foreign
+      expr: location_id
+      description: References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the ward or unit counted (location_type WARD), critical care and assessment
+        units included, virtual wards excluded
+    - name: organisation_id
+      type: foreign
+      expr: organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the hospital the ward belonged to on the census date, from the ward's DP001 version
+        in force
+    - name: specialty_id
+      type: foreign
+      expr: specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty the ward was designated for on the census date
+        (DP001 version); null for mixed wards
+    dimensions:
+    - name: census_date
+      type: time
+      expr: census_date
+      description: Calendar date counted; beds and patients are taken at the census time at the end of this date
+        (23:59 local time by default, a national parameter); the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: ward_day_count
+      description: Count of distinct ward-days in the selection.
+      agg: count_distinct
+      expr: ward_census_id
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: available_bed_days
+      description: 'Beds available at the census, summed over wards and dates: available bed days by the midnight
+        method.'
+      agg: sum
+      expr: beds_available
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: midnight_occupied_bed_days
+      description: 'Beds occupied at the census, summed over wards and dates: occupied bed days by the midnight
+        method.'
+      agg: sum
+      expr: beds_occupied
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: closed_bed_days
+      description: 'Beds closed at the census, summed over wards and dates: bed days of capacity lost to closures.'
+      agg: sum
+      expr: beds_closed
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: escalation_bed_days
+      description: Escalation beds open at the census, summed over wards and dates.
+      agg: sum
+      expr: escalation_beds_open
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: time_weighted_bed_days
+      description: 'Patient time on the wards in days over the selection: the exposure denominator for rates per
+        1,000 bed days.'
+      agg: sum
+      expr: occupied_bed_days
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: admission_total
+      description: Patients admitted to hospital onto the selected wards over the selected dates.
+      agg: sum
+      expr: admissions_count
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: discharge_total
+      description: Patients who left hospital from the selected wards over the selected dates, deaths included.
+      agg: sum
+      expr: discharges_count
+      createMetric: false
+      aggTimeDimension: census_date
+    - name: outlier_bed_days
+      description: 'Outlier patients at the census, summed over wards and dates: bed days spent on another specialty''s
+        ward.'
+      agg: sum
+      expr: outlier_patients_count
+      createMetric: false
+      aggTimeDimension: census_date
+    metrics:
+    - name: bed_occupancy_rate
+      description: Occupied beds at the midnight census as a share of available beds over the wards and dates selected;
+        the occupancy hospitals report and plan against.
+      type: ratio
+      numerator: midnight_occupied_bed_days
+      denominator: available_bed_days
+      owner: hc-patient-flow
+    - name: escalation_bed_share
+      description: Share of available bed days that came from escalation beds; a persistent share shows the bed
+        base no longer covers routine demand.
+      type: ratio
+      numerator: escalation_bed_days
+      denominator: available_bed_days
+      owner: hc-patient-flow
+    - name: outlier_bed_day_share
+      description: Share of occupied bed days spent by patients on another specialty's ward; the measure of how
+        well bed pools match demand.
+      type: ratio
+      numerator: outlier_bed_days
+      denominator: midnight_occupied_bed_days
+      owner: hc-patient-flow
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per physical ward and census date (DP001 WARD rows, virtual wards excluded): beds available,
+        closed, opened for escalation and occupied at the daily census time (23:59 by default), with the day''s
+        admissions, transfers in and out, discharges, outlier patients and occupied bed days.'
+      ai-instructions: 'One row per ward per census date. beds_* are counts at the midnight census: read one date
+        for a position; summed over dates they are bed days. Build rates from summed bed days over the same wards
+        and dates, never by averaging daily percentages. Leave census_complete_flag = false rows out of infection
+        and staffing rates. Counts describe wards: never pair them with patient details.'
+      ai-example-questions: What was bed occupancy at each hospital over the last seven census dates? | How many
+        escalation beds were open across all wards of each hospital on 23 November 2026? | Which wards had the most
+        closed bed days in October 2026?
+      ai-synonyms: Midnight Bed Census; Ward Occupancy Census; Bed Day Register; Daily Bed State
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp045_daily_ward_census.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+consumes:
+- productId: silver.hc_access.ward_stay_v1
+  exposeId: ward_stay
+  versionConstraint: ^1.0.0
+  purpose: Ward stay segments, read for the patients on each ward at the census time, their hours on the ward during
+    the day, transfers in and out and outlier patients.
+  tags:
+  - derivation-input
+- productId: bronze.hc_access.bed_management_event_log_v1
+  exposeId: bed_management_event_log
+  versionConstraint: ^1.0.0
+  purpose: Bed status and allocation events, read for the beds available, closed and opened for escalation at the
+    census time.
+  tags:
+  - derivation-input
+- productId: silver.hc_access.inpatient_stay_v1
+  exposeId: inpatient_stay
+  versionConstraint: ^1.0.0
+  purpose: Inpatient stays, read to tell an admission to hospital from a ward transfer and a discharge from a ward
+    move, and to leave cancelled stays out.
+  tags:
+  - derivation-input
+- productId: bronze.hc_reference.care_location_register_v1
+  exposeId: care_location_register
+  versionConstraint: ^1.0.0
+  purpose: Column location_id is a foreign key into DP001, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column organisation_id is a foreign key into DP006, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.service_and_specialty_hierarchy_v1
+  exposeId: service_and_specialty_hierarchy
+  versionConstraint: ^1.0.0
+  purpose: Column specialty_id is a foreign key into DP008, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_access.delayed_discharge_daily_census_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.hospital_bed_demand_and_occupancy_forecast_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.ward_capacity_and_flow_snapshot_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_emergency.escalation_level_assessments_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_medicines.antimicrobial_consumption_return_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_quality.clinical_quality_indicator_results_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_quality.restrictive_practice_ward_monthly_metrics_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_workforce.psychiatric_unit_staffing_compliance_return_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_workforce.ward_safe_staffing_shift_summary_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: silver.hc_access.ward_stay_v1
+    exposeId: ward_stay
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_access.bed_management_event_log_v1
+    exposeId: bed_management_event_log
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.hc_access.inpatient_stay_v1
+    exposeId: inpatient_stay
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_reference.care_location_register_v1
+    exposeId: care_location_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.service_and_specialty_hierarchy_v1
+    exposeId: service_and_specialty_hierarchy
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived) from ward stays, bed management events and inpatient stays
+      of the hospital PAS, ADT feed and bed management platform
+    taxonomy-lineage: DP001, DP006, DP008, DP037, DP047, DP054 -> DP045 -> DP058, DP067, DP164, DP229, DP233, DP380,
+      DP381; also read by DP060, DP093
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-patient-flow
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp045_daily_ward_census.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp045_daily_ward_census.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-bed-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-infection-prevention-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-workforce-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-costing-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-access-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: daily_ward_census
+    rules:
+    - id: daily_ward_census_key_derivation
+      type: accuracy
+      selector: ward_census_id,location_id,census_date
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: ward_census_id equals WC-, the digits of location_id, a hyphen and census_date as yyyymmdd, so
+        each ward has one row per census date and a rebuilt day replaces its row.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: ward_census_id (STRING), location_id
+        (STRING), census_date (DATE)'

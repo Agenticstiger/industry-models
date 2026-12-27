@@ -1,0 +1,296 @@
+{
+  "ref": "DP159",
+  "name": "Statutory Compensation Ledger",
+  "layer": "silver",
+  "schema_name": "billing_revenue",
+  "table": "statutory_compensation_ledger",
+  "domain": "Billing, Revenue and Collections",
+  "domain_code": "billing_revenue",
+  "subdomain": "Adjustments, Disputes and Compensation",
+  "capability": "statutory and scheme compensation owed to customers, from trigger to credit",
+  "value_stream": "Revenue",
+  "owner_team": "tc-billing",
+  "grain": "One row per compensation entitlement arising under a statutory or regulator-backed scheme, at its status on the build date",
+  "description": "One row per compensation entitlement that a statutory or regulator-backed scheme gives a customer when the operator misses a commitment: a late number port, a switch that loses service, a missed appointment, a repair past its deadline or a late provision. It holds the trigger, the national rule and amount applied (from DP463), the amount due, whether it was credited without a claim and the bill that carried the credit. Rebuilt daily, so each row shows status today. Business SLA credits stay apart.",
+  "business_value": "Without one ledger of statutory compensation the operator cannot prove each entitlement was computed and credited on time, so late-port and missed-visit credits are paid by hand, some are forgotten, and a regulator inquiry takes weeks to answer.",
+  "criticality": "high",
+  "classification": "restricted",
+  "ai_tier": "restricted",
+  "retention": "P10Y",
+  "refresh": "daily",
+  "consumers": [
+    "billing-operations",
+    "customer-operations",
+    "regulatory-affairs",
+    "revenue-assurance-analysts",
+    "ai-agents"
+  ],
+  "pii_readers": [
+    "billing-operations",
+    "customer-operations"
+  ],
+  "standards": [
+    "Directive (EU) 2018/1972 (EECC) Article 106",
+    "TM Forum TMF678 Customer Bill Management"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived from the porting, appointment, trouble ticket, rule parameter, adjustment, invoice and payment records)",
+  "taxonomy_lineage": "DP075, DP202, DP263, DP299, DP463, DP134, DP148, DP130 -> DP159 -> DP479 and the compensation complaint views",
+  "derived": true,
+  "build_schedule": "15 3 * * *",
+  "build_desc": "Daily dbt model that opens one entitlement for each porting delay, switch service loss, missed provider appointment (DP202 missed_by_party_code PROVIDER), repair past its deadline or late provision that the national rule covers, takes the amount and the clock from the rule parameter (DP463), and sets the status, paid time and credited bill from the matching DP134 credit or DP148 refund.",
+  "consumes": [
+    [
+      "DP299",
+      "Net repair clock per fault ticket, read for the calendar days unrepaired on repair-delay entitlements."
+    ],
+    [
+      "DP134",
+      "Compensation credits (PORTING_DELAY_COMPENSATION, OUTAGE_COMPENSATION, SERVICE_CREDIT) approved or posted, matched to each entitlement to set CREDITED and the credited bill."
+    ],
+    [
+      "DP148",
+      "Refunds paid out (REFUND rows, CLEARED) where the compensation is paid rather than credited, for paid_at."
+    ]
+  ],
+  "partition_by": [
+    "entitlement_date"
+  ],
+  "ai_instructions": "One row per entitlement at its status on the build date; the table is rebuilt daily, so read it as the current position, not a history. Count distinct compensation_id and sum entitlement_eur only, in EUR. Never sum qualifying_days. Rows are per-line and personal: report totals by trigger, rule and status, and never pass them to marketing or churn scores.",
+  "ai_questions": "How much statutory compensation is still DUE, and how old is the oldest open entitlement? | How many porting-delay entitlements were credited without a customer claim in the third quarter? | Which rule parameter applied to the entitlements currently DISPUTED?",
+  "ai_synonyms": "Compensation Ledger; Statutory Compensation Register; Scheme Compensation Ledger",
+  "extra_dq": [
+    {
+      "id": "statutory_compensation_paid_has_date",
+      "type": "accuracy",
+      "selector": "compensation_status_code,paid_at",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "Every CREDITED entitlement carries paid_at; otherwise a credit was recorded without evidence of when it reached the customer."
+    }
+  ],
+  "measures": [
+    {
+      "name": "compensation_count",
+      "agg": "count_distinct",
+      "expr": "compensation_id",
+      "desc": "Count of distinct compensation entitlements in the selected period."
+    },
+    {
+      "name": "entitlement_total_eur",
+      "agg": "sum",
+      "expr": "entitlement_eur",
+      "desc": "Compensation due, summed over the selected entitlements, in EUR."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "due_compensation_count",
+      "desc": "Entitlements still owed to the customer and not yet credited.",
+      "type": "simple",
+      "measure": "compensation_count",
+      "filter": "compensation_status_code = 'DUE'"
+    },
+    {
+      "name": "due_entitlement_eur",
+      "desc": "Amount in EUR still owed to customers under statutory schemes.",
+      "type": "simple",
+      "measure": "entitlement_total_eur",
+      "filter": "compensation_status_code = 'DUE'"
+    },
+    {
+      "name": "disputed_compensation_count",
+      "desc": "Entitlements the customer or regulator is challenging.",
+      "type": "simple",
+      "measure": "compensation_count",
+      "filter": "compensation_status_code = 'DISPUTED'"
+    },
+    {
+      "name": "auto_paid_compensation_count",
+      "desc": "Entitlements credited without any customer claim.",
+      "type": "simple",
+      "measure": "compensation_count",
+      "filter": "auto_paid_flag = true"
+    }
+  ],
+  "columns": [
+    {
+      "name": "compensation_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "pk": true,
+      "regex": "^CMP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{9}$",
+      "desc": "Surrogate key of one statutory or scheme compensation entitlement, minted by the ledger build from the trigger record and the rule applied. Format CMP-YYYY-MM-nnnnnnnnn.",
+      "bd": "Names one owed credit so that it is counted once, paid once and traced back to the failure that triggered it.",
+      "example": "CMP-2026-11-000412877",
+      "syn": "entitlement id; compensation reference"
+    },
+    {
+      "name": "customer_account_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "fk": "DP001.customer_account_id",
+      "desc": "Customer account credited with the compensation, from the Customer Account Register.",
+      "bd": "Routes the credit to the account that suffered the failure, so the amount lands on the bill of the person owed it.",
+      "example": "TEL-ACC-00081234",
+      "syn": "billing account; credited account"
+    },
+    {
+      "name": "subscription_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "pii",
+      "fk": "DP066.subscription_id",
+      "desc": "Line or service that suffered the failure, from the Subscription Register; the compensated product instance.",
+      "bd": "Ties each credit to the one line that lost the port, visit or repair, so a household with two lines gets two separate entitlements.",
+      "example": "SUB-0004823117",
+      "syn": "product instance; affected line"
+    },
+    {
+      "name": "trigger_type_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "dim": true,
+      "enum": [
+        "PORT_DELAY",
+        "SWITCH_SERVICE_LOSS",
+        "MISSED_APPOINTMENT",
+        "REPAIR_DELAY",
+        "PROVISION_DELAY"
+      ],
+      "desc": "Type of failure that opened the entitlement, set by the rule that matched the trigger record. The list is owned by this product.",
+      "bd": "Which failure created the credit: PORT_DELAY (late number port), SWITCH_SERVICE_LOSS (service lost during a switch), MISSED_APPOINTMENT (provider missed a visit), REPAIR_DELAY (fault unrepaired in time), PROVISION_DELAY (service started late).",
+      "example": "REPAIR_DELAY",
+      "syn": "trigger type; compensation trigger"
+    },
+    {
+      "name": "port_request_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "fk": "DP075.port_request_id",
+      "desc": "Number port request that ran late or lost service, when the trigger is a port; empty for other triggers.",
+      "bd": "Lets a regulator trace a porting credit to the port request and its agreed date without a manual search.",
+      "example": "PRT-2026-11-0004412",
+      "syn": "porting request; port reference"
+    },
+    {
+      "name": "appointment_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "fk": "DP202.appointment_id",
+      "desc": "Field appointment the provider missed, when the trigger is a missed visit; empty otherwise.",
+      "bd": "Shows the provider missed the visit, not the customer, which decides whether the credit is owed.",
+      "example": "APT-2026-12-0004821",
+      "syn": "visit booking; installation appointment"
+    },
+    {
+      "name": "trouble_ticket_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "fk": "DP263.trouble_ticket_id",
+      "desc": "Fault ticket that ran past its repair deadline, when the trigger is a repair delay; empty otherwise.",
+      "bd": "Links a repair credit to the fault it concerns, so the repair clock on that ticket is the evidence the amount rests on.",
+      "example": "TT-2026-11-0049321",
+      "syn": "fault ticket; repair ticket"
+    },
+    {
+      "name": "rule_parameter_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "fk": "DP463.rule_parameter_id",
+      "desc": "Rule parameter that set the amount and the clock for this entitlement, from the Regulatory Rule Parameter Reference, in force on the trigger date.",
+      "bd": "Records which national rule and amount applied, so a later change in the regulator's amount never rewrites a past credit.",
+      "example": "RPV-0004127",
+      "syn": "rule parameter; applied rule"
+    },
+    {
+      "name": "entitlement_date",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "tdim": true,
+      "granularity": "day",
+      "desc": "Date the trigger was detected and the entitlement arose: the port day passed, the missed visit day, the day a fault passed its deadline or the day provisioning ran late.",
+      "bd": "The date the operator fell into debt to the customer; it starts the statutory deadline for the credit.",
+      "example": "2026-10-14",
+      "syn": "entitlement date; trigger date"
+    },
+    {
+      "name": "qualifying_days",
+      "type": "INTEGER",
+      "req": false,
+      "sens": "internal",
+      "range": ">= 0",
+      "desc": "Calendar days that count under a per-day rule, taken from DP299 calendar days unrepaired for repair delays; empty for fixed amounts per event.",
+      "bd": "The days the rule counts; a per-day credit grows with each day of delay, so a wrong count means a wrong credit.",
+      "example": "4",
+      "syn": "qualifying days; days of delay"
+    },
+    {
+      "name": "entitlement_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "desc": "Compensation due under the applied rule, in EUR, computed from the rule amount and the qualifying days or events.",
+      "bd": "The sum the operator owes the customer for this failure; the regulator checks that every such amount was computed and credited.",
+      "example": "25.00",
+      "syn": "compensation amount; amount due; entitlement"
+    },
+    {
+      "name": "auto_paid_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "desc": "True when the entitlement was credited without any customer claim; false when the customer had to claim it.",
+      "bd": "Shows how much compensation reached customers without a claim, the measure of how easy redress is.",
+      "example": "true",
+      "syn": "paid without claim; automatic credit"
+    },
+    {
+      "name": "paid_at",
+      "type": "TIMESTAMP",
+      "req": false,
+      "sens": "internal",
+      "desc": "Time the credit was applied to a bill or paid out, from the matching DP134 credit or DP148 refund; empty while the entitlement is DUE.",
+      "bd": "Shows whether the credit arrived by its statutory deadline, which is the failure this ledger exists to catch.",
+      "example": "2026-11-03T09:12:00Z",
+      "syn": "credit time; payment time"
+    },
+    {
+      "name": "invoice_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "internal",
+      "fk": "DP130.invoice_id",
+      "desc": "Bill that carried the credit, from the Invoice Register; empty until the credit is applied.",
+      "bd": "Proves the credit reached the customer's bill, the evidence an auditor asks for first.",
+      "example": "INV-2026-11-004482117",
+      "syn": "credit bill; credited invoice"
+    },
+    {
+      "name": "compensation_status_code",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "dim": true,
+      "enum": [
+        "DUE",
+        "CREDITED",
+        "DISPUTED",
+        "WAIVED"
+      ],
+      "desc": "Status of the entitlement on the build date, the list DP386 uses for wholesale credits: DUE until credited, CREDITED once credited to a bill or paid out, DISPUTED while the amount is contested, WAIVED when not paid",
+      "bd": "DUE is still owed and late once past its deadline; CREDITED has reached the customer; WAIVED and DISPUTED need a recorded decision behind them.",
+      "example": "DUE",
+      "syn": "compensation status; ledger status"
+    }
+  ]
+}

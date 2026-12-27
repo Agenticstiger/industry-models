@@ -1,0 +1,354 @@
+{
+  "ref": "DP213",
+  "name": "Customs Guarantee and Deferment Ledger",
+  "layer": "silver",
+  "schema_name": "customs_trade",
+  "table": "customs_guarantee_and_deferment_ledger",
+  "domain": "Customs and Trade Compliance",
+  "domain_code": "customs_trade",
+  "subdomain": "Duties, Guarantees and Low-Value Goods",
+  "capability": "end-of-day position of each customs guarantee and deferment account",
+  "value_stream": "Risk",
+  "owner_team": "sl-customs",
+  "grain": "One row per customs guarantee or deferment account per day (end-of-day position); natural key (guarantee_account_id, position_date)",
+  "description": "Daily ledger of every customs guarantee and deferment account the group's customs entities hold or use: one row per account per day with its reference amount and any reduction, the open transits and unpaid duty and VAT secured or deferred on it, the amount the authority reports as used, the headroom left and the next deferred payment date. Brokers check headroom before lodging transits; finance plans deferred duty cash from it (UCC Arts 89 to 100 and 110).",
+  "business_value": "When a comprehensive guarantee runs out of headroom, new transits and declarations wait at the terminal; without a daily position the brokerage finds out when customs refuses a lodgement, and finance cannot forecast the deferred duty it pays each month.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P10Y",
+  "refresh": "daily",
+  "consumers": [
+    "customs-brokers",
+    "trade-compliance-officers",
+    "finance-controllers",
+    "credit-controllers",
+    "ai-agents"
+  ],
+  "standards": [
+    "Regulation (EU) No 952/2013 (Union Customs Code) Articles 89 to 100 and Article 110"
+  ],
+  "derived": true,
+  "build_schedule": "30 1 * * *",
+  "build_desc": "Daily dbt model that closes the previous day per account: reference amount, reduction, used amount and payment date from the authorities' guarantee and deferment account statements (landed files, no bronze product yet); open DP219 transits not yet DISCHARGED summed on guarantee_reference; unpaid DP206 DEFERMENT and GUARANTEE charges summed on guarantee_account_id; the DP212 decision version in force that day; amounts in another currency converted at the DP407 CUSTOMS_MONTHLY rate in force that day.",
+  "upstream_systems": "Customs guarantee and deferment account statements from the authorities (daily files to the landing zone) and the group's treasury guarantee register, with DP206, DP212 and DP219, built in the Databricks lakehouse (derived)",
+  "taxonomy_lineage": "Authority guarantee and deferment statements, DP206, DP212, DP219, DP398 -> DP213 -> no reader yet",
+  "consumes": [
+    [
+      "DP206",
+      "Unpaid charges with payment_method_code DEFERMENT or GUARANTEE (paid_date IS NULL), summed per guarantee_account_id into open_charge_commitment_eur."
+    ],
+    [
+      "DP219",
+      "Transits not yet DISCHARGED, their guarantee_amount_eur summed per guarantee_reference into open_transit_commitment_eur and counted into open_transit_count."
+    ],
+    [
+      "DP407",
+      "CUSTOMS_MONTHLY rate in force on the position date, to convert a reference amount or account limit set in a non-euro member state's currency to euro"
+    ]
+  ],
+  "sectors": [
+    "forwarding-customs"
+  ],
+  "partition_by": [
+    "position_date"
+  ],
+  "unique": [
+    "guarantee_position_id",
+    "guarantee_account_id",
+    "position_date"
+  ],
+  "columns": [
+    {
+      "name": "guarantee_position_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "regex": "^CGP-[0-9]{8}-[0-9]{6}$",
+      "semanticType": "identifier",
+      "desc": "Group surrogate key of one account's end-of-day position: CGP, the position date (yyyymmdd) and the account's six-digit sequence",
+      "bd": "Gives each account-day one key, so a restated day replaces its own row instead of adding a second position.",
+      "example": "CGP-20261130-000412",
+      "syn": "guarantee position id; account position key"
+    },
+    {
+      "name": "guarantee_account_id",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "Reference of the guarantee or deferment account as the authority issued it (DP206's name and meaning); for a guarantee, the reference DP219 holds as guarantee_reference",
+      "bd": "The account customs debits deferred duty to or checks transits against; with position_date it is the row's natural key.",
+      "example": "NL-DEF-0041277",
+      "syn": "guarantee reference; deferment account; account reference"
+    },
+    {
+      "name": "position_date",
+      "type": "DATE",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Business date whose end-of-day position the row holds, closed after midnight UTC; the as-of date and the partition key",
+      "bd": "Dates the position: headroom and commitments are read on one day, the latest for lodgement decisions or a month end for reporting, never added across days.",
+      "example": "2026-11-30",
+      "syn": "position date; as-of date; ledger date"
+    },
+    {
+      "name": "guarantee_account_type_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "COMPREHENSIVE_GUARANTEE",
+        "INDIVIDUAL_GUARANTEE",
+        "DEFERMENT_ACCOUNT"
+      ],
+      "desc": "Kind of account, a list this product owns, from the authority's statement",
+      "bd": "COMPREHENSIVE_GUARANTEE: covers many operations up to a reference amount; INDIVIDUAL_GUARANTEE: covers one operation; DEFERMENT_ACCOUNT: duty debited later against a guarantee (UCC Art. 110).",
+      "example": "COMPREHENSIVE_GUARANTEE",
+      "syn": "account type; guarantee type"
+    },
+    {
+      "name": "holder_party_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP398.party_id",
+      "sens": "internal",
+      "regex": "^PTY-[0-9]{9}$",
+      "semanticType": "identifier",
+      "desc": "Party Register (DP398) key of the holder of the guarantee or account: a group entity, or a client whose account the group may use",
+      "bd": "Separates the group's own guarantees, whose headroom it manages, from clients' accounts it only draws on.",
+      "example": "PTY-000000318",
+      "syn": "account holder; guarantee holder"
+    },
+    {
+      "name": "issuing_member_state_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "none",
+      "regex": "^[A-Z]{2}$",
+      "semanticType": "country_code",
+      "desc": "ISO 3166-1 alpha-2 code of the member state whose customs authority holds the account (DP212's name)",
+      "bd": "Each country's desk lodges against its own accounts, so headroom is managed country by country.",
+      "example": "NL",
+      "syn": "member state; issuing country"
+    },
+    {
+      "name": "customs_authorisation_id",
+      "type": "STRING",
+      "req": false,
+      "fk": "DP212.customs_authorisation_id",
+      "sens": "internal",
+      "regex": "^CAU-[0-9]{9}$",
+      "semanticType": "identifier",
+      "desc": "Customs Authorisation Register (DP212) key of the COMPREHENSIVE_GUARANTEE decision version in force on the position date; null for individual guarantees and accounts without one",
+      "bd": "Shows the decision behind the reference amount, so a suspended or revoked decision is seen on the account before lodgements fail.",
+      "example": "CAU-000412771",
+      "syn": "guarantee authorisation; comprehensive guarantee decision"
+    },
+    {
+      "name": "reference_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "A reference amount is never negative",
+      "desc": "Reference amount of the guarantee, or the limit of a deferment account, on the position date, in euro; a limit set in another currency is converted at the DP407 CUSTOMS_MONTHLY rate",
+      "bd": "The ceiling of debt the account can secure; every open transit and unpaid charge on it uses part of it.",
+      "example": "2500000.00",
+      "syn": "reference amount; guarantee ceiling; deferment limit"
+    },
+    {
+      "name": "guarantee_reduction_pct",
+      "type": "DECIMAL(5,2)",
+      "req": false,
+      "sens": "internal",
+      "range": ">= 0 AND <= 100",
+      "range_msg": "A reduction is a percentage from 0 to 100",
+      "desc": "Reduction of the guarantee amount the authority granted, as a percentage of the reference amount, from the decision; null where none applies",
+      "bd": "Shows how much cash or bank guarantee the group really lodges for the reference amount, the cost a reduction saves.",
+      "example": "50.00",
+      "syn": "guarantee reduction; reduction granted"
+    },
+    {
+      "name": "open_transit_commitment_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "A commitment is never negative",
+      "desc": "Euro sum of guarantee_amount_eur of the group's transits on this guarantee not yet DISCHARGED at the end of the day (DP219); 0 for deferment accounts",
+      "bd": "The headroom open transits tie up; discharging overdue transits is how the brokerage frees it.",
+      "example": "340000.00",
+      "syn": "transit commitment; open transit guarantee"
+    },
+    {
+      "name": "open_charge_commitment_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "A commitment is never negative",
+      "desc": "Euro sum of unpaid DEFERMENT and GUARANTEE charges on the account at the end of the day (DP206 assessed_amount_eur, paid_date IS NULL)",
+      "bd": "The duty and VAT the account secures or will be debited for, the cash finance must hold for the next payment date.",
+      "example": "1185000.00",
+      "syn": "charge commitment; deferred duty; secured charges"
+    },
+    {
+      "name": "authority_used_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": false,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "A used amount is never negative",
+      "desc": "Amount the authority's statement shows as used on the account at the end of the day, in euro; null when no statement arrived for the date",
+      "bd": "Customs' own view of the account; when it exceeds the group's figures, a transit or charge is still open on customs' side.",
+      "example": "1540000.00",
+      "syn": "authority used amount; statement used amount"
+    },
+    {
+      "name": "committed_amount_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "range": ">= 0",
+      "range_msg": "A commitment is never negative",
+      "desc": "The larger of the group's open commitments (open_transit_commitment_eur plus open_charge_commitment_eur) and authority_used_amount_eur, in euro",
+      "bd": "The prudent figure of what the account already secures, the one headroom and utilisation are measured on.",
+      "example": "1540000.00",
+      "syn": "committed amount; amount in use; utilised amount"
+    },
+    {
+      "name": "headroom_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "reference_amount_eur minus committed_amount_eur at the end of the day, in euro; negative when the account is over-committed",
+      "bd": "What the account can still secure; at zero, new transits and deferred declarations on it are refused and goods wait.",
+      "example": "960000.00",
+      "syn": "headroom; available amount; guarantee balance"
+    },
+    {
+      "name": "open_transit_count",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "range": ">= 0",
+      "range_msg": "A count is never negative",
+      "desc": "Number of the group's transits on this guarantee not yet DISCHARGED at the end of the day (DP219); 0 for deferment accounts",
+      "bd": "Shows how many movements hold the headroom, the work list for freeing it.",
+      "example": "27",
+      "syn": "open transits; transits on guarantee"
+    },
+    {
+      "name": "next_payment_due_date",
+      "type": "DATE",
+      "req": false,
+      "sens": "internal",
+      "desc": "Date the deferred charges on the account are next debited, from the authority's statement or the deferment terms; null for guarantees",
+      "bd": "The day finance must have the deferred duty and VAT in the account, the CFO's customs cash date.",
+      "example": "2026-12-16",
+      "syn": "next payment date; deferment payment date"
+    }
+  ],
+  "measures": [
+    {
+      "name": "account_count",
+      "agg": "count_distinct",
+      "expr": "guarantee_account_id",
+      "desc": "Count of distinct guarantee and deferment accounts in the selection."
+    },
+    {
+      "name": "reference_amount_total_eur",
+      "agg": "sum",
+      "expr": "reference_amount_eur",
+      "non_additive": true,
+      "desc": "Euro of reference amounts over the selected accounts on one position date; a ceiling, never added across dates."
+    },
+    {
+      "name": "committed_amount_total_eur",
+      "agg": "sum",
+      "expr": "committed_amount_eur",
+      "non_additive": true,
+      "desc": "Euro committed on the selected accounts on one position date; a stock, never added across dates."
+    },
+    {
+      "name": "headroom_total_eur",
+      "agg": "sum",
+      "expr": "headroom_eur",
+      "non_additive": true,
+      "desc": "Euro headroom left on the selected accounts on one position date; a stock, never added across dates."
+    },
+    {
+      "name": "open_transit_commitment_total_eur",
+      "agg": "sum",
+      "expr": "open_transit_commitment_eur",
+      "non_additive": true,
+      "desc": "Euro of open transits secured on the selected guarantees on one position date; a stock, never added across dates."
+    },
+    {
+      "name": "open_charge_commitment_total_eur",
+      "agg": "sum",
+      "expr": "open_charge_commitment_eur",
+      "non_additive": true,
+      "desc": "Euro of unpaid deferred or secured charges on the selected accounts on one position date; a stock, never added across dates."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "guarantee_utilisation_share",
+      "type": "ratio",
+      "numerator": "committed_amount_total_eur",
+      "denominator": "reference_amount_total_eur",
+      "desc": "Share of the reference amounts already committed on one position date; a rate, never summed."
+    },
+    {
+      "name": "low_headroom_account_count",
+      "type": "simple",
+      "measure": "account_count",
+      "filter": "headroom_eur < 0.1 * reference_amount_eur",
+      "desc": "Accounts with less than 10 per cent of their reference amount left on the position date: transits and declarations on them will soon wait."
+    },
+    {
+      "name": "transit_commitment_on_guarantees_eur",
+      "type": "simple",
+      "measure": "open_transit_commitment_total_eur",
+      "filter": "guarantee_account_type_code IN ('COMPREHENSIVE_GUARANTEE', 'INDIVIDUAL_GUARANTEE')",
+      "desc": "Guarantee amount tied up by open transits on one position date, the headroom discharging transits would free."
+    },
+    {
+      "name": "deferred_charges_due_eur",
+      "type": "simple",
+      "measure": "open_charge_commitment_total_eur",
+      "filter": "guarantee_account_type_code = 'DEFERMENT_ACCOUNT'",
+      "desc": "Unpaid duty and VAT on deferment accounts on one position date, the cash due on their next payment dates."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "guarantee_headroom_reconciles",
+      "type": "accuracy",
+      "selector": "reference_amount_eur,committed_amount_eur,headroom_eur",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "headroom_eur equals reference_amount_eur minus committed_amount_eur, and committed_amount_eur is at least the sum of the two open commitments; otherwise brokers lodge against headroom that is not there."
+    },
+    {
+      "id": "guarantee_authority_gap",
+      "type": "accuracy",
+      "selector": "authority_used_amount_eur,open_transit_commitment_eur,open_charge_commitment_eur",
+      "threshold": 0.95,
+      "operator": ">=",
+      "severity": "warn",
+      "description": "Where a statement arrived, authority_used_amount_eur is within 5 per cent of the group's open commitments; a larger gap is a transit or charge open on one side only, to chase before it becomes a debt."
+    }
+  ],
+  "ai_instructions": "One row per account per position date: read one date at a time (the latest for lodgement decisions) and never add amounts across dates, because they are stocks. Count accounts with count distinct guarantee_account_id. headroom_eur below zero means over-committed. Amounts are confidential, and accounts held by clients are theirs: answer a client only on its own accounts.",
+  "ai_questions": "Which comprehensive guarantees had less than 10 per cent headroom yesterday, by member state? | How much guarantee headroom do open transits tie up on the latest position date? | How much deferred duty and VAT falls due on the next payment dates of our deferment accounts?",
+  "ai_synonyms": "Guarantee Ledger; Deferment Account Ledger; Customs Guarantee Headroom; Comprehensive Guarantee Position"
+}

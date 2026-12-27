@@ -1,0 +1,331 @@
+{
+ "ref": "DP057",
+ "name": "Day Unit Chair Utilisation",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "day_unit_chair_utilisation",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Theatres and Day Units",
+ "capability": "chair and dialysis station utilisation per day, so idle chairs and overruns are visible to the day unit",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per day-unit treatment chair or dialysis station per local calendar service date, with the minutes staffed, booked, used, idle and overrun, and the late cancellations and delayed starts.",
+ "description": "Daily utilisation of each day-unit treatment chair and dialysis station: the minutes it was staffed, booked and actually occupied, the idle and overrun minutes, and the late cancellations and delayed starts that explain the gap between plan and use. Built nightly from the clinic slots, appointments, systemic anti-cancer therapy cycles, dialysis sessions and patient transport bookings, so a unit manager sees where chair time is lost and why.",
+ "business_value": "Chemotherapy and dialysis chairs are the bottleneck of the day units. Without a daily utilisation figure per chair a unit cannot tell idle chairs from overrunning ones, and extra chairs or sessions are bought on guesswork.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "capacity-planners",
+  "clinicians",
+  "nursing-teams",
+  "patient-administration",
+  "ai-agents"
+ ],
+ "pii_readers": [],
+ "standards": [
+  "HL7 FHIR R5 Slot and Appointment"
+ ],
+ "upstream_systems": "Databricks lakehouse, derived nightly from the clinic slot and appointment registers, the systemic anti-cancer therapy cycle records, the dialysis session records and the patient transport register",
+ "taxonomy_lineage": "DP001, DP006, DP026, DP027, DP069, DP100, DP155 -> DP057 -> day unit capacity review (use case outpatient-ambulatory:dialysis-and-oncology-day-unit-capacity)",
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Nightly dbt model on Databricks that takes the current versions of the day-unit slots and appointments for the service date, adds the chair minutes of each systemic anti-cancer therapy cycle and the delivered minutes of each dialysis session on the same chair, and rolls them up to one row per chair per local service date. Idle minutes are derived from available and used minutes, and overruns from the chair-out and delivered times against the last booked slot's end.",
+ "consumes": [
+  [
+   "DP027",
+   "Day-unit slots with their staffed minutes, booking status and session cancellations: the available and booked minutes."
+  ],
+  [
+   "DP026",
+   "Chair appointments with their status and start, for late cancellations and the chair each cycle or session used."
+  ],
+  [
+   "DP155",
+   "Systemic anti-cancer therapy cycle chair minutes and cycle delay reasons for the chair's used minutes and results-related delayed starts."
+  ],
+  [
+   "DP100",
+   "Dialysis session delivered minutes and the station each session ran on."
+  ],
+  [
+   "DP069",
+   "Patient transport arrival times, to find starts delayed by transport."
+  ],
+  [
+   "DP001",
+   "Chair and station locations and their parent day unit, for the grain."
+  ]
+ ],
+ "sectors": [
+  "outpatient",
+  "hospitals"
+ ],
+ "unique": [
+  "chair_day_id",
+  "service_date",
+  "location_id"
+ ],
+ "partition_by": [
+  "service_date"
+ ],
+ "columns": [
+  {
+   "name": "chair_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^CDY-[0-9]{11}$",
+   "sens": "internal",
+   "desc": "Surrogate key of one day-unit chair or dialysis station on one service date, built from service_date and location_id (the natural key); owned by this product",
+   "bd": "The row every utilisation figure for a chair is counted on, so one chair's day is never counted twice when units are compared.",
+   "example": "CDY-00041877234",
+   "syn": "chair day key"
+  },
+  {
+   "name": "service_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day of the service date the chair was staffed and booked",
+   "bd": "Fixes the day the utilisation is measured on; daily counts use the health system's local day, not UTC.",
+   "example": "2026-11-04",
+   "syn": "service date; day of use"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.location_id",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "sens": "internal",
+   "desc": "Care Location Register (DP001) key of the day-unit chair or dialysis station",
+   "bd": "Names the chair or station whose time is being used, so idle chairs and overrunning chairs are found by place.",
+   "example": "LOC-0021450",
+   "syn": "chair location; station id"
+  },
+  {
+   "name": "day_unit_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ONCOLOGY_DAY_UNIT",
+    "DIALYSIS_UNIT",
+    "INFUSION_UNIT"
+   ],
+   "desc": "Kind of day unit the chair belongs to: ONCOLOGY_DAY_UNIT, DIALYSIS_UNIT or INFUSION_UNIT",
+   "bd": "Chemotherapy chairs and dialysis stations fail in different ways, so utilisation is compared within one unit type.",
+   "example": "DIALYSIS_UNIT",
+   "syn": "day unit type; unit kind"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "sens": "internal",
+   "desc": "Organisation Register (DP006) key of the hospital that runs the day unit",
+   "bd": "Lets the capacity owner compare chair use across the six hospitals and find the unit that needs more chairs or fewer sessions.",
+   "example": "ORG-000147",
+   "syn": "hospital; provider"
+  },
+  {
+   "name": "available_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative",
+   "desc": "Staffed minutes the chair could be used on the service date: the slot minutes of the chair's day-unit slots that were not cancelled",
+   "bd": "The denominator of every utilisation figure: the time the chair was there to be used, before any booking or treatment.",
+   "example": "480",
+   "syn": "staffed minutes; capacity minutes"
+  },
+  {
+   "name": "booked_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative",
+   "desc": "Minutes of the chair's staffed time booked for a treatment or dialysis session on the service date, from BUSY and BUSY_TENTATIVE slots",
+   "bd": "Shows how full the chair was planned to be before the day started, so overbooking and empty bookings can be told apart.",
+   "example": "420",
+   "syn": "booked minutes; planned minutes"
+  },
+  {
+   "name": "used_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative",
+   "desc": "Minutes the chair was occupied by treatment on the service date: chair minutes from the systemic anti-cancer therapy cycle records plus delivered dialysis minutes",
+   "bd": "The time that was really used. Set against available minutes it gives the utilisation the unit reports.",
+   "example": "395",
+   "syn": "used minutes; occupied minutes"
+  },
+  {
+   "name": "idle_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative",
+   "desc": "Staffed minutes the chair was not occupied on the service date: available minutes less used minutes, floored at zero",
+   "bd": "The unused capacity a unit manager can fill with a waiting patient, the figure that shows where scheduling fails.",
+   "example": "85",
+   "syn": "unused minutes; empty chair minutes"
+  },
+  {
+   "name": "overrun_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative",
+   "desc": "Minutes the chair stayed occupied after its last booked slot ended on the service date, from the chair-out and delivered times",
+   "bd": "Overruns push the next patient's start back, so the scheduler sees where the planned session length is too short.",
+   "example": "18",
+   "syn": "overrun minutes; minutes past session end"
+  },
+  {
+   "name": "late_cancellations",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative",
+   "desc": "Count of the chair's appointments cancelled less than 24 hours before their start on the service date",
+   "bd": "Short-notice cancellations leave a chair empty when a waiting patient could have used it, so they are counted apart from early cancellations.",
+   "example": "2",
+   "syn": "late cancellations; short-notice cancellations"
+  },
+  {
+   "name": "delayed_starts",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Minutes cannot be negative",
+   "desc": "Count of the chair's sessions that started late because the results were not ready (cycle delay reason RESULTS_NOT_READY) or because the patient's transport arrived after the slot start",
+   "bd": "Shows whether late starts come from results or transport, the causes a unit can fix with other teams.",
+   "example": "3",
+   "syn": "late starts; delayed starts"
+  }
+ ],
+ "measures": [
+  {
+   "name": "chair_day_count",
+   "agg": "count_distinct",
+   "expr": "chair_day_id",
+   "desc": "Count of chair-days: one chair or station on one service date."
+  },
+  {
+   "name": "available_minutes_total",
+   "agg": "sum",
+   "expr": "available_minutes",
+   "desc": "Staffed chair minutes across the selected chair-days: the denominator of utilisation."
+  },
+  {
+   "name": "booked_minutes_total",
+   "agg": "sum",
+   "expr": "booked_minutes",
+   "desc": "Booked chair minutes across the selected chair-days."
+  },
+  {
+   "name": "used_minutes_total",
+   "agg": "sum",
+   "expr": "used_minutes",
+   "desc": "Occupied chair minutes across the selected chair-days."
+  },
+  {
+   "name": "idle_minutes_total",
+   "agg": "sum",
+   "expr": "idle_minutes",
+   "desc": "Idle chair minutes across the selected chair-days."
+  },
+  {
+   "name": "overrun_minutes_total",
+   "agg": "sum",
+   "expr": "overrun_minutes",
+   "desc": "Overrun minutes across the selected chair-days."
+  },
+  {
+   "name": "late_cancellations_total",
+   "agg": "sum",
+   "expr": "late_cancellations",
+   "desc": "Late cancellations across the selected chair-days."
+  },
+  {
+   "name": "delayed_starts_total",
+   "agg": "sum",
+   "expr": "delayed_starts",
+   "desc": "Delayed starts across the selected chair-days."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "chair_utilisation_share",
+   "type": "ratio",
+   "numerator": "used_minutes_total",
+   "denominator": "available_minutes_total",
+   "desc": "Share of staffed chair minutes that were used, read within one unit type and one period."
+  },
+  {
+   "name": "booked_share",
+   "type": "ratio",
+   "numerator": "booked_minutes_total",
+   "denominator": "available_minutes_total",
+   "desc": "Share of staffed chair minutes booked in advance; compare with chair_utilisation_share to see planned versus actual use."
+  },
+  {
+   "name": "idle_minutes_per_chair_day",
+   "type": "ratio",
+   "numerator": "idle_minutes_total",
+   "denominator": "chair_day_count",
+   "desc": "Average idle minutes per chair-day, the unused capacity a unit manager can fill."
+  },
+  {
+   "name": "late_cancellations_in_period",
+   "type": "simple",
+   "measure": "late_cancellations_total",
+   "desc": "Late cancellations on the chair-days selected, for the cancellation review."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "day_unit_chair_minutes_consistent",
+   "type": "accuracy",
+   "selector": "available_minutes,used_minutes,idle_minutes",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "idle_minutes equals available_minutes less used_minutes, floored at zero, on every chair-day, so utilisation and idle time never disagree."
+  },
+  {
+   "id": "day_unit_chair_day_unique",
+   "type": "uniqueness",
+   "selector": "chair_day_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Each chair or station has at most one row per local service date."
+  }
+ ],
+ "ai_instructions": "One row per chair or station per local service date. Minutes add across chair-days within one unit type and period, never across day unit types. Report utilisation as used over available minutes, by day_unit_type, provider and period. The table holds no patient data: name the chair or unit, not a patient.",
+ "ai_questions": "What share of staffed chair minutes were used at each dialysis unit in October 2026? | Which day-unit provider had the most idle chair minutes last quarter, by unit type? | How many late cancellations did oncology day-unit chairs have in the last month, by hospital?",
+ "ai_synonyms": "chair utilisation; station utilisation; day unit capacity; chair idle time"
+}

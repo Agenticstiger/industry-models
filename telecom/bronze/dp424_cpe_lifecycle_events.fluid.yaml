@@ -1,0 +1,811 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP424 | Devices, Supply Chain and Customer Equipment
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.cpe-logistics.lifecycle-event.v1 -> Databricks Unity Catalog tc_bronze.devices_logistics.cpe_lifecycle_events (Delta)
+# Lineage   : Field, logistics and activation systems -> DP424 -> DP426, DP432, DP443, DP444; also read by DP226
+# Grain     : One row per lifecycle event of an operator CPE unit (shipped, installed, activated, swapped, recovery requested, recovered, charged, written off), as the field, logistics and activation systems emit it
+# Standards : TM Forum TMF639 Resource Inventory Management; TM Forum TMF638 Service Inventory
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_devices_logistics.cpe_lifecycle_events_v1
+name: CPE Lifecycle Events
+description: Event trail of every router, ONT and set-top box the operator ships, installs, swaps, recovers or writes
+  off. Each event records the unit, the event type, the subscription and service it serves, the premises, the field
+  work order behind it, the channel and, for non-return charges, the amount billed in EUR. Events are appended as
+  the field, logistics and activation systems emit them and are never edited. Cease, swap and truck-roll processes
+  read it, and non-return billing checks start from it.
+domain: Devices, Supply Chain and Customer Equipment
+tags:
+- telecom
+- bronze
+- source-aligned
+- devices-logistics
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp424
+  taxonomy-domain: devices_logistics
+  industry: telecom
+  layer: bronze
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: tc-devices
+  business-value: Without one event trail a CPE unit that was never recovered after a cease keeps being written
+    off or billed with no proof either way, and a swapped unit cannot be traced back to the home it came from.
+  grain: One row per lifecycle event of an operator CPE unit (shipped, installed, activated, swapped, recovery requested,
+    recovered, charged, written off), as the field, logistics and activation systems emit it
+  consumers: field-operations, customer-operations, supply-chain-managers, revenue-assurance-analysts
+  generated-by: industry-models
+  standards: TM Forum TMF639 Resource Inventory Management; TM Forum TMF638 Service Inventory
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-devices
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-devices'
+    oncall: tc-devices-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Devices, Supply Chain and Customer Equipment
+    subdomain: Customer Premises Equipment
+    businessCapability: trace every customer premises unit from shipment through install to recovery
+    valueStream: Resource
+exposes:
+- exposeId: cpe_lifecycle_events
+  title: CPE Lifecycle Events
+  description: 'Without one event trail a CPE unit that was never recovered after a cease keeps being written off
+    or billed with no proof either way, and a swapped unit cannot be traced back to the home it came from. Grain:
+    One row per lifecycle event of an operator CPE unit (shipped, installed, activated, swapped, recovery requested,
+    recovered, charged, written off), as the field, logistics and activation systems emit it'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - devices-logistics
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: devices_logistics
+      table: cpe_lifecycle_events
+      region: eu-central-1
+      partitionBy: &id001
+      - event_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: cpe_event_id
+      type: STRING
+      required: true
+      description: Surrogate key of one lifecycle event of one customer premises unit, assigned by the event source
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Cpe Event ID
+      businessDefinition: Lets each shipment, installation, swap and recovery be cited on its own when a unit or
+        a charge is disputed; events are never edited, so the key is stable.
+      validationRules:
+      - type: regex
+        constraint: ^CPV-[0-9]{10}$
+        message: Value must match pattern ^CPV-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: CPV-0004127881
+        synonyms: event id; CPE event key
+    - name: equipment_id
+      type: STRING
+      required: true
+      description: Customer premises unit the event concerns, from the Serialised Equipment Register
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Equipment ID
+      businessDefinition: Traces one router or ONT from the warehouse to the home and back, which is how a missing
+        unit is found before it is written off.
+      validationRules:
+      - type: regex
+        constraint: ^EQ-[0-9]{11}$
+        message: Value must match pattern ^EQ-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: EQ-00041278812
+        synonyms: unit id; serialised equipment; CPE unit
+        references: bronze.tc_devices_logistics.serialised_equipment_register_v1.equipment_id
+    - name: cpe_event_type_code
+      type: STRING
+      required: true
+      description: Lifecycle step the event records, one of nine values from SHIPPED to WRITTEN_OFF
+      sensitivity: internal
+      businessName: Cpe Event Type Code
+      businessDefinition: Sets the stage counts for installs, swaps and recoveries; the recovery and non-return
+        steps decide whether a ceased customer is charged for the box.
+      validationRules:
+      - type: enum
+        constraint: SHIPPED,INSTALLED,ACTIVATED,SWAPPED_OUT,RECOVERY_REQUESTED,RECOVERY_KIT_SENT,RECOVERED,NON_RETURN_CHARGED,WRITTEN_OFF
+        message: 'Value must be one of: SHIPPED, INSTALLED, ACTIVATED, SWAPPED_OUT, RECOVERY_REQUESTED, RECOVERY_KIT_SENT,
+          RECOVERED, NON_RETURN_CHARGED, WRITTEN_OFF'
+      tags:
+      - dimension
+      labels:
+        example: RECOVERED
+        synonyms: event type; lifecycle step
+    - name: subscription_id
+      type: STRING
+      required: false
+      description: Broadband or TV subscription the unit serves at the event, from the Subscription Register; null
+        for stock events
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Subscription ID
+      businessDefinition: Links the box to the line it serves, so recovery after cease and installation timeliness
+        are measured per line by the teams that own them.
+      validationRules:
+      - type: regex
+        constraint: ^SUB-[0-9]{10}$
+        message: Value must match pattern ^SUB-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SUB-0004823117
+        synonyms: line id; subscription; service line
+        references: bronze.tc_subscriptions.subscription_register_v1.subscription_id
+    - name: service_id
+      type: STRING
+      required: false
+      description: Service instance the unit terminates, from the Service Inventory Register; null where no service
+        is active
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Service ID
+      businessDefinition: Ties the unit to the service whose installation or cease started the event, for field
+        fulfilment reports.
+      validationRules:
+      - type: regex
+        constraint: ^SRV-[0-9]{10}$
+        message: Value must match pattern ^SRV-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: SRV-0012384471
+        synonyms: service instance; service id
+        references: bronze.tc_service.service_inventory_register_v1.service_id
+    - name: premises_id
+      type: STRING
+      required: false
+      description: Premises the unit is installed at, from the Premises and Address Register; null for stock events
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Premises ID
+      businessDefinition: Locates each installed unit for recovery routing and swap work; a wrong premises key sends
+        a courier to the wrong door.
+      validationRules:
+      - type: regex
+        constraint: ^PRM-[A-Z]{2}-[0-9]{8}$
+        message: Value must match pattern ^PRM-[A-Z]{2}-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: PRM-ES-00041278
+        synonyms: premises; installation address id
+        references: bronze.tc_network_resources.premises_and_address_register_v1.premises_id
+    - name: work_order_id
+      type: STRING
+      required: false
+      description: Field work order that carried out an installation, swap or collection; null for postal or self-service
+        events
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Work Order ID
+      businessDefinition: Links the event to the technician visit and its cost, so install and repair turnaround
+        can be measured per visit.
+      validationRules:
+      - type: regex
+        constraint: ^WO-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+        message: Value must match pattern ^WO-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: WO-2026-11-0012384
+        synonyms: work order; field job
+        references: bronze.tc_service.work_order_register_v1.work_order_id
+    - name: self_install_flag
+      type: BOOLEAN
+      required: false
+      description: True when the customer installed the unit without a technician
+      sensitivity: internal
+      businessName: Self Install Flag
+      businessDefinition: The self-install share drives field-visit demand and the truck-roll forecast; a failed
+        self-install usually returns as a visit.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: self-install flag
+    - name: event_channel_code
+      type: STRING
+      required: false
+      description: 'Channel the event happened through: FIELD, POSTAL, SHOP or SYSTEM'
+      sensitivity: internal
+      businessName: Event Channel Code
+      businessDefinition: Separates technician work from postal returns and automated system steps, which fail and
+        cost differently.
+      validationRules:
+      - type: enum
+        constraint: FIELD,POSTAL,SHOP,SYSTEM
+        message: 'Value must be one of: FIELD, POSTAL, SHOP, SYSTEM'
+      tags:
+      - dimension
+      labels:
+        example: FIELD
+        synonyms: event channel; handling channel
+    - name: charge_amount_eur
+      type: DECIMAL(24,2)
+      required: false
+      description: Amount in EUR billed to the customer for the event; set on NON_RETURN_CHARGED events only, null
+        otherwise
+      sensitivity: confidential
+      businessName: Charge Amount Eur
+      businessDefinition: A non-return charge is revenue that customers dispute; revenue assurance reconciles it
+        against the bill that carried it.
+      labels:
+        example: '49.00'
+        synonyms: non-return charge; recovery charge
+    - name: event_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the event happened at the source, as stamped by the field, logistics or activation
+        system
+      sensitivity: none
+      businessName: Event At
+      businessDefinition: Dates each step of the install and recovery timeline, so turnaround is measured to the
+        minute rather than to the day.
+      labels:
+        example: '2026-11-18T08:47:31Z'
+        synonyms: event time; occurred at
+    - name: event_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of the event; the partition key and the as-of date of the event
+      sensitivity: none
+      businessName: Event Date
+      businessDefinition: Answers how many units moved on a given day; events are counted as they happened, one
+        row each, and never summed across days.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-18'
+        synonyms: event date; as of date
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: cpe_lifecycle_events_key_unique
+        type: uniqueness
+        selector: cpe_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (cpe_event_id) must be unique per record.
+      - id: cpe_lifecycle_events_required_complete
+        type: completeness
+        selector: equipment_id,cpe_event_type_code,event_at,event_date
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: cpe_lifecycle_events_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: cpe_lifecycle_events_cpe_event_id_valid
+        type: valid_values
+        selector: cpe_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CPV-[0-9]{10}$.
+      - id: cpe_lifecycle_events_equipment_id_valid
+        type: valid_values
+        selector: equipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EQ-[0-9]{11}$.
+      - id: cpe_lifecycle_events_cpe_event_type_code_valid
+        type: valid_values
+        selector: cpe_event_type_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SHIPPED, INSTALLED, ACTIVATED, SWAPPED_OUT, RECOVERY_REQUESTED, RECOVERY_KIT_SENT,
+          RECOVERED, NON_RETURN_CHARGED, WRITTEN_OFF.'
+      - id: cpe_lifecycle_events_subscription_id_valid
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SUB-[0-9]{10}$.
+      - id: cpe_lifecycle_events_service_id_valid
+        type: valid_values
+        selector: service_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SRV-[0-9]{10}$.
+      - id: cpe_lifecycle_events_premises_id_valid
+        type: valid_values
+        selector: premises_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PRM-[A-Z]{2}-[0-9]{8}$.
+      - id: cpe_lifecycle_events_work_order_id_valid
+        type: valid_values
+        selector: work_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WO-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$.
+      - id: cpe_lifecycle_events_event_channel_code_valid
+        type: valid_values
+        selector: event_channel_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: FIELD, POSTAL, SHOP, SYSTEM.'
+      - id: cpe_lifecycle_events_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: cpe_lifecycle_events_equipment_id_ref
+        type: valid_values
+        selector: equipment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null equipment_id must exist in Serialised Equipment Register (DP434).
+      - id: cpe_lifecycle_events_subscription_id_ref
+        type: valid_values
+        selector: subscription_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null subscription_id must exist in Subscription Register (DP066).
+      - id: cpe_lifecycle_events_service_id_ref
+        type: valid_values
+        selector: service_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null service_id must exist in Service Inventory Register (DP197).
+      - id: cpe_lifecycle_events_premises_id_ref
+        type: valid_values
+        selector: premises_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null premises_id must exist in Premises and Address Register (DP246).
+      - id: cpe_lifecycle_events_work_order_id_ref
+        type: valid_values
+        selector: work_order_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null work_order_id must exist in Work Order Register (DP198).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-devices
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-field-operations
+      - group:tc-customer-operations
+      - group:tc-supply-chain-managers
+      - group:tc-revenue-assurance-analysts
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-devices_logistics-pipeline
+      columnRestrictions:
+      - principal: group:tc-ai-agent-gateway
+        columns:
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:tc-supply-chain-managers
+        columns:
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:tc-revenue-assurance-analysts
+        columns:
+        - subscription_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Trace every customer premises unit from shipment through install to recovery within the
+        Devices, Supply Chain and Customer Equipment domain only; outputs must respect the product's classification
+        and sovereignty policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: cpe_lifecycle_events_semantic_model
+    description: 'Business semantics of CPE Lifecycle Events (DP424) for analysts, BI tools and AI agents. Grain:
+      One row per lifecycle event of an operator CPE unit (shipped, installed, activated, swapped, recovery requested,
+      recovered, charged, written off), as the field, logistics and activation systems emit it Exports to an Open
+      Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_date
+    entities:
+    - name: cpe_event_id
+      type: primary
+      expr: cpe_event_id
+      description: Primary key. One row per lifecycle event of an operator CPE unit (shipped, installed, activated,
+        swapped, recovery requested, recovered, charged, written off), as the field, logistics and activation systems
+        emit it
+    - name: equipment_id
+      type: foreign
+      expr: equipment_id
+      description: References Serialised Equipment Register (DP434); joins to its primary entity of the same name.
+        Customer premises unit the event concerns, from the Serialised Equipment Register
+    - name: subscription_id
+      type: foreign
+      expr: subscription_id
+      description: References Subscription Register (DP066); joins to its primary entity of the same name. Broadband
+        or TV subscription the unit serves at the event, from the Subscription Register; null for stock events
+    - name: service_id
+      type: foreign
+      expr: service_id
+      description: References Service Inventory Register (DP197); joins to its primary entity of the same name.
+        Service instance the unit terminates, from the Service Inventory Register; null where no service is active
+    - name: premises_id
+      type: foreign
+      expr: premises_id
+      description: References Premises and Address Register (DP246); joins to its primary entity of the same name.
+        Premises the unit is installed at, from the Premises and Address Register; null for stock events
+    - name: work_order_id
+      type: foreign
+      expr: work_order_id
+      description: References Work Order Register (DP198); joins to its primary entity of the same name. Field work
+        order that carried out an installation, swap or collection; null for postal or self-service events
+    dimensions:
+    - name: cpe_event_type_code
+      type: categorical
+      expr: cpe_event_type_code
+      description: Lifecycle step the event records, one of nine values from SHIPPED to WRITTEN_OFF
+    - name: self_install_flag
+      type: categorical
+      expr: self_install_flag
+      description: True when the customer installed the unit without a technician
+    - name: event_channel_code
+      type: categorical
+      expr: event_channel_code
+      description: 'Channel the event happened through: FIELD, POSTAL, SHOP or SYSTEM'
+    - name: event_date
+      type: time
+      expr: event_date
+      description: Calendar date (UTC) of the event; the partition key and the as-of date of the event
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: cpe_event_count
+      description: Count of distinct lifecycle events.
+      agg: count_distinct
+      expr: cpe_event_id
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: equipment_unit_count
+      description: Count of distinct CPE units that have at least one event in the period.
+      agg: count_distinct
+      expr: equipment_id
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: non_return_charge_amount
+      description: Sum in EUR of non-return charges on the events carrying one.
+      agg: sum
+      expr: charge_amount_eur
+      createMetric: false
+      aggTimeDimension: event_date
+    metrics:
+    - name: recovery_requested_unit_count
+      description: CPE units for which a recovery has been requested; the start of the recovery pipeline.
+      type: simple
+      measure: equipment_unit_count
+      filter: cpe_event_type_code = 'RECOVERY_REQUESTED'
+      owner: tc-devices
+    - name: recovered_unit_count
+      description: CPE units physically recovered from a ceased or swapped line in the period.
+      type: simple
+      measure: equipment_unit_count
+      filter: cpe_event_type_code = 'RECOVERED'
+      owner: tc-devices
+    - name: non_return_charged_unit_count
+      description: CPE units charged because they were not returned after a cease.
+      type: simple
+      measure: equipment_unit_count
+      filter: cpe_event_type_code = 'NON_RETURN_CHARGED'
+      owner: tc-devices
+    - name: non_return_charge_value
+      description: Value in EUR billed as non-return charges on the period's NON_RETURN_CHARGED events.
+      type: simple
+      measure: non_return_charge_amount
+      filter: cpe_event_type_code = 'NON_RETURN_CHARGED'
+      owner: tc-devices
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per lifecycle event of an operator CPE unit (shipped, installed, activated, swapped, recovery
+        requested, recovered, charged, written off), as the field, logistics and activation systems emit it
+      ai-instructions: 'Event stream: one row per lifecycle step, so count units with count distinct equipment_id
+        and events with cpe_event_id; never sum event rows across steps. subscription_id, service_id and premises_id
+        are personal data outside the pii list: give counts by channel or area. charge_amount_eur is set only on
+        NON_RETURN_CHARGED events and is in EUR.'
+      ai-example-questions: How many customer routers were recovered after a cease in the last 30 days, by channel?
+        | How many units were charged as non-returns in October 2026, and what was the total? | How many installations
+        were self-installed this month?
+      ai-synonyms: CPE event log; device lifecycle trail; router recovery log; CPE movements
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp424_cpe_lifecycle_events.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-cpe-lifecycle-events
+  description: Continuously lands telco.cpe-logistics.lifecycle-event.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table tc_bronze.devices_logistics.cpe_lifecycle_events on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - cpe_lifecycle_events
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.cpe-logistics.lifecycle-event.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/devices_logistics/dlq/cpe_lifecycle_events
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.cpe-logistics.lifecycle-event.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-cpe-lifecycle-events-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.tc_service.dispatch_avoidance_recommendations_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_devices_logistics.cpe_installed_base_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.tc_devices_logistics.cpe_recovery_cases_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Field service, logistics and activation systems (streaming events)
+    taxonomy-lineage: Field, logistics and activation systems -> DP424 -> DP426, DP432, DP443, DP444; also read
+      by DP226
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-devices
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp424_cpe_lifecycle_events.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp424_cpe_lifecycle_events.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-field-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-customer-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-supply-chain-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-devices_logistics-pipeline
+    permissions:
+    - write
+    - insert
+    - update

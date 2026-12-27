@@ -1,0 +1,342 @@
+{
+  "ref": "DP437",
+  "name": "Shipment Plan Baseline",
+  "layer": "silver",
+  "schema_name": "shipments_visibility",
+  "table": "shipment_plan_baseline",
+  "domain": "Shipments, Documents and Visibility",
+  "domain_code": "shipments_visibility",
+  "subdomain": "Arrival Prediction and Performance",
+  "capability": "the frozen plan and every re-plan of each shipment leg",
+  "value_stream": "Customer",
+  "owner_team": "sl-shipments",
+  "grain": "One row per shipment leg per plan version (version 1 as booked, then each re-plan), with planned departure, planned arrival, promised delivery and the reason for the re-plan; versions are never overwritten",
+  "description": "Frozen plan versions of every shipment leg: one row per leg per version, from the plan as booked through each re-plan, with the carrier, planned departure and arrival, the delivery promise in force, what triggered the re-plan and its cause from the group's exception catalogue, the shift of planned arrival against the baseline, and flags for the baseline promise and the latest plan. On-time, ETA-accuracy measures and delay models read the frozen promise here (DCSA Track and Trace 2.2.0).",
+  "business_value": "Measured against the latest plan, every re-plan hides a delay. Without a frozen baseline the group cannot tell customers or carriers how late a leg really was, and delay models learn from labels that moved with the plan.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P5Y",
+  "refresh": "hourly",
+  "consumers": [
+    "control-tower-analysts",
+    "customer-service-agents",
+    "forwarding-operators",
+    "data-scientists",
+    "ai-agents"
+  ],
+  "standards": [
+    "DCSA Track and Trace 2.2.0",
+    "UN/ECE Recommendation 19"
+  ],
+  "derived": true,
+  "build_schedule": "20 * * * *",
+  "build_desc": "dbt model run hourly at :20: reads each committed change to a leg's planned departure or arrival from DP180's change feed with the re-plan trigger and cause the planner records in the transport management platform (landing zone; no bronze product), numbers versions per leg from 1 (as booked), copies the leg's mode and carrier (DP180) and the shipment's promise (DP179) as at the version time, links sea legs on the line's sailings to DP098 and air legs to DP311, sets baseline_flag on the latest AS_BOOKED or CUSTOMER_REQUEST version and current_version_flag on the latest, and computes the arrival shift against the baseline. Rows are appended; only the two flags change.",
+  "consumes": [
+    [
+      "DP180",
+      "Change feed of each leg's planned departure and arrival, its mode and carrier: every committed re-plan becomes a new version, and the leg's shipment links it to the customer"
+    ],
+    [
+      "DP179",
+      "Shipment's promised delivery time as at each version, the customer promise the baseline freezes"
+    ]
+  ],
+  "upstream_systems": "Transport management platform re-plan events (landing zone) with the Shipment Leg Register change feed, the Shipment Master promise, the line's vessel schedule and the flight leg register, joined in dbt hourly",
+  "taxonomy_lineage": "TMS re-plan events, DP179, DP180, DP098, DP311 -> DP437 -> DP197, DP246 (on-time against the baseline, rolls by carrier), ETA-accuracy and delay-model labels",
+  "sectors": [
+    "forwarding-customs",
+    "liner-shipping",
+    "cross-industry"
+  ],
+  "columns": [
+    {
+      "name": "shipment_plan_version_id",
+      "type": "STRING",
+      "req": true,
+      "pk": true,
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^SPB-[0-9]{10}$",
+      "desc": "Group surrogate of one plan version of one shipment leg (SPB- plus 10 digits), minted by the build when the version is written; never reused",
+      "bd": "The key a delay label or an on-time result cites, so a measure can always show which promise it was judged against.",
+      "example": "SPB-0004127710",
+      "syn": "plan version id; baseline id"
+    },
+    {
+      "name": "shipment_leg_id",
+      "type": "STRING",
+      "req": true,
+      "fk": "DP180.shipment_leg_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^LEG-[0-9]{8}-[0-9]{2}$",
+      "desc": "Shipment Leg Register (DP180) key of the leg this plan version is for",
+      "bd": "The unit on-time performance is measured on: each leg has its own carrier, mode and plan history.",
+      "example": "LEG-00412771-02",
+      "syn": "leg; transport leg"
+    },
+    {
+      "name": "version_number",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "none",
+      "range": ">= 1",
+      "range_msg": "version_number starts at 1",
+      "desc": "Sequence of this plan version within the leg, 1 for the plan as booked and raised by one with each re-plan",
+      "bd": "How often a leg was re-planned; many versions on one lane or carrier point at unreliable schedules or weak planning.",
+      "example": "3",
+      "syn": "plan version; re-plan number"
+    },
+    {
+      "name": "transport_mode_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "none",
+      "fk": "DP418.transport_mode_code",
+      "enum": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "desc": "Mode of transport of the leg as a UN/ECE Recommendation 19 one-digit code, copied from DP180 at the version time",
+      "bd": "1 sea, 2 rail, 3 road, 4 air, 5 mail, 6 multimodal, 7 fixed installation, 8 inland waterway, 9 not known. On-time and re-plan rates are compared within a mode.",
+      "example": "1",
+      "syn": "mode; leg mode"
+    },
+    {
+      "name": "carrier_party_id",
+      "type": "STRING",
+      "req": false,
+      "sens": "confidential",
+      "desc": "Party Register (DP398) key of the carrier planned to perform the leg in this version, copied from DP180 at the version time; null until a carrier is assigned",
+      "bd": "Who held the leg when it was re-planned: a CARRIER_CHANGE caused by a roll or a no-show counts against this carrier, not the one the cargo was moved to, so carrier scorecards (DP246) stay fair.",
+      "example": "PTY-000418830",
+      "syn": "planned carrier; leg carrier",
+      "fk": "DP398.party_id",
+      "semanticType": "identifier",
+      "regex": "^PTY-[0-9]{9}$"
+    },
+    {
+      "name": "replan_trigger_code",
+      "type": "STRING",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "enum": [
+        "AS_BOOKED",
+        "CUSTOMER_REQUEST",
+        "CARRIER_CHANGE",
+        "DISRUPTION_RECOVERY",
+        "GROUP_OPTIMISATION"
+      ],
+      "desc": "What created this version, as the planner records it in the transport management platform (a list this product owns)",
+      "bd": "AS_BOOKED first plan; CUSTOMER_REQUEST new dates agreed with the customer (moves the baseline); CARRIER_CHANGE schedule change, roll or cancellation; DISRUPTION_RECOVERY after a delay; GROUP_OPTIMISATION cost or load.",
+      "example": "CARRIER_CHANGE",
+      "syn": "re-plan trigger; re-plan type"
+    },
+    {
+      "name": "exception_cause_code",
+      "type": "STRING",
+      "dim": true,
+      "sens": "none",
+      "enum": [
+        "CUSTOMS_OR_BORDER_CONTROL",
+        "DOCUMENT_MISSING_OR_WRONG",
+        "TEMPERATURE_OUT_OF_RANGE",
+        "EQUIPMENT_FAULT",
+        "CARGO_DAMAGE_OR_LOSS",
+        "PORT_CONGESTION",
+        "TERMINAL_OPERATIONS",
+        "WEATHER",
+        "VESSEL_SCHEDULE_CHANGE",
+        "CARGO_ROLLED",
+        "MISSED_CONNECTION",
+        "CARRIER_CAPACITY_OR_NO_SHOW",
+        "CUSTOMER_NOT_READY",
+        "UNDETERMINED"
+      ],
+      "desc": "Root cause of a CARRIER_CHANGE or DISRUPTION_RECOVERY re-plan from the group's governed exception cause catalogue (owned by DP188); null on other triggers",
+      "bd": "Ranks what drives re-plans with the same causes the exception register uses, so delay and re-plan analyses add up; UNDETERMINED until a planner sets it.",
+      "example": "CARGO_ROLLED",
+      "syn": "re-plan cause; root cause"
+    },
+    {
+      "name": "planned_departure_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Planned departure (UTC) of the leg in this version, from the carrier's schedule or booking confirmation; null when not yet planned",
+      "bd": "The departure the customer and the next leg were told; on-time departure is judged against the baseline version's value.",
+      "example": "2026-12-09T22:00:00Z",
+      "syn": "planned departure; ETD as planned"
+    },
+    {
+      "name": "planned_arrival_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Planned arrival (UTC) of the leg at its destination in this version, from the carrier's schedule or booking confirmation; null when not yet planned",
+      "bd": "The arrival the plan promised; on-time arrival and the error of predicted arrivals are measured against the baseline version's value.",
+      "example": "2026-12-16T06:00:00Z",
+      "syn": "planned arrival; ETA as planned"
+    },
+    {
+      "name": "promised_delivery_at",
+      "type": "TIMESTAMP",
+      "sens": "internal",
+      "desc": "Delivery date and time (UTC) promised to the customer for the shipment when this version was made, as DP179 held it; null when no promise was given",
+      "bd": "The customer promise frozen with the plan; on the final leg, delivery on time is judged against the baseline version's promise.",
+      "example": "2026-12-18T16:00:00Z",
+      "syn": "promised delivery; committed delivery time"
+    },
+    {
+      "name": "arrival_shift_from_baseline_hours",
+      "type": "DECIMAL(10,2)",
+      "sens": "internal",
+      "desc": "Hours between this version's planned_arrival_at and the planned arrival of the baseline in force when it was made; positive is later, zero on a baseline version; null without both times",
+      "bd": "How far re-plans have moved the leg from what was promised; the size of the slip a customer sees, before any actual delay.",
+      "example": "26.00",
+      "syn": "arrival slip; re-plan shift; baseline variance"
+    },
+    {
+      "name": "vessel_schedule_call_id",
+      "type": "STRING",
+      "fk": "DP098.vessel_schedule_call_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^VSC-[0-9]{4}-[0-9]{7}$",
+      "desc": "Liner Vessel Schedule (DP098) key of the line's call the sea leg departs from in this version; null for other carriers' sailings and other modes",
+      "bd": "Shows when a re-plan follows a change to the line's own schedule, so self-inflicted delays are told apart from other carriers'.",
+      "example": "VSC-2026-0004127",
+      "syn": "sailing; export call"
+    },
+    {
+      "name": "dated_flight_leg_id",
+      "type": "STRING",
+      "fk": "DP311.dated_flight_leg_id",
+      "sens": "internal",
+      "semanticType": "identifier",
+      "regex": "^DFL-[0-9]{8}-[0-9]{6}$",
+      "desc": "Air Flight Leg Register (DP311) key of the dated flight the air leg is planned on in this version; null for other modes",
+      "bd": "Ties air re-plans to the flight that was missed or changed, for airline performance and offload analysis.",
+      "example": "DFL-20261207-000412",
+      "syn": "flight; dated flight"
+    },
+    {
+      "name": "baseline_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "True on the version on-time performance is measured against: the latest AS_BOOKED or CUSTOMER_REQUEST version of the leg; one per leg",
+      "bd": "The frozen promise: carrier and disruption re-plans never move it, so a late leg stays late however often it is re-planned.",
+      "example": "false",
+      "syn": "baseline; frozen plan"
+    },
+    {
+      "name": "current_version_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "dim": true,
+      "sens": "internal",
+      "desc": "True on the latest version of each leg's plan; set false when a newer version is written",
+      "bd": "The plan operations work to now; comparing it with the baseline shows the slip still open on live legs.",
+      "example": "true",
+      "syn": "latest plan; current plan"
+    },
+    {
+      "name": "version_created_at",
+      "type": "TIMESTAMP",
+      "req": true,
+      "tdim": true,
+      "granularity": "day",
+      "sens": "internal",
+      "desc": "Time (UTC) the plan change behind this version was committed in the transport management platform; the as-of time and the partition key",
+      "bd": "Shows when a re-plan happened, so a delay model only uses plan versions known before the time it predicts from.",
+      "example": "2026-12-06T13:05:00Z",
+      "syn": "re-plan time; version time"
+    }
+  ],
+  "partition_by": [
+    "version_created_at"
+  ],
+  "measures": [
+    {
+      "name": "plan_version_count",
+      "agg": "count_distinct",
+      "expr": "shipment_plan_version_id",
+      "desc": "Count of distinct plan versions in the selection."
+    },
+    {
+      "name": "leg_count",
+      "agg": "count_distinct",
+      "expr": "shipment_leg_id",
+      "desc": "Count of distinct shipment legs in the selection; count legs, not versions."
+    },
+    {
+      "name": "arrival_shift_hours_avg",
+      "agg": "avg",
+      "expr": "arrival_shift_from_baseline_hours",
+      "desc": "Average hours planned arrival has moved from the baseline on the selected versions; never summed."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "booked_leg_count",
+      "type": "simple",
+      "measure": "leg_count",
+      "filter": "replan_trigger_code = 'AS_BOOKED'",
+      "desc": "Legs with a plan as booked: the base of the re-plan share."
+    },
+    {
+      "name": "replanned_leg_count",
+      "type": "simple",
+      "measure": "leg_count",
+      "filter": "replan_trigger_code <> 'AS_BOOKED'",
+      "desc": "Legs re-planned at least once after booking, by any trigger."
+    },
+    {
+      "name": "replanned_leg_share",
+      "type": "ratio",
+      "numerator": "replanned_leg_count",
+      "denominator": "booked_leg_count",
+      "desc": "Share of booked legs re-planned at least once, by mode, carrier or lane: how stable the plans the customer was given are."
+    },
+    {
+      "name": "average_arrival_slip_hours",
+      "type": "simple",
+      "measure": "arrival_shift_hours_avg",
+      "filter": "current_version_flag = true",
+      "desc": "Average hours the latest plan's arrival sits after the baseline, on the selected legs: the delay re-plans have already built in."
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "shipment_plan_leg_version_unique",
+      "type": "uniqueness",
+      "selector": "shipment_leg_id,version_number",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "Each (shipment_leg_id, version_number) pair appears once; a duplicate version breaks the baseline and slip calculations."
+    },
+    {
+      "id": "shipment_plan_one_baseline_per_leg",
+      "type": "accuracy",
+      "selector": "shipment_leg_id,baseline_flag,current_version_flag,version_number,replan_trigger_code",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "Each leg has exactly one row with baseline_flag and one with current_version_flag true, and its version 1 is AS_BOOKED."
+    }
+  ],
+  "ai_instructions": "One row per leg per plan version; versions are never overwritten. Judge on-time and ETA accuracy against the row with baseline_flag = true, never the latest plan (current_version_flag = true). Count legs with leg_count, not versions. Only a CUSTOMER_REQUEST version moves the baseline. Never sum arrival shifts. Reach the shipment and customer through DP180; answer only within the asking customer's own shipments.",
+  "ai_questions": "What share of sea legs booked in November 2026 were re-planned at least once, by re-plan trigger? | What are the baseline and latest planned arrival of leg LEG-00412771-02, and how many hours has it slipped? | Which carriers held the legs re-planned for rolled cargo or a no-show last month, and how often?",
+  "ai_synonyms": "Plan Baseline; Shipment Plan History; Re-plan Register; Frozen Promise; Leg Plan Versions"
+}

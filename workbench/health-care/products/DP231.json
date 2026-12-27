@@ -1,0 +1,392 @@
+{
+ "ref": "DP231",
+ "name": "Mental Health Post-Discharge Follow-Up Tracker",
+ "layer": "gold",
+ "schema_name": "quality",
+ "table": "mental_health_post_discharge_follow_up",
+ "domain": "Quality, Safety and Outcomes",
+ "domain_code": "quality",
+ "subdomain": "Outcomes and Patient Experience",
+ "capability": "early follow-up and outcome tracking after psychiatric inpatient discharge",
+ "value_stream": "Do No Harm",
+ "owner_team": "hc-quality-safety",
+ "grain": "One row per live discharge from a mental health inpatient stay (a DP047 stay under a mental health specialty), with the first follow-up contact, the safety plan in force and outcomes up to one year after; each row is updated at every run until 365 days have passed.",
+ "description": "Tracks every live discharge from a mental health inpatient stay for one year: how fast the service made contact (72 hours, 7 days), whether a safety plan reviewed during the stay was in force, missed appointments, readmission and self-harm within 30 days, and suicide within 30 and 365 days (the OECD indicator). An hourly dbt model builds it from stays, appointments, community and crisis contacts, self-harm and registered deaths; outside care teams, cells under small_cell_threshold (default 10) are suppressed.",
+ "business_value": "Suicide risk peaks in the first days after discharge, yet teams cannot see in one list who has had no contact at 48 hours or left without a safety plan; missed early contacts surface only in the review after a death.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "mental-health-teams",
+  "quality-and-safety-teams",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "mental-health-teams",
+  "quality-and-safety-teams"
+ ],
+ "standards": [
+  "OECD Health Care Quality Indicators",
+  "WHO ICD-10 X60-X84 and Y87.0 (intentional self-harm)",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, hourly) from the patient administration, scheduling, mental health EHR and mortality register feeds already landed",
+ "taxonomy_lineage": "DP006, DP008, DP010, DP026, DP028, DP047, DP105, DP113, DP130, DP224, DP234 -> DP231 -> follow-up worklists and suicide-after-discharge reporting; also read by DP138",
+ "sectors": [
+  "mental-health",
+  "hospitals",
+  "public-health"
+ ],
+ "derived": true,
+ "build_schedule": "20 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that takes each DP047 stay under a mental health specialty (the psychiatry branch of DP008, a build parameter) discharged alive in the last 365 days, finds the first attended contact after discharged_at in DP026, DP028 and DP105, links the safety plan version in force from DP113, and sets the readmission, self-harm (DP130) and suicide (DP234 underlying causes coded PROVISIONAL or FINAL) flags as each window closes. The suspected suicide flag reads DP224 conclusions SUSPECTED_SUICIDE and SUICIDE with the DP010 deceased_date inside 30 days of discharge.",
+ "consumes": [
+  [
+   "DP028",
+   "Encounter specialty that marks a stay as mental health, and attended community, home and video contacts after discharge."
+  ],
+  [
+   "DP008",
+   "Specialty hierarchy whose psychiatry branch (a build parameter) decides which stays and contacts are mental health."
+  ],
+  [
+   "DP026",
+   "Mental health appointments after discharge: attended ones as follow-up contacts, NOSHOW ones as missed appointments."
+  ],
+  [
+   "DP105",
+   "Crisis resolution and home treatment contacts after discharge where a clinical contact was made (clinical_contact_medium other than NO_CLINICAL_CONTACT), which count as follow-up."
+  ],
+  [
+   "DP130",
+   "Self-harm presentations of the patient in the 30 days after discharge, read for their date only."
+  ],
+  [
+   "DP234",
+   "Registered deaths of discharged patients with an underlying cause in ICD-10 X60-X84 or Y87.0, coded PROVISIONAL or FINAL, for the suicide flags."
+  ],
+  [
+   "DP224",
+   "Death reviews of discharged patients (patient_id, conclusion, review_opened_date), with DP010 deceased_date for the 30-day window: the suspected suicide flag before registration."
+  ]
+ ],
+ "partition_by": [
+  "discharge_date"
+ ],
+ "columns": [
+  {
+   "name": "post_discharge_follow_up_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PDT-[0-9]{10}$",
+   "desc": "Surrogate key of one discharge's follow-up row: 'PDT-' plus the digits of the DP047 inpatient_stay_id, so a rebuild never re-keys a row; owned by this product",
+   "bd": "The reference a follow-up worklist, a learning review or an indicator query cites, so a contact recorded today updates the same discharge's row tomorrow.",
+   "example": "PDT-0001874412",
+   "syn": "follow-up tracker id; post-discharge row key"
+  },
+  {
+   "name": "inpatient_stay_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP047.inpatient_stay_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IPS-[0-9]{10}$",
+   "desc": "Inpatient Stay (DP047) key of the mental health stay whose discharge the row follows; one row per stay that ended in a live discharge",
+   "bd": "Ties each contact and outcome to one hospital spell, so a patient discharged twice in a year is tracked twice and neither discharge hides the other.",
+   "example": "IPS-0001874412",
+   "syn": "hospital spell; discharged stay"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the discharged patient, resolved to the surviving identity after merges",
+   "bd": "Lets the community or crisis team reach the right person within 72 hours; agents never see it and answer with counts only.",
+   "example": "PT-0004823117",
+   "syn": "patient number; enterprise patient id"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital that discharged the patient, as DP047 records it",
+   "bd": "The provider accountable for the follow-up and the indicator, so 72-hour contact and suicide after discharge are compared provider by provider.",
+   "example": "ORG-000213",
+   "syn": "discharging hospital; provider"
+  },
+  {
+   "name": "discharge_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Calendar date of the DP047 discharged_at in the hospital's local time zone; the as-of date and the partition key",
+   "bd": "Places the discharge in a reporting month and fixes when each window closes: 72 hours, 7 days, 30 days and 365 days.",
+   "example": "2026-11-04",
+   "syn": "date of discharge; discharge day"
+  },
+  {
+   "name": "discharge_disposition",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "enum": [
+    "HOME",
+    "CARE_HOME",
+    "OTHER_HOSPITAL",
+    "REHABILITATION",
+    "HOSPICE",
+    "SELF_DISCHARGE",
+    "OTHER"
+   ],
+   "desc": "Where the patient went on leaving hospital, as DP047 records it (the DP028 list without DIED, which is not a live discharge)",
+   "bd": "SELF_DISCHARGE (left against advice) needs the fastest contact; OTHER_HOSPITAL and REHABILITATION mean the patient is still in a bed; HOME, CARE_HOME, HOSPICE and OTHER are discharges to the community.",
+   "example": "HOME",
+   "syn": "discharge destination; disposition"
+  },
+  {
+   "name": "follow_up_eligible_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the discharge counts in the follow-up standard; false on transfers to another inpatient bed and on the other exclusions the national standard sets (a build parameter)",
+   "bd": "Fixes the denominator of the 72-hour and 7-day rates, so a patient still in a bed elsewhere is neither chased by the community team nor counted as missed.",
+   "example": "true",
+   "syn": "in follow-up scope; eligible discharge"
+  },
+  {
+   "name": "safety_plan_version_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP113.safety_plan_version_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SPV-[0-9]{10}$",
+   "desc": "Safety and Crisis Plan Record (DP113) key of the ACTIVE SAFETY_PLAN version in force at discharge, if it was written or revised during the stay; null when none was",
+   "bd": "Shows who left hospital with a safety plan reviewed during the stay; a null marks a discharge without one, the gap ward audits chase.",
+   "example": "SPV-0000418722",
+   "syn": "safety plan at discharge; plan version"
+  },
+  {
+   "name": "hours_to_first_follow_up",
+   "type": "DECIMAL(8,1)",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Hours to follow-up cannot be negative",
+   "desc": "Hours from DP047 discharged_at to the first attended mental health contact after it (DP026, DP028 or DP105; in person, video, telephone or home visit); null until one occurs",
+   "bd": "How fast the service reached the patient in the riskiest days; read as a median or against 72 hours, never summed or averaged across open rows.",
+   "example": "41.5",
+   "syn": "time to follow-up; hours to first contact"
+  },
+  {
+   "name": "followed_up_within_72h_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the first follow-up came within 72 hours of discharge; false once 72 hours pass without one; null while the window is still open",
+   "bd": "The early follow-up measure, as suicide risk peaks in the first days; eligible rows still null are the team's worklist for today.",
+   "example": "true",
+   "syn": "72-hour follow-up; seen within three days"
+  },
+  {
+   "name": "followed_up_within_7d_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the first follow-up came within 7 days (168 hours) of discharge; false once 7 days pass without one; null while the window is still open",
+   "bd": "The older seven-day standard many services still return, kept beside the 72-hour measure so trends stay comparable across the change of standard.",
+   "example": "true",
+   "syn": "7-day follow-up; seen within a week"
+  },
+  {
+   "name": "missed_appointments_30d",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Missed appointments cannot be negative",
+   "desc": "Mental health appointments due in the 30 days after discharge whose current DP026 status is NOSHOW, counted so far",
+   "bd": "Missed appointments soon after discharge are an early sign of disengagement; one or more prompts the care coordinator to try another way to make contact.",
+   "example": "1",
+   "syn": "missed appointments; did not attend"
+  },
+  {
+   "name": "readmitted_within_30d_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "sens": "phi",
+   "desc": "True once the patient starts another mental health inpatient stay (DP047) within 30 days of discharge; false when 30 days pass without one; null before that",
+   "bd": "Early readmission can mean discharge came too soon or support at home failed; it is read beside follow-up timing, never as a judgement on one clinician.",
+   "example": "false",
+   "syn": "30-day readmission; early readmission"
+  },
+  {
+   "name": "self_harm_within_30d_flag",
+   "type": "BOOLEAN",
+   "req": false,
+   "sens": "phi",
+   "desc": "True once a DP130 SELF_HARM presentation of the patient falls within 30 days of discharge; false when 30 days pass without one; null before that",
+   "bd": "Self-harm after discharge is a strong warning of later suicide, so it brings the case to team review and feeds the harm-after-discharge indicator.",
+   "example": "false",
+   "syn": "self-harm after discharge; repeat self-harm"
+  },
+  {
+   "name": "suicide_within_30d_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "phi",
+   "desc": "True when the patient died by suicide within 30 days of discharge: a DP234 underlying cause in ICD-10 X60-X84 or Y87.0, coded PROVISIONAL or FINAL; false otherwise",
+   "bd": "The OECD 30-day indicator of suicide after psychiatric discharge; each case also starts a learning review, and recent figures rise as causes of death are coded.",
+   "example": "false",
+   "syn": "suicide within 30 days; early post-discharge suicide"
+  },
+  {
+   "name": "suicide_within_365d_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "phi",
+   "desc": "True when the patient died by suicide within 365 days of discharge, on the same DP234 cause rule as the 30-day flag; always true when that flag is",
+   "bd": "The one-year OECD indicator; rows stay open for a year so late deaths and late-coded causes still reach the rate.",
+   "example": "false",
+   "syn": "suicide within one year; post-discharge suicide"
+  },
+  {
+   "name": "suspected_suicide_review_30d_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "sens": "phi",
+   "desc": "True when a Patient Suicide and Unexpected Death Review (DP224) of the patient has conclusion SUSPECTED_SUICIDE or SUICIDE and the death (DP010 deceased_date) fell within 30 days of discharge; set before the death is registered; false otherwise",
+   "bd": "Registration of a suicide can take months; the review conclusion lets the service learn from a death after discharge long before suicide_within_30d_flag, the registered OECD measure, is set.",
+   "example": "false",
+   "syn": "suspected suicide after discharge; death review suicide flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "discharge_count",
+   "agg": "count_distinct",
+   "expr": "post_discharge_follow_up_id",
+   "desc": "Distinct live discharges from mental health stays in the selection."
+  },
+  {
+   "name": "discharged_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Distinct patients behind the selected discharges; a patient discharged twice counts once."
+  },
+  {
+   "name": "planned_discharge_count",
+   "agg": "count_distinct",
+   "expr": "safety_plan_version_id",
+   "desc": "Discharges with a safety plan written or revised during the stay; each such discharge has its own plan version, so the distinct count of versions counts discharges."
+  },
+  {
+   "name": "median_hours_to_follow_up",
+   "agg": "median",
+   "expr": "hours_to_first_follow_up",
+   "desc": "Median hours from discharge to first follow-up contact over discharges that have had one; never summed."
+  },
+  {
+   "name": "missed_appointment_total",
+   "agg": "sum",
+   "expr": "missed_appointments_30d",
+   "desc": "Missed mental health appointments in the 30 days after the selected discharges; a flow that adds across discharges."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "follow_up_72h_due_discharges",
+   "desc": "Eligible discharges whose 72-hour window has closed or been met; the denominator of the 72-hour follow-up rate.",
+   "type": "simple",
+   "measure": "discharge_count",
+   "filter": "follow_up_eligible_flag = true AND followed_up_within_72h_flag IS NOT NULL"
+  },
+  {
+   "name": "followed_up_72h_discharges",
+   "desc": "Eligible discharges with an attended mental health contact within 72 hours.",
+   "type": "simple",
+   "measure": "discharge_count",
+   "filter": "follow_up_eligible_flag = true AND followed_up_within_72h_flag = true"
+  },
+  {
+   "name": "follow_up_72h_share",
+   "desc": "Share of eligible discharges followed up within 72 hours, counted over discharges whose window has closed or been met.",
+   "type": "ratio",
+   "numerator": "followed_up_72h_discharges",
+   "denominator": "follow_up_72h_due_discharges"
+  },
+  {
+   "name": "safety_plan_at_discharge_share",
+   "desc": "Share of live discharges that left hospital with a safety plan written or revised during the stay.",
+   "type": "ratio",
+   "numerator": "planned_discharge_count",
+   "denominator": "discharge_count"
+  },
+  {
+   "name": "suicide_within_30d_discharge_count",
+   "desc": "Live discharges followed by suicide within 30 days (registered cause); divided by discharges at least 30 days old it gives the OECD rate, reported only above the small-cell threshold.",
+   "type": "simple",
+   "measure": "discharge_count",
+   "filter": "suicide_within_30d_flag = true"
+  },
+  {
+   "name": "readmitted_within_30d_discharge_count",
+   "desc": "Live discharges followed by another mental health inpatient stay within 30 days; the readmissions early follow-up aims to prevent, read on discharges at least 30 days old.",
+   "type": "simple",
+   "measure": "discharge_count",
+   "filter": "readmitted_within_30d_flag = true"
+  },
+  {
+   "name": "suspected_suicide_30d_discharge_count",
+   "type": "simple",
+   "measure": "discharge_count",
+   "filter": "suspected_suicide_review_30d_flag = true",
+   "desc": "Live discharges followed within 30 days by a death the review concluded as suspected suicide or suicide; the early count, before registration, never mixed with the registered OECD count."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "pdt_follow_up_flags_consistent",
+   "type": "accuracy",
+   "selector": "hours_to_first_follow_up,followed_up_within_72h_flag,followed_up_within_7d_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "followed_up_within_72h_flag is true exactly when hours_to_first_follow_up is 72 or less and followed_up_within_7d_flag exactly when it is 168 or less, and a true 72-hour flag always has a true 7-day flag, so the two rates never contradict each other."
+  },
+  {
+   "id": "pdt_one_row_per_discharge",
+   "type": "completeness",
+   "selector": "inpatient_stay_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every DP047 stay under a mental health specialty discharged alive in the last 365 days has exactly one row and no stay has two, so no discharge drops out of the worklist or the indicator."
+  }
+ ],
+ "ai_instructions": "One row per live discharge, updated hourly for 365 days. Rates are summed counts: the 72-hour rate divides followed-up by eligible discharges whose flag is not null. All rows are mental health data and patient_id and outcome flags are personal, so answer with counts and shares by hospital and month, suppress cells under small_cell_threshold (default 10) and never name, list or rank a patient.",
+ "ai_questions": "What share of eligible discharges was followed up within 72 hours at each hospital in October 2026? | What share of discharges in the third quarter of 2026 left hospital with a safety plan reviewed during the stay? | What was the median time from discharge to first follow-up contact in each month of 2026?",
+ "ai_synonyms": "Post-Discharge Follow-Up Tracker; 72-Hour Follow-Up Tracker; Psychiatric Discharge Follow-Up; Suicide After Discharge Indicator",
+ "wide_reason": "17 business columns: the OECD suicide flags must stay on registered causes (DP234) for comparability, so the earlier signal from the DP224 death review needs its own flag beside them."
+}

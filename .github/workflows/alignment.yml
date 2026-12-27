@@ -1,0 +1,63 @@
+name: standards-alignment
+
+# Every pack with alignment/config.yaml must have a valid SSSOM mapping to its standards, with an up-to-date
+# coverage.json. The gate needs PyYAML only; sssom-py is a second, independent check that the files are valid SSSOM.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alignment-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  alignment:
+    name: Alignment gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      # requirements/alignment.txt is hash-pinned: PyYAML for the gate, sssom-py (and its pinned schema) for the independent check.
+      - run: pip install --require-hashes -r requirements/alignment.txt
+      # Download every pinned, sha256-verified source: the committed indexes are rebuilt from them and compared (next step),
+      # and omop-cdm-54, en16931 and schemaorg (cache-only, not redistributable) are indexed here so the gate can read them.
+      # About 120 MB on a cold cache; the download dir is cached per registry.
+      - name: Cache the standards downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/industry-models/standards
+          key: standards-${{ runner.os }}-${{ hashFiles('standards/registry.yaml', 'tools/standards/*.py') }}
+          restore-keys: standards-${{ runner.os }}-
+      - name: Fetch every standards source and index the cache-only ones
+        run: |
+          python tools/standards/fetch.py
+          python tools/standards/build_index.py --only omop-cdm-54 en16931 schemaorg
+      - name: Standards term indexes are current
+        run: |
+          if [ -f tools/standards/build_index.py ]; then
+            python tools/standards/build_index.py --check
+          else
+            echo "tools/standards/build_index.py not present yet; skipping"
+          fi
+      - name: Check alignment and coverage
+        run: python tools/align/check_alignment.py
+      - name: Validate every SSSOM file with sssom-py
+        run: |
+          shopt -s globstar nullglob
+          files=(*/alignment/*.sssom.tsv)
+          test ${#files[@]} -gt 0 || { echo "no SSSOM files found"; exit 1; }
+          for f in "${files[@]}"; do
+            echo "sssom validate $f"
+            sssom validate "$f"
+          done

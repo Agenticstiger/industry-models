@@ -1,0 +1,682 @@
+# FLUID data product contract - Energy and Utilities industry accelerator (schema v0.7.6)
+# Taxonomy  : DP139 | Generation and Plant Operations
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic utility.renewable-scada.alarm-status-event.v1 -> Databricks Unity Catalog util_bronze.generation.renewable_scada_alarm_and_status_events (Delta)
+# Lineage   : Renewable SCADA -> DP139 -> DP147, DP148
+# Grain     : One row per alarm or status event raised by a turbine, inverter or hydro unit controller
+# Standards : IEC 61400-25 (alarm and state logs); RDS-PP (VGB reference designation system for power plants)
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.generation.renewable_scada_alarm_and_status_events_v1
+name: Renewable SCADA Alarm and Status Events
+description: Alarm and status events raised by the controllers of wind turbines, solar inverters and hydro units,
+  as OEM codes streamed from the plant SCADA. Each event carries its start and end time, the OEM code and text,
+  its severity, the class the group maps it to (fault, maintenance, grid, environmental, curtailment or manual stop),
+  the reset type and whether it stopped production. It turns controller logs into the downtime causes that availability,
+  warranty and curtailment claims depend on.
+domain: Generation and Plant Operations
+tags:
+- energy-utilities
+- bronze
+- source-aligned
+- generation
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp139
+  taxonomy-domain: generation
+  industry: energy-utilities
+  layer: bronze
+  criticality: medium
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: eu-generation
+  business-value: Without mapped SCADA events, downtime is allocated by hand from OEM logs, warranty claims lack
+    evidence of the fault and curtailment cannot be separated from the plant's own failures.
+  grain: One row per alarm or status event raised by a turbine, inverter or hydro unit controller
+  consumers: reliability-engineers, plant-operations-engineers, oem-warranty-managers, generation-compliance-engineers,
+    ai-agents
+  generated-by: industry-models
+  standards: IEC 61400-25 (alarm and state logs); RDS-PP (VGB reference designation system for power plants)
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: eu-generation
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#eu-generation'
+    oncall: eu-generation-oncall
+  createdAt: '2026-11-20T00:00:00Z'
+  businessContext:
+    domain: Generation and Plant Operations
+    subdomain: Events
+    businessCapability: mapped renewable controller alarms and stops for downtime and warranty evidence
+    valueStream: Generate and Optimise
+exposes:
+- exposeId: renewable_scada_alarm_and_status_events
+  title: Renewable SCADA Alarm and Status Events
+  description: 'Without mapped SCADA events, downtime is allocated by hand from OEM logs, warranty claims lack evidence
+    of the fault and curtailment cannot be separated from the plant''s own failures. Grain: One row per alarm or
+    status event raised by a turbine, inverter or hydro unit controller'
+  version: 1.0.0
+  kind: table
+  tags:
+  - energy-utilities
+  - bronze
+  - source-aligned
+  - generation
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: util_bronze
+      schema: generation
+      table: renewable_scada_alarm_and_status_events
+      region: eu-central-1
+      partitionBy: &id001
+      - event_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: util_bronze
+  contract:
+    schema:
+    - name: scada_event_id
+      type: STRING
+      required: true
+      description: Surrogate key of one alarm or status event, minted by the SCADA platform when the controller
+        raises it
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Scada Event ID
+      businessDefinition: Identifies a single event, so a repeated controller message or the later reset message
+        updates the same event instead of counting it twice in downtime or warranty evidence.
+      tags:
+      - primary-key
+      labels:
+        example: SCD-0412-07-000884
+        synonyms: event id; alarm id
+    - name: asset_id
+      type: STRING
+      required: true
+      description: Equipment that raised the event, such as a turbine, inverter or hydro unit controller, keyed
+        to the Enterprise Asset Register (DP110)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Asset ID
+      businessDefinition: Points the event at the machine that failed or stopped, which is what the OEM warranty,
+        the maintenance plan and the failure record are kept against.
+      tags:
+      - foreign-key
+      labels:
+        example: EQ-10458723
+        synonyms: equipment id; turbine id
+        references: bronze.assets.enterprise_asset_register_v1.asset_id
+    - name: plant_id
+      type: STRING
+      required: true
+      description: Generating plant or wind, solar or hydro park the equipment belongs to, keyed to the Generation
+        Plant Register (DP131)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Plant ID
+      businessDefinition: Rolls machine events up to the plant level at which availability, output and curtailment
+        are reported to the business.
+      tags:
+      - foreign-key
+      labels:
+        example: PLT-0412
+        synonyms: park id; plant key
+        references: bronze.generation.generation_plant_register_v1.plant_id
+    - name: event_start_utc
+      type: TIMESTAMP
+      required: true
+      description: Time the event started, in UTC, as stamped by the controller
+      sensitivity: internal
+      businessName: Event Start Utc
+      businessDefinition: Dates the stop or fault to the day it happened, which decides the availability period
+        and which warranty claim window it falls in.
+      labels:
+        example: '2026-11-12T06:02:18Z'
+        synonyms: event start; alarm time
+    - name: event_date
+      type: DATE
+      required: true
+      description: Calendar date (UTC) of event_start_utc; the as-of date of the event and the partition key of
+        the event log
+      sensitivity: internal
+      businessName: Event Date
+      businessDefinition: Puts the stop or fault in the day and availability period it belongs to, and lets a warranty
+        claim window be pulled without scanning the whole log.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-12'
+        synonyms: event day; alarm date; as-of date
+    - name: event_end_utc
+      type: TIMESTAMP
+      required: false
+      description: Time the event was reset or cleared, in UTC; null while the event is still open
+      sensitivity: internal
+      businessName: Event End Utc
+      businessDefinition: Sets the duration of the outage the event caused, so an open event is treated as unresolved
+        downtime and never as a short stop.
+      labels:
+        example: '2026-11-12T09:47:55Z'
+        synonyms: event end; reset time
+    - name: oem_event_code
+      type: STRING
+      required: true
+      description: Alarm or status code as the OEM controller defines it, in the manufacturer's own code list
+      sensitivity: internal
+      businessName: Oem Event Code
+      businessDefinition: The manufacturer's identifier for the fault, which warranty claims and the OEM's own diagnostic
+        work refer to by number.
+      labels:
+        example: '3127'
+        synonyms: alarm code; OEM code
+    - name: oem_event_text
+      type: STRING
+      required: false
+      description: OEM description of the event code, as shown on the controller
+      sensitivity: internal
+      businessName: Oem Event Text
+      businessDefinition: Gives engineers the plain description of the fault on dispatch sheets and claim forms
+        without looking up the manufacturer's code list.
+      labels:
+        example: Gearbox oil temperature high, stop
+        synonyms: alarm text; event description
+    - name: event_severity
+      type: STRING
+      required: true
+      description: 'Severity of the event as the controller reports it: information, warning, fault or stop'
+      sensitivity: internal
+      businessName: Event Severity
+      businessDefinition: Separates routine notices from events that stop a machine, so alarm handling and maintenance
+        triage start with the stops.
+      validationRules:
+      - type: enum
+        constraint: INFORMATION,WARNING,FAULT,STOP
+        message: 'Value must be one of: INFORMATION, WARNING, FAULT, STOP'
+      tags:
+      - dimension
+      labels:
+        example: STOP
+        synonyms: alarm priority; severity level
+    - name: event_class
+      type: STRING
+      required: true
+      description: 'Class the group maps the OEM code to: fault, maintenance, grid, environmental, curtailment or
+        manual stop'
+      sensitivity: internal
+      businessName: Event Class
+      businessDefinition: Decides whether an event counts as the plant's own downtime; grid and curtailment events
+        are external causes that the availability and warranty claims must exclude.
+      validationRules:
+      - type: enum
+        constraint: FAULT,MAINTENANCE,GRID,ENVIRONMENTAL,CURTAILMENT,MANUAL_STOP
+        message: 'Value must be one of: FAULT, MAINTENANCE, GRID, ENVIRONMENTAL, CURTAILMENT, MANUAL_STOP'
+      tags:
+      - dimension
+      labels:
+        example: FAULT
+        synonyms: event category; downtime cause
+    - name: reset_type
+      type: STRING
+      required: false
+      description: 'How the event was cleared: automatic reset, remote reset from the control centre or reset on
+        site by a technician'
+      sensitivity: internal
+      businessName: Reset Type
+      businessDefinition: An on-site reset means a technician was sent, which is a cost and a labour record for
+        the maintenance and warranty teams.
+      validationRules:
+      - type: enum
+        constraint: AUTOMATIC,REMOTE,ON_SITE
+        message: 'Value must be one of: AUTOMATIC, REMOTE, ON_SITE'
+      tags:
+      - dimension
+      labels:
+        example: ON_SITE
+        synonyms: reset method; clearance type
+    - name: stop_triggered_flag
+      type: BOOLEAN
+      required: true
+      description: True when the event stopped production of the equipment, false when it ran on through the event
+      sensitivity: internal
+      businessName: Stop Triggered Flag
+      businessDefinition: Marks the events that cost output, the base for availability loss and the first filter
+        in failure analysis and warranty claims.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: production stop flag; trip flag
+    - name: component_code
+      type: STRING
+      required: false
+      description: Affected component under the RDS-PP reference designation or the OEM system code of the equipment
+      sensitivity: internal
+      businessName: Component Code
+      businessDefinition: Says which part of the machine failed, which is what failure prediction and spares planning
+        group events by.
+      labels:
+        example: =G007 MDK10
+        synonyms: component; system code; RDS-PP code
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: renewable_scada_alarm_and_status_events_key_unique
+        type: uniqueness
+        selector: scada_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (scada_event_id) must be unique per record.
+      - id: renewable_scada_alarm_and_status_events_required_complete
+        type: completeness
+        selector: asset_id,plant_id,event_start_utc,event_date,oem_event_code,event_severity,event_class,stop_triggered_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: renewable_scada_alarm_and_status_events_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: renewable_scada_alarm_and_status_events_event_severity_valid
+        type: valid_values
+        selector: event_severity
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INFORMATION, WARNING, FAULT, STOP.'
+      - id: renewable_scada_alarm_and_status_events_event_class_valid
+        type: valid_values
+        selector: event_class
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: FAULT, MAINTENANCE, GRID, ENVIRONMENTAL, CURTAILMENT, MANUAL_STOP.'
+      - id: renewable_scada_alarm_and_status_events_reset_type_valid
+        type: valid_values
+        selector: reset_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AUTOMATIC, REMOTE, ON_SITE.'
+      - id: renewable_scada_alarm_and_status_events_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: renewable_scada_alarm_and_status_events_asset_id_ref
+        type: valid_values
+        selector: asset_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null asset_id must exist in Enterprise Asset Register (DP110).
+      - id: renewable_scada_alarm_and_status_events_plant_id_ref
+        type: valid_values
+        selector: plant_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null plant_id must exist in Generation Plant Register (DP131).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: eu-generation
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:eu-reliability-engineers
+      - group:eu-plant-operations-engineers
+      - group:eu-oem-warranty-managers
+      - group:eu-generation-compliance-engineers
+      - group:eu-ai-agents
+      - group:eu-data-stewards
+      - group:eu-ai-agent-gateway
+      writers:
+      - group:eu-bronze-generation-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 16384
+      maxTokensPerDay: 2000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Mapped renewable controller alarms and stops for downtime and warranty evidence within
+        the Generation and Plant Operations domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-open
+      labels:
+        ai-access-tier: open
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: renewable_scada_alarm_and_status_events_semantic_model
+    description: 'Business semantics of Renewable SCADA Alarm and Status Events (DP139) for analysts, BI tools and
+      AI agents. Grain: One row per alarm or status event raised by a turbine, inverter or hydro unit controller
+      Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: event_date
+    entities:
+    - name: scada_event_id
+      type: primary
+      expr: scada_event_id
+      description: Primary key. One row per alarm or status event raised by a turbine, inverter or hydro unit controller
+    - name: asset_id
+      type: foreign
+      expr: asset_id
+      description: References Enterprise Asset Register (DP110); joins to its primary entity of the same name. Equipment
+        that raised the event, such as a turbine, inverter or hydro unit controller, keyed to the Enterprise Asset
+        Register (DP110)
+    - name: plant_id
+      type: foreign
+      expr: plant_id
+      description: References Generation Plant Register (DP131); joins to its primary entity of the same name. Generating
+        plant or wind, solar or hydro park the equipment belongs to, keyed to the Generation Plant Register (DP131)
+    dimensions:
+    - name: event_date
+      type: time
+      expr: event_date
+      description: Calendar date (UTC) of event_start_utc; the as-of date of the event and the partition key of
+        the event log
+      typeParams:
+        timeGranularity: day
+    - name: event_severity
+      type: categorical
+      expr: event_severity
+      description: 'Severity of the event as the controller reports it: information, warning, fault or stop'
+    - name: event_class
+      type: categorical
+      expr: event_class
+      description: 'Class the group maps the OEM code to: fault, maintenance, grid, environmental, curtailment or
+        manual stop'
+    - name: reset_type
+      type: categorical
+      expr: reset_type
+      description: 'How the event was cleared: automatic reset, remote reset from the control centre or reset on
+        site by a technician'
+    - name: stop_triggered_flag
+      type: categorical
+      expr: stop_triggered_flag
+      description: True when the event stopped production of the equipment, false when it ran on through the event
+    measures:
+    - name: event_count
+      description: Count of distinct alarm and status events in the selection.
+      agg: count_distinct
+      expr: scada_event_id
+      createMetric: false
+      aggTimeDimension: event_date
+    metrics:
+    - name: production_stop_event_count
+      description: 'Events that stopped production of the equipment: the event base for availability loss and warranty
+        review.'
+      type: simple
+      measure: event_count
+      filter: stop_triggered_flag = true
+      owner: eu-generation
+    - name: grid_event_count
+      description: Events caused by the grid rather than the machine, which availability and warranty claims must
+        exclude.
+      type: simple
+      measure: event_count
+      filter: event_class = 'GRID'
+      owner: eu-generation
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per alarm or status event raised by a turbine, inverter or hydro unit controller
+      ai-instructions: 'One row per controller alarm or status event, landed with dedup on scada_event_id so the
+        reset message closes the open event; an open event has no event_end_utc. Filter days on event_date and count
+        events with the count measure, never across OEM code sets. Read event_class before treating an event as
+        the plant''s own downtime: GRID and CURTAILMENT events are external causes.'
+      ai-example-questions: How many production-stop events did wind farm PLT-0412 record in October 2026, by event
+        class? | Which OEM fault codes caused the most stops across the wind fleet last quarter? | Which events
+        needed an on-site reset in 2026 and on which assets?
+      ai-synonyms: SCADA alarm log; Turbine event log; Renewable alarm and status events
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/dp139_renewable_scada_alarm_and_status_events.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/README.md
+builds:
+- id: ingest-renewable-scada-alarm-and-status-events
+  description: Continuously lands utility.renewable-scada.alarm-status-event.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table util_bronze.generation.renewable_scada_alarm_and_status_events on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - renewable_scada_alarm_and_status_events
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_dedup
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - utility.renewable-scada.alarm-status-event.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/util_bronze/generation/dlq/renewable_scada_alarm_and_status_events
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: utility.renewable-scada.alarm-status-event.v1
+    kafka-cluster: utility-redpanda-events
+    consumer-group: forge-eu-renewable-scada-alarm-and-status-events-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.generation.grid_code_compliance_register_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.generation.renewable_availability_interval_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Turbine, inverter and hydro unit controllers via plant SCADA (landed over Redpanda with dedup
+      on the event key, so the reset message replaces the open event)
+    taxonomy-lineage: Renewable SCADA -> DP139 -> DP147, DP148
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - eu-generation
+    - eu-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/dp139_renewable_scada_alarm_and_status_events.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/energy-utilities/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/energy-utilities/bronze/dp139_renewable_scada_alarm_and_status_events.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-energy-market-and-network-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:eu-reliability-engineers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-plant-operations-engineers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-oem-warranty-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-generation-compliance-engineers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:eu-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:eu-bronze-generation-pipeline
+    permissions:
+    - write
+    - insert
+    - update

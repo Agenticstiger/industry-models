@@ -1,0 +1,386 @@
+{
+ "ref": "DP426",
+ "name": "Liner Demand Forecast",
+ "layer": "gold",
+ "schema_name": "liner_network",
+ "table": "liner_demand_forecast",
+ "domain": "Liner Network, Booking and Equipment",
+ "domain_code": "liner_network",
+ "subdomain": "Network, Schedules and Slots",
+ "capability": "forecasting the TEU each service will load by port, segment and sailing week",
+ "value_stream": "Commercial",
+ "owner_team": "sl-liner",
+ "grain": "One row per service, port of loading (the leg's load port), demand segment and sailing week per weekly forecast run; natural key (service_id, port_of_loading_location_id, demand_segment_code, week_start_date, issued_at)",
+ "description": "Weekly forecast of the container demand the group's line will load on its services: per service, port of loading, demand segment (dry, reefer, special) and sailing week, for the current week and the twelve after. Each row holds TEU on live bookings, the point forecast of TEU loaded with a P10 to P90 range and, after the sailing, the TEU actually loaded (from container moves) and the error. Capacity and yield managers set allocations and overbooking from it; equipment control reads its box demand.",
+ "business_value": "Without it allocations and overbooking are set from bookings on hand and last year's sailings, so strong sailings roll cargo, weak ones sail with unsold slots, and nobody can say how far ahead demand is known well enough to act on.",
+ "criticality": "medium",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P2Y",
+ "refresh": "daily",
+ "consumers": [
+  "capacity-and-yield-managers",
+  "liner-network-planners",
+  "equipment-controllers",
+  "data-scientists",
+  "ai-agents"
+ ],
+ "standards": [
+  "DCSA Booking 2.0.5",
+  "DCSA Operational Vessel Schedules 3.0",
+  "ISO 6346 (size-type codes and field names only)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived weekly by dbt from the booking register and its booking lines, container moves, the liner vessel schedule and service register, and the container fleet and equipment type lists)",
+ "taxonomy_lineage": "Booking system, network planning and container events -> DP084, DP090, DP091, DP092, DP097, DP098, DP400 -> DP426 -> slot allocation, overbooking and equipment planning (no product reads it yet)",
+ "sectors": [
+  "liner-shipping"
+ ],
+ "derived": true,
+ "build_schedule": "30 4 * * 1",
+ "build_desc": "Weekly dbt model on Databricks, Mondays 04:30 UTC. For every ACTIVE service (DP097), each port it loads at in its published calls (DP098) and weeks 0 to 12, it sums TEU on live booking lines (DP090 on CONFIRMED or PENDING_AMENDMENT DP091 bookings whose first-leg export call is the week's call; shipper-owned lines left out) by segment from the DP400 equipment group, and the production model forecasts TEU loaded from booking pick-up curves, the same weeks of past years and the call's status (an OMITTED or BLANK_SAILING call is forecast at zero). After each sailing it merges the TEU actually loaded: laden LOAD moves (DP092) at that port onto the call's ship for bookings with that port of loading, at each box's TEU factor (DP084, DP400), and the error.",
+ "consumes": [
+  [
+   "DP091",
+   "Booking status, first-leg export call and port of loading: the live bookings behind booked TEU, the bookings loads are matched to, and the cancellation and roll history the model learns from."
+  ],
+  [
+   "DP090",
+   "Requested TEU, size-type and shipper-owned flag per booking line: booked TEU by segment."
+  ],
+  [
+   "DP092",
+   "Laden LOAD moves with vessel, port and booking: the TEU actually loaded, the forecast's observed outcome."
+  ],
+  [
+   "DP098",
+   "The service's published calls by port and week, with planned departure and call status, which fix each row's sailing and zero omitted and blank sailings."
+  ],
+  [
+   "DP097",
+   "Service status and trade lane, so only ACTIVE services are forecast and rows carry their trade."
+  ],
+  [
+   "DP084",
+   "Size-type of each loaded box, which sets its TEU factor and segment."
+  ],
+  [
+   "DP400",
+   "TEU factor and equipment group of each size-type, which convert boxes to TEU and assign the demand segment."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "demand_forecast_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group surrogate for one service, port, segment and sailing week in one weekly run: LDF- plus 10 digits, minted when the run writes the row; never reused",
+   "bd": "The reference an allocation or overbooking decision cites, so the forecast, run and model it was set on can be traced when a sailing rolls cargo.",
+   "example": "LDF-0004127710",
+   "syn": "demand forecast id; forecast row key",
+   "pk": true,
+   "semanticType": "identifier",
+   "regex": "^LDF-[0-9]{10}$"
+  },
+  {
+   "name": "service_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Liner Service Register (DP097) key of the service whose sailing the demand loads on",
+   "bd": "Demand is sold and capacity set loop by loop, so the forecast is kept per service and compared with its weekly capacity.",
+   "example": "SVC-0041",
+   "syn": "service; liner service; loop",
+   "fk": "DP097.service_id",
+   "dim": true,
+   "semanticType": "identifier",
+   "regex": "^SVC-[0-9]{4}$"
+  },
+  {
+   "name": "port_of_loading_location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Location Register (DP399) key of the port where the cargo is first loaded on an ocean vessel (DCSA port of loading), as on the bookings counted",
+   "bd": "The leg's load port: allocations, overbooking and empty supply are set port by port, so demand is forecast where it boards.",
+   "example": "LOC-000412",
+   "syn": "port of loading; load port; POL",
+   "fk": "DP399.location_id",
+   "dim": true,
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{6}$"
+  },
+  {
+   "name": "export_vessel_schedule_call_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Liner Vessel Schedule (DP098) key of the service's published call at the port of loading in the sailing week; null when no call is published yet",
+   "bd": "Ties the forecast to the actual sailing, so it can be set against that ship's capacity and the allocations held on it.",
+   "example": "VSC-2026-0004633",
+   "syn": "export call; loading call; sailing",
+   "fk": "DP098.vessel_schedule_call_id",
+   "semanticType": "identifier",
+   "regex": "^VSC-[0-9]{4}-[0-9]{7}$"
+  },
+  {
+   "name": "trade_lane_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Trade lane of the service, copied from the Liner Service Register (DP097) list",
+   "bd": "Groups demand for trade reviews: ASIA_NORTH_EUROPE and ASIA_MEDITERRANEAN (Asia-Europe loops), TRANSATLANTIC (Europe-North America), INTRA_EUROPE (short-sea and feeder).",
+   "example": "ASIA_NORTH_EUROPE",
+   "syn": "trade lane; trade",
+   "dim": true,
+   "enum": [
+    "ASIA_NORTH_EUROPE",
+    "ASIA_MEDITERRANEAN",
+    "TRANSATLANTIC",
+    "INTRA_EUROPE"
+   ]
+  },
+  {
+   "name": "demand_segment_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Cargo segment of the demand, a list this product owns, set from the equipment group (DP400) of the booked or loaded size-type",
+   "bd": "DRY general-purpose boxes; REEFER refrigerated boxes, which draw on reefer plugs; SPECIAL open-top, platform, tank, bulk and other special boxes, which take extra space and handling.",
+   "example": "REEFER",
+   "syn": "cargo segment; demand segment",
+   "dim": true,
+   "enum": [
+    "DRY",
+    "REEFER",
+    "SPECIAL"
+   ]
+  },
+  {
+   "name": "week_start_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Monday that starts the sailing week: the week of the planned departure of the service's call at the port of loading, as a port local date; the target of the forecast and the partition key",
+   "bd": "The sailing being planned; forecast and actual loads meet on it, and allocations and overbooking limits are set for the same sailing week.",
+   "example": "2027-01-11",
+   "syn": "sailing week; target week; week start",
+   "tdim": true,
+   "granularity": "week"
+  },
+  {
+   "name": "issued_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Time (UTC) the weekly run issued the row; bookings, schedules and moves are taken as known at this instant, so no later booking or load is used",
+   "bd": "Planners read the latest run; accuracy is judged on runs made a set number of weeks ahead, when allocations and overbooking are fixed.",
+   "example": "2026-12-14T04:30:00Z",
+   "syn": "forecast run time; issue time; as-of time"
+  },
+  {
+   "name": "model_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Name and version of the demand model that issued the row; only the production version writes here, challengers are scored offline",
+   "bd": "Ties each forecast to its model release, so error is compared release by release and a release that misreads peak season is rolled back.",
+   "example": "LDM-2.0",
+   "syn": "model release; model version"
+  },
+  {
+   "name": "forecast_horizon_weeks",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Whole weeks from the week of issued_at to week_start_date: 0 for the current week, up to 12",
+   "bd": "Groups forecasts by how far ahead they were made: allocations are set about four weeks out, overbooking limits in the last two weeks.",
+   "example": "4",
+   "syn": "forecast horizon; weeks ahead; lead weeks",
+   "range": ">= 0 AND <= 12",
+   "range_msg": "a weekly run forecasts the current week and the twelve after"
+  },
+  {
+   "name": "booked_teu",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "TEU of live bookings (CONFIRMED or PENDING_AMENDMENT, DP091) on the week's call for the segment as at issued_at: requested TEU of their lines (DP090), shipper-owned lines left out",
+   "bd": "What is already sold: the gap to the forecast is expected new bookings less expected cancellations and rolls, the basis of overbooking.",
+   "example": "212.00",
+   "syn": "booked TEU; TEU on hand",
+   "range": ">= 0",
+   "range_msg": "booked TEU cannot be negative"
+  },
+  {
+   "name": "forecast_teu",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Point (median) forecast of TEU the group's bookings will load at the port on the week's sailing for the segment, in its own, leased and managed boxes",
+   "bd": "The demand allocations and overbooking are set against; the only forecast column that adds across ports, segments and services of one run.",
+   "example": "486.00",
+   "syn": "demand forecast; forecast TEU",
+   "range": ">= 0",
+   "range_msg": "a TEU forecast cannot be negative"
+  },
+  {
+   "name": "forecast_p10_teu",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "10th percentile of the forecast: loaded TEU falls below it one time in ten under the model version's documented coverage",
+   "bd": "The low case for releasing protected space to other regions or partners; quantiles of rows never add up to a quantile of the total.",
+   "example": "431.00",
+   "syn": "P10 forecast; low case",
+   "range": ">= 0",
+   "range_msg": "a TEU forecast cannot be negative"
+  },
+  {
+   "name": "forecast_p90_teu",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "90th percentile of the forecast: loaded TEU exceeds it one time in ten under the model version's documented coverage",
+   "bd": "The high case overbooking is capped against, since rolling confirmed cargo costs more than a few unsold slots.",
+   "example": "538.00",
+   "syn": "P90 forecast; high case",
+   "range": ">= 0",
+   "range_msg": "a TEU forecast cannot be negative"
+  },
+  {
+   "name": "actual_loaded_teu",
+   "type": "DECIMAL(10,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "TEU actually loaded at the port on the week's sailing for the segment: laden LOAD moves (DP092) onto the call's ship for bookings with this port of loading, at each box's TEU factor; null until departure",
+   "bd": "The observed outcome every forecast of the sailing is scored on, the same on each run's row, so it is never summed across runs.",
+   "example": "472.00",
+   "syn": "loaded TEU; actual loads",
+   "range": ">= 0",
+   "range_msg": "loaded TEU cannot be negative"
+  },
+  {
+   "name": "absolute_error_teu",
+   "type": "DECIMAL(10,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "Absolute difference between forecast_teu and actual_loaded_teu, written with the actual; null until the sailing has departed",
+   "bd": "What the model is judged and retrained on: summed error over summed loads, per horizon, says whether allocations can be set from it.",
+   "example": "14.00",
+   "syn": "forecast error; absolute error",
+   "range": ">= 0",
+   "range_msg": "an absolute error cannot be negative"
+  }
+ ],
+ "unique": [
+  "demand_forecast_id",
+  "service_id",
+  "port_of_loading_location_id",
+  "demand_segment_code",
+  "week_start_date",
+  "issued_at"
+ ],
+ "partition_by": [
+  "week_start_date"
+ ],
+ "measures": [
+  {
+   "name": "forecast_row_count",
+   "agg": "count_distinct",
+   "expr": "demand_forecast_id",
+   "desc": "Service, port, segment and week forecasts in the selection; a sailing week has one per weekly run."
+  },
+  {
+   "name": "forecast_teu_total",
+   "agg": "sum",
+   "expr": "forecast_teu",
+   "desc": "Point forecasts of loaded TEU summed over rows; read within one run or one horizon, never across runs."
+  },
+  {
+   "name": "booked_teu_total",
+   "agg": "sum",
+   "expr": "booked_teu",
+   "desc": "Live booked TEU at issue summed over rows; read within one run or one horizon."
+  },
+  {
+   "name": "actual_loaded_teu_total",
+   "agg": "sum",
+   "expr": "actual_loaded_teu",
+   "desc": "TEU actually loaded summed over departed sailings; read within one horizon, as every run repeats them."
+  },
+  {
+   "name": "absolute_error_teu_total",
+   "agg": "sum",
+   "expr": "absolute_error_teu",
+   "desc": "Absolute forecast errors in TEU summed over departed sailings, within one horizon."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "four_week_ahead_actual_teu",
+   "type": "simple",
+   "measure": "actual_loaded_teu_total",
+   "filter": "forecast_horizon_weeks = 4 AND actual_loaded_teu IS NOT NULL",
+   "desc": "TEU loaded on departed sailings that had a forecast made four weeks ahead: the base of four-week-ahead accuracy."
+  },
+  {
+   "name": "four_week_ahead_absolute_error_teu",
+   "type": "simple",
+   "measure": "absolute_error_teu_total",
+   "filter": "forecast_horizon_weeks = 4 AND absolute_error_teu IS NOT NULL",
+   "desc": "Absolute error in TEU of forecasts made four weeks ahead, when allocations are set."
+  },
+  {
+   "name": "four_week_ahead_wape",
+   "type": "ratio",
+   "numerator": "four_week_ahead_absolute_error_teu",
+   "denominator": "four_week_ahead_actual_teu",
+   "desc": "Weighted absolute percentage error of four-week-ahead forecasts (summed error over summed loads), the accuracy allocation setting relies on; never an average of row errors."
+  },
+  {
+   "name": "sailing_week_booked_teu",
+   "type": "simple",
+   "measure": "booked_teu_total",
+   "filter": "forecast_horizon_weeks = 0 AND actual_loaded_teu IS NOT NULL",
+   "desc": "TEU on live bookings at the Monday run of the sailing week, on sailings that have departed: the base of the show-up ratio."
+  },
+  {
+   "name": "sailing_week_loaded_teu",
+   "type": "simple",
+   "measure": "actual_loaded_teu_total",
+   "filter": "forecast_horizon_weeks = 0 AND actual_loaded_teu IS NOT NULL",
+   "desc": "TEU actually loaded on the same departed sailings, counted once through the sailing week's run."
+  },
+  {
+   "name": "sailing_week_show_up_ratio",
+   "type": "ratio",
+   "numerator": "sailing_week_loaded_teu",
+   "denominator": "sailing_week_booked_teu",
+   "desc": "TEU loaded per TEU booked at the start of the sailing week; below 1 is space lost to cancellations, rolls and no-shows, the evidence for an overbooking limit."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "demand_forecast_interval_ordered",
+   "type": "accuracy",
+   "selector": "forecast_p10_teu,forecast_teu,forecast_p90_teu",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "forecast_p10_teu <= forecast_teu <= forecast_p90_teu on every row; a broken range cannot be planned on."
+  },
+  {
+   "id": "demand_forecast_error_consistent",
+   "type": "accuracy",
+   "selector": "forecast_teu,actual_loaded_teu,absolute_error_teu",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "error",
+   "description": "absolute_error_teu is set exactly when actual_loaded_teu is, and equals the absolute difference from forecast_teu."
+  }
+ ],
+ "ai_instructions": "One row per service, port of loading, segment and sailing week in each weekly run: take the latest issued_at or one forecast_horizon_weeks, never add across runs. TEU counts the group's own, leased and managed boxes on the first ocean leg; transhipment counts at origin. P10 and P90 never add. Accuracy is summed error over summed loads. Confidential: capacity, network and equipment planners only.",
+ "ai_questions": "How many TEU does the latest run forecast SVC-0041 to load at each port in each of the next six weeks, against TEU already booked? | What was the four-week-ahead weighted absolute percentage error of the REEFER segment by trade lane in November 2026? | On which services did loaded TEU fall furthest below TEU booked at the start of the sailing week last quarter?",
+ "ai_synonyms": "Liner Demand Forecast; Container Demand Forecast; Sailing Demand Outlook; TEU Demand Forecast by Service"
+}

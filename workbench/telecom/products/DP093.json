@@ -1,0 +1,325 @@
+{
+ "ref": "DP093",
+ "name": "Renewal Eligibility and Commitment End View",
+ "layer": "gold",
+ "schema_name": "subscriptions",
+ "table": "renewal_eligibility_and_commitment_end_view",
+ "domain": "Subscriptions, Numbers and SIMs",
+ "domain_code": "subscriptions",
+ "subdomain": "Contracts, Commitments and Notices",
+ "capability": "renewal, notice and exit position of every contract line before commitment end",
+ "value_stream": "Product",
+ "owner_team": "tc-inventory",
+ "grain": "One row per contract subscription (POSTPAID or HYBRID, add-ons excluded) in the base per as-of date, with its commitment, device, exit charge and notice position for renewal and retention.",
+ "description": "Daily view of every contract line in the base: its open or last commitment term and end date, renewal stage, whether automatic prolongation makes the end-of-commitment notice due and whether it went out, the next yearly best-tariff date, the paired handset's outstanding credit and lock, and the charge if the line left today. Retention, agents and the CVM anchors read it so offers and EECC Article 105(3) notices land before prolongation and exit charges stay within Article 105(6).",
+ "business_value": "Without it, retention calls the wrong lines, end-of-commitment notices for about 225,000 lines a month on 24-month terms are missed or unproven, and leavers are charged more than the pro rata handset value or left locked, driving refunds and switching complaints.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "customer-operations",
+  "retention-analysts",
+  "billing-operations",
+  "regulatory-affairs",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "customer-operations",
+  "retention-analysts",
+  "billing-operations"
+ ],
+ "standards": [
+  "Directive (EU) 2018/1972 (EECC) Article 105",
+  "Directive (EU) 2023/2225 (Consumer Credit Directive)",
+  "TM Forum TMF637 Product Inventory"
+ ],
+ "upstream_systems": "Product inventory, contract management, device pairing, the instalment-plan module and the notice platform, through the Subscription Daily Snapshot (warehouse, built nightly)",
+ "taxonomy_lineage": "Product inventory, contract, device and notice systems -> DP066, DP084, DP068, DP140, DP081, DP002 -> DP090 -> DP093 -> CVM and contact-centre anchors for renewal and retention",
+ "derived": true,
+ "build_schedule": "15 5 * * *",
+ "build_desc": "Daily dbt model on Databricks, run after the Subscription Daily Snapshot: takes contract lines in the base, joins the open or last DP084 term, the DP068 pairing and its DP140 agreement in force at end of day, and the DP081 notices for the term; sets the renewal stage from the member state's notice lead time (a build parameter), computes the exit charge with its Article 105(6) cap, and sets the contact hold from DP002.",
+ "consumes": [
+  [
+   "DP090",
+   "Contract lines in the base on the as-of date, with status, payment mode and member state: the population of the view."
+  ],
+  [
+   "DP140",
+   "Outstanding principal of the financing agreement behind the paired handset, version in force at end of day."
+  ],
+  [
+   "DP081",
+   "End-of-commitment and annual best-tariff notices per line, for the notice sent and the next best-tariff due date."
+  ]
+ ],
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "partition_by": [
+  "as_of_date"
+ ],
+ "unique": [
+  "renewal_view_id",
+  "subscription_id",
+  "as_of_date"
+ ],
+ "columns": [
+  {
+   "name": "renewal_view_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^RNV-[0-9]{8}-[0-9]{10}$",
+   "desc": "Key of one line's renewal position on one date: RNV, the as-of date and the subscription number, derived from the natural key so a rebuild returns the same key.",
+   "bd": "One renewal position per line per day; a restated day replaces its row, so a line is never counted twice in a retention list or a notice check.",
+   "example": "RNV-20261130-0004823117",
+   "syn": "renewal view key; line day id"
+  },
+  {
+   "name": "as_of_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Business date the position is stated for: the DP090 snapshot date it is built from, end of day in the operator's local calendar.",
+   "bd": "The day the renewal list, the notice check and the exit quote hold for; live work uses the latest date, an audit the date a notice fell due.",
+   "example": "2026-11-30",
+   "syn": "as of date; view date; snapshot date"
+  },
+  {
+   "name": "subscription_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP066.subscription_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Subscription Register (DP066) key of the contract line the position describes; prepaid lines and add-ons are not in the view.",
+   "bd": "The line that retention, the notice and the exit quote are about; with the date it is the natural key of the row.",
+   "example": "SUB-0004823117",
+   "syn": "line; subscription"
+  },
+  {
+   "name": "customer_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP002.customer_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "desc": "Customer Register (DP002) key of the line's holder on the as-of date, taken through DP066.",
+   "bd": "Groups a holder's lines, so a multi-line household or small firm gets one renewal conversation rather than one call per line.",
+   "example": "TEL-CUS-00012345",
+   "syn": "holder; customer"
+  },
+  {
+   "name": "commitment_term_id",
+   "type": "STRING",
+   "fk": "DP084.commitment_term_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Subscription Commitment Term Register (DP084) key of the open term or, once out of contract, the last term that ended; null for lines that never had one.",
+   "bd": "Ties the position to the signed term whose end date, prolongation rule and exit basis it applies: the evidence a disputed exit charge or an audit goes back to.",
+   "example": "CMT-0004823117",
+   "syn": "commitment term; contract term"
+  },
+  {
+   "name": "commitment_end_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Last day of the open or last commitment term, as DP084 commitment_end_date; null for lines with no term.",
+   "bd": "The date retention and the end-of-commitment notice work back from; once a prolonged contract passes it, the customer may leave on at most one month's notice with no exit charge.",
+   "example": "2027-01-17",
+   "syn": "contract end; commitment end"
+  },
+  {
+   "name": "days_to_commitment_end",
+   "type": "INTEGER",
+   "sens": "internal",
+   "desc": "Calendar days from as_of_date to commitment_end_date; negative once the term has ended, null with no term.",
+   "bd": "Ranks lines for retention by how soon their term ends; a negative value shows how long a line has rolled on out of contract.",
+   "example": "48",
+   "syn": "days to end; days left in term"
+  },
+  {
+   "name": "renewal_stage_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "IN_TERM",
+    "UPGRADE_ELIGIBLE",
+    "NOTICE_WINDOW",
+    "OUT_OF_COMMITMENT",
+    "NO_COMMITMENT"
+   ],
+   "desc": "Renewal stage on the as-of date, set by this view from the DP084 dates and the member state's notice lead time; NOTICE_WINDOW wins over UPGRADE_ELIGIBLE.",
+   "bd": "IN_TERM; UPGRADE_ELIGIBLE may upgrade with no exit charge; NOTICE_WINDOW end within the national notice lead time; OUT_OF_COMMITMENT rolling on after the end; NO_COMMITMENT never had a term.",
+   "example": "NOTICE_WINDOW",
+   "syn": "renewal stage; contract stage"
+  },
+  {
+   "name": "auto_prolongation_flag",
+   "type": "BOOLEAN",
+   "sens": "internal",
+   "desc": "True when the contract rolls on after the term unless the customer gives notice, as DP084 auto_prolongation_flag; null with no term.",
+   "bd": "Automatic prolongation is what makes the EECC Article 105(3) notice of commitment end due on a durable medium; a term that simply ends needs no such notice.",
+   "example": "true",
+   "syn": "auto renewal; prolongation"
+  },
+  {
+   "name": "statutory_notice_id",
+   "type": "STRING",
+   "fk": "DP081.statutory_notice_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Statutory Customer Notice Log (DP081) key of the END_OF_COMMITMENT notice sent for the current term; null while not yet sent.",
+   "bd": "Evidence that the end-of-commitment notice went out for this term; a prolonging line in NOTICE_WINDOW without one must be notified before its deadline.",
+   "example": "SNOT-2026-11-0004127",
+   "syn": "end-of-commitment notice; notice reference"
+  },
+  {
+   "name": "best_tariff_advice_due_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the next yearly best-tariff information is due: twelve months after the last ANNUAL_BEST_TARIFF or END_OF_COMMITMENT notice in DP081, or after activation if none.",
+   "bd": "Keeps the at-least-yearly best tariff information of EECC Article 105(3) on schedule; a past date with no newer advice is an overdue duty.",
+   "example": "2027-03-18",
+   "syn": "best tariff due; next advice date"
+  },
+  {
+   "name": "device_pairing_id",
+   "type": "STRING",
+   "fk": "DP068.device_pairing_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Device Pairing and Financing Link (DP068) key of the handset paired with the line at end of day; null when none is paired.",
+   "bd": "Links the line to the handset whose subsidy, instalments and network lock decide the exit charge and the unlock duty.",
+   "example": "DVP-0004823117",
+   "syn": "device pairing; paired handset"
+  },
+  {
+   "name": "outstanding_principal_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "pii",
+   "range": ">= 0",
+   "range_msg": "A remaining principal is never negative",
+   "desc": "Credit still owed in euro on the agreement financing the paired handset, as DP140 outstanding_principal_eur in force at end of day; null with no agreement.",
+   "bd": "What the customer still owes for the handset: a renewal offer settles or rolls it, and it stays due on its own schedule if the line leaves unless settled early.",
+   "example": "412.50",
+   "syn": "device balance; remaining instalments; outstanding principal"
+  },
+  {
+   "name": "early_exit_charge_eur",
+   "type": "DECIMAL(24,2)",
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "An exit charge is never negative",
+   "desc": "Exit charge in euro if the line ended on the as-of date, per DP084 early_termination_basis_code; where the customer may leave early under Article 105, capped at the smaller of pro rata subsidy and remaining fees.",
+   "bd": "What leaving would cost today: agents quote it, the final bill must not exceed it, and retention sees when the exit cost no longer holds the customer.",
+   "example": "96.00",
+   "syn": "exit fee; early termination charge"
+  },
+  {
+   "name": "unlock_due_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the paired handset is still network-locked (DP068 network_lock_flag) although nothing remains to recover on it or its commitment has ended.",
+   "bd": "EECC Article 105(6) requires the lock lifted free of charge at the latest once the compensation is paid; flagged lines go to the unlock queue before a switching complaint does.",
+   "example": "false",
+   "syn": "unlock due; lock to lift"
+  },
+  {
+   "name": "retention_contact_hold_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "pii",
+   "desc": "True when the holder must get no retention offer: GDPR Article 18 restriction, or DP002 status reason DEBT, FRAUD_HOLD or DECEASED; the reason is never shown here.",
+   "bd": "Keeps retention away from customers in collections, under fraud review, deceased or restricted; statutory notices still go out, because the legal duty does not depend on it.",
+   "example": "false",
+   "syn": "contact hold; retention suppression"
+  }
+ ],
+ "measures": [
+  {
+   "name": "line_count",
+   "agg": "count_distinct",
+   "expr": "subscription_id",
+   "desc": "Count of distinct contract lines; read one as_of_date at a time."
+  },
+  {
+   "name": "exit_charge_total_eur",
+   "agg": "sum",
+   "expr": "early_exit_charge_eur",
+   "non_additive": true,
+   "desc": "Exit charges the selected lines would bear if they left on one as-of date; a position, never summed across dates."
+  },
+  {
+   "name": "outstanding_principal_total_eur",
+   "agg": "sum",
+   "expr": "outstanding_principal_eur",
+   "non_additive": true,
+   "desc": "Handset credit still owed on the selected lines on one as-of date; a stock, never summed across dates."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "prolonging_notice_window_line_count",
+   "type": "simple",
+   "measure": "line_count",
+   "filter": "renewal_stage_code = 'NOTICE_WINDOW' AND auto_prolongation_flag = true",
+   "desc": "Lines whose commitment ends within the notice lead time and will prolong automatically: the lines owed an end-of-commitment notice now."
+  },
+  {
+   "name": "unnotified_notice_window_line_count",
+   "type": "simple",
+   "measure": "line_count",
+   "filter": "renewal_stage_code = 'NOTICE_WINDOW' AND auto_prolongation_flag = true AND statutory_notice_id IS NULL",
+   "desc": "Prolonging lines in the notice window with no end-of-commitment notice yet: the queue the notice platform must clear before each deadline."
+  },
+  {
+   "name": "unnotified_notice_window_share",
+   "type": "ratio",
+   "numerator": "unnotified_notice_window_line_count",
+   "denominator": "prolonging_notice_window_line_count",
+   "desc": "Share of prolonging lines in the notice window still without their notice, by member state and as-of date; it should fall to zero before each deadline."
+  },
+  {
+   "name": "unlock_due_line_count",
+   "type": "simple",
+   "measure": "line_count",
+   "filter": "unlock_due_flag = true",
+   "desc": "Lines whose paired handset is still locked though nothing remains to recover or the commitment has ended: the unlock backlog."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "renewal_view_no_exit_charge_out_of_term",
+   "type": "accuracy",
+   "selector": "renewal_stage_code,early_exit_charge_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "early_exit_charge_eur is 0 when renewal_stage_code is OUT_OF_COMMITMENT or NO_COMMITMENT: a line out of contract can leave on notice with no exit charge."
+  },
+  {
+   "id": "renewal_view_stage_matches_dates",
+   "type": "accuracy",
+   "selector": "as_of_date,commitment_end_date,days_to_commitment_end,renewal_stage_code",
+   "threshold": 0.999,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "days_to_commitment_end equals commitment_end_date less as_of_date; it is negative exactly when renewal_stage_code is OUT_OF_COMMITMENT, and null exactly when it is NO_COMMITMENT."
+  }
+ ],
+ "ai_instructions": "One row per contract line per as_of_date: use the latest date for live work, count lines with count distinct and never sum exit charges or balances across dates. Line, holder, balance and hold flag are personal data: give counts and totals, not lines. Never say why a contact hold applies; statutory notices go out whatever the hold or marketing consent says, and a retention contact also needs the customer's marketing channel permission, which the CVM horizontal holds.",
+ "ai_questions": "How many prolonging contract lines are in the notice window today, and how many have no end-of-commitment notice yet? | How many lines out of commitment still have a locked handset? | What is the outstanding handset credit on lines whose commitment ends in the next 90 days?",
+ "ai_synonyms": "renewal pipeline; commitment end view; out-of-contract list; retention eligibility; exit charge view"
+}

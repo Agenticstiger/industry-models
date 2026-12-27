@@ -1,0 +1,273 @@
+{
+ "ref": "DP327",
+ "name": "Warehouse Billing Activity Ledger",
+ "layer": "silver",
+ "schema_name": "warehousing",
+ "table": "warehouse_billing_activity_ledger",
+ "domain": "Warehousing and Contract Logistics",
+ "domain_code": "warehousing",
+ "subdomain": "Client Contracts, Billing and SLA",
+ "capability": "billable warehouse activity per client contract and day, priced at the contract rate card",
+ "value_stream": "Operations",
+ "owner_team": "sl-warehousing",
+ "grain": "One row per billable activity line per client contract per day, in its current billing status",
+ "description": "The contract-logistics billing record: one row per billable activity line of one client contract on one day, such as pallet-days of storage, handling, pick lines, value-added services or admin, and on open-book contracts the month's cost pass-through and management fee. Each line holds the rate line, billed quantity, contract unit rate and amount in EUR, the record it came from, and whether it is unbilled, billed or disputed. Billed lines link to their customer invoice line: the basis of contract revenue.",
+ "business_value": "Without a priced line per activity, unbilled storage days and handling go uninvoiced, an open-book client cannot audit cost against activity, and a disputed charge has no source event to be settled against.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "finance-controllers",
+  "key-account-managers",
+  "warehouse-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "EN 16931"
+ ],
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Daily dbt model: warehouse tasks (DP322), receipts (DP331), shipped orders (DP326), completed chargeable VAS work orders (DP334) and daily stock positions (DP328) are priced at the client contract rate card; open-book contracts add the month's cost pass-through and management fee lines from the ERP open-book cost statement (landing zone); the invoice status is carried from the billing system.",
+ "upstream_systems": "Databricks lakehouse (daily dbt build from the task stream, receipts, outbound orders, VAS work orders and stock positions, priced at the Client Contract Register rate card), with the ERP open-book cost statement (landing zone) and the billed status from the customer invoicing system",
+ "taxonomy_lineage": "Warehouse management system, DP229, DP319, DP322, DP325, DP326, DP328, DP331, DP334 -> DP327 -> DP338, DP458 (billed lines point at DP229 customer invoice lines)",
+ "consumes": [
+  [
+   "DP322",
+   "Receipts, putaways, picks and loads that trigger handling and pick-line charges."
+  ],
+  [
+   "DP331",
+   "Inbound receipts (inbound_receipt_id) that trigger per-receipt charges on RECEIPT lines."
+  ],
+  [
+   "DP325",
+   "Contract rate card, billing terms and commercial model that price each activity line."
+  ],
+  [
+   "DP326",
+   "Shipped outbound orders that trigger per-order charges (ORDER lines)."
+  ],
+  [
+   "DP334",
+   "Completed chargeable value-added service work orders, priced on VAS lines with vas_work_order_id as source_event_ref."
+  ],
+  [
+   "DP328",
+   "Daily stock positions, the base of storage pallet-day lines."
+  ]
+ ],
+ "sectors": [
+  "contract-logistics"
+ ],
+ "partition_by": [
+  "activity_date"
+ ],
+ "columns": [
+  {
+   "name": "billing_activity_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^BAL-[0-9]{8}$",
+   "desc": "Group surrogate of one billable activity line of one contract on one day, minted by the billing build (BAL and eight digits)",
+   "bd": "The key the invoice line and any dispute point at, so a charge on a client's invoice can be traced to the activity that earned it.",
+   "example": "BAL-00412771",
+   "syn": "billing line id; activity charge id; billable line id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "client_contract_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP325.client_contract_id",
+   "sens": "confidential",
+   "regex": "^CCT-[0-9]{8}$",
+   "desc": "Client contract whose rate card prices the activity, from the Client Contract Register",
+   "bd": "Ties each charge to the contract that allows it, so a charge with no rate on the contract is caught before it reaches the invoice.",
+   "example": "CCT-00412771",
+   "syn": "contract; client contract; service agreement",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "warehouse_site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP319.warehouse_site_id",
+   "sens": "internal",
+   "regex": "^WHS-[0-9]{4}$",
+   "desc": "Warehouse site where the activity was performed, from the Warehouse Site Register",
+   "bd": "Shows the revenue each site earns from each client, so site pricing and the labour behind it can be compared.",
+   "example": "WHS-0041",
+   "syn": "site; warehouse",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "activity_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the activity was performed, or for storage the day the pallet occupied the location, in the site's local calendar",
+   "bd": "Sets the billing period. A storage day that is not priced on its own day is revenue lost to the month it was missed.",
+   "example": "2026-11-30",
+   "syn": "service date; billing date; activity day"
+  },
+  {
+   "name": "rate_line_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "STORAGE_PALLET_DAY",
+    "HANDLING_IN",
+    "HANDLING_OUT",
+    "PICK_LINE",
+    "VAS",
+    "ADMIN",
+    "COST_PASS_THROUGH",
+    "MANAGEMENT_FEE"
+   ],
+   "desc": "Rate line the activity is priced on: storage per pallet-day, inbound or outbound handling, pick line, value-added service, admin, or an open-book contract's cost pass-through or management fee",
+   "bd": "One charge type per line, so storage, handling and VAS income is reported apart; COST_PASS_THROUGH and MANAGEMENT_FEE bill an open-book contract's monthly cost statement and its fee.",
+   "example": "PICK_LINE",
+   "syn": "rate line; charge type; service line"
+  },
+  {
+   "name": "billed_quantity_units",
+   "type": "DECIMAL(18,3)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A billed quantity cannot be negative",
+   "desc": "Quantity billed in the rate line's unit: pallet-days for storage, pallets or cases for handling, pick lines for picking, jobs for VAS and admin, 1 for each open-book statement line",
+   "bd": "The count the client checks against its own orders and stock; a wrong quantity is the first thing an open-book audit finds.",
+   "example": "96.000",
+   "syn": "billed quantity; charged units; pallet-days"
+  },
+  {
+   "name": "unit_rate_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A unit rate cannot be negative",
+   "desc": "Contract rate per unit of the rate line in EUR, as the rate card states it on the activity date; on an open-book statement line, the line's amount (the cost passed through, or the fee)",
+   "bd": "The price the group agreed for one unit of service, so a rate changed in the system but not in the contract is visible before it is billed.",
+   "example": "0.42",
+   "syn": "rate; price per unit; tariff"
+  },
+  {
+   "name": "amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Billable amount of the line in EUR: billed_quantity_units times unit_rate_eur, after any contract minimum charge applied on the day",
+   "bd": "The revenue the line earns and the figure billing, the client and the finance team all agree on before an invoice is issued.",
+   "example": "40.32",
+   "syn": "line amount; billable amount; revenue EUR"
+  },
+  {
+   "name": "source_event_type_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "TASK",
+    "RECEIPT",
+    "ORDER",
+    "VAS_ORDER",
+    "STOCK_POSITION",
+    "COST_STATEMENT"
+   ],
+   "desc": "Type of record that triggered the line: a warehouse task, a goods receipt, a customer order, a value-added service work order, a daily stock position, or an open-book cost statement",
+   "bd": "Shows which record a charge rests on, so a disputed charge is settled against the task, order or cost statement line that proves it.",
+   "example": "TASK",
+   "syn": "source type; event type"
+  },
+  {
+   "name": "source_event_ref",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Key of that record in its owner's format: DP322 task (WTE-), DP331 receipt (RCV-), DP326 order (OUT-), DP334 VAS order (VAS-), DP328 stock line (STK-), or the ERP's open-book statement line",
+   "bd": "The audit trail from an invoice line back to the physical work or stock record, required for an open-book audit.",
+   "example": "WTE-0041277101",
+   "syn": "source reference; task reference; order reference"
+  },
+  {
+   "name": "invoice_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "UNBILLED",
+    "BILLED",
+    "DISPUTED"
+   ],
+   "desc": "Billing status of the line: earned but not yet invoiced, invoiced on a customer invoice line, or under dispute with the client",
+   "bd": "UNBILLED lines are the revenue leak to chase every month; DISPUTED lines are held out of revenue until settled.",
+   "example": "UNBILLED",
+   "syn": "billing status; invoice state"
+  },
+  {
+   "name": "customer_invoice_line_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP229.customer_invoice_line_id",
+   "sens": "internal",
+   "regex": "^CIN-[0-9]{4}-[0-9]{8}$",
+   "desc": "Customer invoice line the activity was billed on, from the Customer Invoice Register; null until the line is billed",
+   "bd": "Closes the loop from the activity to the invoice, so a credit note reverses exactly the charge it corrects.",
+   "example": "CIN-2026-00412771",
+   "syn": "invoice line; billed line; sales line",
+   "semanticType": "identifier"
+  }
+ ],
+ "measures": [
+  {
+   "name": "billable_activity_count",
+   "agg": "count_distinct",
+   "expr": "billing_activity_id",
+   "desc": "Count of distinct billable activity lines in the selection."
+  },
+  {
+   "name": "activity_amount_total_eur",
+   "agg": "sum",
+   "expr": "amount_eur",
+   "desc": "Billable amount in EUR of the selected lines; the revenue earned by the activity, before any dispute adjustment."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unbilled_amount_eur",
+   "type": "simple",
+   "measure": "activity_amount_total_eur",
+   "filter": "invoice_status_code = 'UNBILLED'",
+   "desc": "Revenue earned in EUR but not yet invoiced, the leak finance chases each month."
+  },
+  {
+   "name": "disputed_amount_eur",
+   "type": "simple",
+   "measure": "activity_amount_total_eur",
+   "filter": "invoice_status_code = 'DISPUTED'",
+   "desc": "Amount in EUR under dispute with the client, held out of revenue until settled."
+  },
+  {
+   "name": "unbilled_share",
+   "type": "ratio",
+   "numerator": "unbilled_amount_eur",
+   "denominator": "activity_amount_total_eur",
+   "desc": "Share of earned activity revenue not yet invoiced; a high share means billing is lagging the work."
+  }
+ ],
+ "ai_instructions": "One row per billable activity line per contract per day. Sum amount_eur only, never unit_rate_eur or billed_quantity_units across rate lines. Revenue excludes DISPUTED lines until settled. Open-book contracts bill their month's costs on COST_PASS_THROUGH lines plus a MANAGEMENT_FEE line. Contract rates and amounts are confidential; no personal data is held.",
+ "ai_questions": "How much storage and handling revenue in EUR was still UNBILLED for client contracts at the end of November 2026? | Which rate lines at site WHS-0041 have the most DISPUTED amount in Q4 2026? | Which billed customer invoice line does activity BAL-00412771 link to, and what is its source task?",
+ "ai_synonyms": "Contract Billing Activity; Warehouse Revenue Lines; Billable Activity Register; Open-Book Activity Ledger"
+}

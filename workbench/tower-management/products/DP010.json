@@ -1,0 +1,287 @@
+{
+ "ref": "DP010",
+ "name": "Fuel Logistics",
+ "layer": "silver",
+ "schema_name": "energy",
+ "table": "fuel_logistics",
+ "domain": "Energy and Fuel Logistics",
+ "domain_code": "energy",
+ "subdomain": "Fuel Supply Chain",
+ "capability": "Fuel level monitoring, dispatch and delivery verification",
+ "value_stream": "Energy Cost Optimisation",
+ "owner_team": "tm-energy-operations",
+ "grain": "One row per fuel event (tank reading, consumption check, theft alert, dispatch, delivery) per site.",
+ "description": "Real-time fuel operations ledger: tank levels, expected-versus-actual drawdown, unexplained loss computations, theft alerts, refuel dispatches and verified deliveries with variance, built by joining fuel-dispatch events from Redpanda with smart-meter burn (DP009), site alarms (DP012) and tank capacities (DP003) in a continuous Databricks pipeline. The autonomous fuel-theft agent reads and writes its evidence here.",
+ "business_value": "Diesel is a small, storm-driven cost, bought and burned at short notice at remote sites; reconciling every litre from tank to burner closes the gap between fuel bought and energy produced.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "controlled",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "energy-managers",
+  "noc-operators",
+  "security-teams",
+  "finance-analysts",
+  "ai-agents"
+ ],
+ "standards": [
+  "IEC 62056 metering",
+  "GS1 EPCIS delivery events",
+  "TowerCo fuel reconciliation model"
+ ],
+ "topic": "towerco.logistics.fuel-dispatch.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Fuel dispatch system and tank sensors (events over Redpanda); DP003; DP009; DP012",
+ "taxonomy_lineage": "FuelOps + DP009 + DP012 -> DP010 -> DP011, DP018, DP019",
+ "consumes": [
+  [
+   "DP003",
+   "Tank capacities and generator ratings that level readings and drawdown are validated against."
+  ],
+  [
+   "DP009",
+   "Metered diesel burn that expected consumption is computed from."
+  ],
+  [
+   "DP012",
+   "Generator-run and intrusion alarms correlated with drawdown to separate theft from burn."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "fuel_event_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of the fuel event",
+   "example": "FE-00042-20261101-0930-TR",
+   "syn": "event id",
+   "semanticType": "identifier",
+   "bd": "Link in the evidence chain: a theft determination or supplier claim cites the readings, checks and deliveries it rests on by this reference, so every case can be audited."
+  },
+  {
+   "name": "site_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.site_id",
+   "sens": "internal",
+   "desc": "Tower site the event belongs to",
+   "example": "TWR-IE-00042",
+   "syn": "site code",
+   "semanticType": "identifier",
+   "bd": "Mastered tower site from Site Master, stable across portfolio acquisitions; strings a site's tank readings, checks and deliveries together, so repeated losses at one site stand out."
+  },
+  {
+   "name": "power_asset_id",
+   "type": "STRING",
+   "fk": "DP003.power_asset_id",
+   "sens": "internal",
+   "desc": "Generator or tank asset the event concerns",
+   "example": "PA-IE-00042-GEN1",
+   "syn": "asset id",
+   "semanticType": "identifier",
+   "bd": "Key into Power Inventory, whose tank capacity and generator rating validate level readings and expected burn; it keeps assets apart on sites with more than one generator."
+  },
+  {
+   "name": "event_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "desc": "Timestamp (UTC) of the fuel event",
+   "example": "2026-11-01T09:30:00Z",
+   "syn": "event time",
+   "bd": "Orders the evidence chain and sets the reconciliation window: drawdown, generator run time, alarms and deliveries are matched on time to tell theft from burn or refuelling."
+  },
+  {
+   "name": "event_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "desc": "Calendar date of the event; the streaming partition key",
+   "example": "2026-11-01",
+   "syn": "as of date",
+   "bd": "Business date for daily and monthly fuel totals, shrinkage reports and supplier variance; every query should bound it, since the ledger keeps every event rather than a current snapshot."
+  },
+  {
+   "name": "event_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "TANK_READING",
+    "CONSUMPTION_CHECK",
+    "THEFT_ALERT",
+    "REFUEL_DISPATCHED",
+    "DELIVERY_CONFIRMED",
+    "DELIVERY_VARIANCE"
+   ],
+   "desc": "Category of the fuel event: tank-sensor readings, reconciliation checks and theft alerts from the pipeline, and refuel dispatch, delivery confirmation and variance events from the dispatch system.",
+   "bd": "TANK_READING is a sensor level; CONSUMPTION_CHECK reconciles drawdown against metered burn; THEFT_ALERT flags unexplained loss above threshold; the delivery events track dispatch through verified drop with variance.",
+   "example": "CONSUMPTION_CHECK",
+   "syn": "fuel event kind"
+  },
+  {
+   "name": "tank_level_litres",
+   "type": "DECIMAL(10,2)",
+   "desc": "Measured tank level in litres at the event",
+   "example": "84.00",
+   "syn": "fuel level",
+   "bd": "Fuel on hand at the site, the stock dispatch plans refuels from and the before-and-after evidence for drawdown and deliveries; a point reading, so readings are compared, never summed."
+  },
+  {
+   "name": "tank_level_pct",
+   "type": "DECIMAL(5,2)",
+   "desc": "Tank level as a percent of usable capacity from DP003",
+   "example": "42.00",
+   "syn": "fill level",
+   "bd": "Fill level dispatch watches to plan refuels, and the quickest read of dry-out risk across sites with different tank sizes; a level, so it is compared or averaged, never summed."
+  },
+  {
+   "name": "expected_consumption_litres",
+   "type": "DECIMAL(10,3)",
+   "desc": "Diesel the generator should have burned in the reconciliation window, from metered kWh and the burn curve",
+   "example": "0.000",
+   "syn": "expected burn",
+   "bd": "The legitimate-burn baseline that drawdown is judged against; an error in the burn curve or the metered kWh makes honest sites look like theft, or hides real losses."
+  },
+  {
+   "name": "actual_drawdown_litres",
+   "type": "DECIMAL(10,3)",
+   "desc": "Observed tank drawdown in the reconciliation window in litres",
+   "example": "35.600",
+   "syn": "level drop",
+   "bd": "Fuel that physically left the tank, whatever the cause; set against expected burn and deliveries it yields the unexplained loss, and a drop with the generator off and no delivery is the theft pattern."
+  },
+  {
+   "name": "unexplained_loss_litres",
+   "type": "DECIMAL(10,3)",
+   "desc": "Drawdown not explained by metered burn, evaporation allowance or delivery movements",
+   "bd": "The litres the theft agent acts on: actual drawdown minus expected consumption minus tolerances. Persistent positives at one site are the theft signature.",
+   "example": "35.600",
+   "syn": "shrinkage; fuel loss"
+  },
+  {
+   "name": "generator_running_flag",
+   "type": "BOOLEAN",
+   "dim": true,
+   "desc": "Whether the generator was logged running during the reconciliation window",
+   "example": "false",
+   "syn": "genset on",
+   "bd": "Separates burn from loss: drawdown while the generator was logged off, with no delivery in the window, is what a theft determination requires; drawdown while it ran is checked against burn."
+  },
+  {
+   "name": "alert_severity",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "NONE",
+    "WATCH",
+    "ALERT",
+    "CRITICAL"
+   ],
+   "desc": "Severity the reconciliation engine assigned to the event",
+   "example": "CRITICAL",
+   "syn": "theft severity",
+   "bd": "Sets how urgently a site is handled: CRITICAL means theft or imminent dry-out and puts the site on the fuel-critical list; any response runs through the incident workflow, not this product."
+  },
+  {
+   "name": "dispatch_id",
+   "type": "STRING",
+   "desc": "Identifier of the refuel dispatch the event belongs to, for dispatch and delivery events",
+   "example": "RD-IE-20261101-118",
+   "syn": "delivery order",
+   "bd": "Traces each truckload from order to verified drop and any variance; sites with a critical alert and no dispatch yet are the refuel gaps operations must close first."
+  },
+  {
+   "name": "delivered_litres",
+   "type": "DECIMAL(10,2)",
+   "desc": "Litres confirmed delivered, from the verified delivery event",
+   "example": "110.00",
+   "syn": "drop volume",
+   "bd": "Fuel actually received at the site, the volume supplier invoices are checked against and the basis of fuel cost in site profitability; it also explains a rise in tank level."
+  },
+  {
+   "name": "delivery_variance_litres",
+   "type": "DECIMAL(10,2)",
+   "desc": "Difference between invoiced and tank-verified delivered litres; positive means paid-for fuel not received",
+   "example": "3.00",
+   "syn": "delivery shortfall",
+   "bd": "Supplier-side leakage, the basis for supplier claims and performance reviews; summed over DELIVERY_VARIANCE events it gives litres invoiced but never received, kept apart from on-site theft."
+  },
+  {
+   "name": "refuel_eta",
+   "type": "TIMESTAMP",
+   "desc": "Estimated arrival of the dispatched refuel truck",
+   "example": "2026-11-01T14:00:00Z",
+   "syn": "ETA",
+   "bd": "Set against the fuel left in the tank, it shows whether the truck will arrive before the site runs dry; a late ETA at a low-tank site is an outage in the making."
+  }
+ ],
+ "partition_by": [
+  "event_date"
+ ],
+ "measures": [
+  {
+   "name": "unexplained_loss_litres",
+   "agg": "sum",
+   "expr": "unexplained_loss_litres",
+   "desc": "Total unexplained fuel loss in litres over the selected events."
+  },
+  {
+   "name": "delivered_litres",
+   "agg": "sum",
+   "expr": "delivered_litres",
+   "desc": "Total verified delivered litres over the selected events."
+  },
+  {
+   "name": "delivery_variance_litres",
+   "agg": "sum",
+   "expr": "delivery_variance_litres",
+   "desc": "Total delivery variance in litres (invoiced minus verified) over the selected events."
+  },
+  {
+   "name": "event_count",
+   "agg": "count_distinct",
+   "expr": "fuel_event_id",
+   "desc": "Count of fuel events."
+  },
+  {
+   "name": "site_count",
+   "agg": "count_distinct",
+   "expr": "site_id",
+   "desc": "Count of distinct sites in the selected events."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "unexplained_fuel_loss_litres_total",
+   "measure": "unexplained_loss_litres",
+   "filter": "event_type = 'CONSUMPTION_CHECK'",
+   "desc": "Total unexplained fuel loss in litres from reconciliation checks; the shrinkage figure the theft programme is measured on."
+  },
+  {
+   "name": "theft_alert_count",
+   "measure": "event_count",
+   "filter": "event_type = 'THEFT_ALERT'",
+   "desc": "Number of theft alerts raised by the reconciliation engine."
+  },
+  {
+   "name": "delivery_variance_litres_total",
+   "measure": "delivery_variance_litres",
+   "filter": "event_type = 'DELIVERY_VARIANCE'",
+   "desc": "Total litres invoiced but not verified as delivered; supplier-side leakage."
+  },
+  {
+   "name": "sites_in_fuel_critical_count",
+   "measure": "site_count",
+   "filter": "alert_severity = 'CRITICAL'",
+   "desc": "Distinct sites currently carrying a critical fuel alert (theft or imminent dry-out)."
+  }
+ ],
+ "ai_instructions": "Event ledger, not a snapshot: filter by event_type before aggregating, and sum unexplained_loss_litres only over CONSUMPTION_CHECK events to avoid double counting its echo in THEFT_ALERT rows. A theft determination needs drawdown with generator_running_flag false and no delivery movement in the window; cite the fuel_event_id evidence chain when asserting one. Dispatch and security actions must go through the incident workflow, never directly from this product.",
+ "ai_questions": "Which sites show unexplained fuel loss above 20 litres today with the generator logged off? | Which sites had the largest delivery variance on verified deliveries this month? | Which critical fuel alerts have no refuel dispatch yet?",
+ "ai_synonyms": "Fuel Ledger; Diesel Reconciliation; Tank Monitoring; Refuel Dispatch",
+ "wide_reason": "One ledger for the four fuel event types (consumption check, theft alert, dispatch, delivery), so the fuel-theft agent reads and writes one table; delivery columns are null on other events."
+}

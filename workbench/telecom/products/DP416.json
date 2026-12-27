@@ -1,0 +1,315 @@
+{
+ "ref": "DP416",
+ "name": "Service Credit Ledger",
+ "layer": "silver",
+ "schema_name": "enterprise_iot",
+ "table": "service_credit_ledger",
+ "domain": "Enterprise and IoT Solutions",
+ "domain_code": "enterprise_iot",
+ "subdomain": "Service Levels and Credits",
+ "capability": "service credits due, claimed and applied against business SLA breaches",
+ "value_stream": "Customer",
+ "owner_team": "tc-enterprise",
+ "grain": "One row per service credit due, claimed or applied for an SLA breach on one service in one measurement period.",
+ "description": "One row per service credit due, claimed or applied for an SLA breach on one service in one measurement period, from the breach that triggers it to the invoice that carries it. Each row holds the credit due under the agreed credit bands and cap, the claim status and claim time, the credit approved, the invoice and amount actually applied, the variance between due and applied, and the leakage type. It is the one ledger of credits owed against credits given.",
+ "business_value": "Without one ledger of credits due against credits applied, service credits leak in both directions: customers are owed money they never receive, or are credited beyond the cap, and the business SLA exposure cannot be reported.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-assurance-analysts",
+  "billing-operations",
+  "service-delivery-managers",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum TMF657 Service Quality Management",
+  "TM Forum TMF678 Customer Bill Management"
+ ],
+ "upstream_systems": "Business SLA performance by period (DP410), SLA commitments (DP397), service inventory (DP197), service cases (DP496), applied charges and invoices (DP131, DP130)",
+ "taxonomy_lineage": "DP410, DP397, DP197, DP496, DP131, DP130, DP001 -> DP416 -> DP417; also read by DP535",
+ "derived": true,
+ "build_schedule": "0 5 * * *",
+ "build_desc": "Daily dbt model on Databricks that creates one credit line for each breach in DP410 with a credit due under DP397's bands, routes it to the billing account of the measured service (DP197), takes the claim from BILLING service cases on that service (DP496) where the objective needs one, matches the credit to ADJUSTMENT charges (DP131) on the invoice that carries it (DP130), then sets the variance and the leakage type.",
+ "sectors": [
+  "business",
+  "iot"
+ ],
+ "partition_by": [
+  "credit_period_end_date"
+ ],
+ "columns": [
+  {
+   "name": "service_credit_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "regex": "^SCR-[0-9]{10}$",
+   "desc": "Identifier of one service credit line, assigned when the SLA breach creates a credit due",
+   "bd": "Keeps each credit on its own line, so the due, claimed and applied amounts are reconciled credit by credit.",
+   "example": "SCR-0004127811",
+   "syn": "credit id; credit line key; service credit key",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "business_sla_measurement_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP410.business_sla_measurement_id",
+   "sens": "internal",
+   "desc": "SLA breach measurement that gives rise to the credit, from the Business SLA Performance by Period",
+   "bd": "Ties every credit to the measured breach that caused it, so a disputed credit can be proven against the measurement.",
+   "example": "BSM-000412877",
+   "syn": "measurement id; SLA breach id"
+  },
+  {
+   "name": "sla_objective_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP397.sla_objective_id",
+   "sens": "internal",
+   "desc": "Service level objective whose credit bands and cap set the credit, from the Business SLA Commitment Register",
+   "bd": "Names the commitment the credit was calculated under, so the bands and cap in the contract can be checked against the amount.",
+   "example": "SLA-0004127",
+   "syn": "objective id; SLA commitment id"
+  },
+  {
+   "name": "customer_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.customer_account_id",
+   "sens": "pii",
+   "desc": "Billing account the credit is due to, from the Customer Account Register",
+   "bd": "Says which bill the credit belongs on, the link from a breach to the customer's money.",
+   "example": "TEL-ACC-00081234",
+   "syn": "billing account; account id",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "credit_period_end_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Last day of the measurement period in which the breach was measured; the as-of date and the partition key",
+   "bd": "Dates each credit to the period it arose in, so credits are reported against the period of the breach and not the month they were paid.",
+   "example": "2026-11-30",
+   "syn": "period end date; credit period; as of date"
+  },
+  {
+   "name": "credit_due_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "desc": "Credit due in euro for the breach, as DP410 credit_due_eur: the band's percentage of the service's monthly recurring charge, after the objective's credit cap",
+   "bd": "The amount the customer is owed under the contract, the starting figure for measuring leakage.",
+   "example": "412.50",
+   "syn": "credit due; amount due; credit owed",
+   "range_msg": "Credit due must be zero or more"
+  },
+  {
+   "name": "credit_cap_applied_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the credit cap in the commitment reduced the credit due for the period",
+   "bd": "Shows where the contract cap cut the credit, which tests whether the cap is being applied as agreed.",
+   "example": "false",
+   "syn": "cap applied flag; capped credit flag"
+  },
+  {
+   "name": "claim_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NOT_REQUIRED",
+    "AWAITING_CLAIM",
+    "CLAIMED",
+    "APPROVED",
+    "REJECTED",
+    "EXPIRED"
+   ],
+   "desc": "Where the credit stands in the claim: not required because it is automatic, awaiting claim, claimed, approved, rejected, or expired after the claim window",
+   "bd": "Shows which credits the customer must still claim and which have been refused, so claim effort and disputes are managed.",
+   "example": "APPROVED",
+   "syn": "claim state; credit claim status"
+  },
+  {
+   "name": "claimed_at",
+   "type": "TIMESTAMP",
+   "req": false,
+   "sens": "internal",
+   "desc": "Time (UTC) the customer's claim was opened, from the BILLING service case on the service's subscription (DP496); null when no claim was required or made",
+   "bd": "Starts the clock for approval and tests whether the claim was made within the claim window.",
+   "example": "2026-12-03T09:14:00Z",
+   "syn": "claim time; claim received time"
+  },
+  {
+   "name": "approved_credit_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "desc": "Credit approved in euro: the credit due for an automatic credit or a claim resolved in the customer's favour, 0 for a rejected claim; null until decided",
+   "bd": "The amount the business has agreed to give, which the applied credit is checked against.",
+   "example": "412.50",
+   "syn": "approved credit; approved amount",
+   "range_msg": "Approved credit must be zero or more"
+  },
+  {
+   "name": "applied_invoice_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP130.invoice_id",
+   "sens": "internal",
+   "desc": "Invoice that carries the credit as a line, from the Invoice Register; null until applied",
+   "bd": "Proves the credit reached a bill, the evidence an auditor or a customer needs to see that the money was given.",
+   "example": "INV-2026-11-004482117",
+   "syn": "credit invoice; carrying invoice"
+  },
+  {
+   "name": "applied_credit_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "desc": "Credit in euro actually applied: ADJUSTMENT charges (DP131) matched to the credit on the carrying invoice, as a positive amount; null until applied",
+   "bd": "The money actually given to the customer, the figure the leakage of the ledger is measured against.",
+   "example": "412.50",
+   "syn": "applied credit; credit given",
+   "range_msg": "Applied credit must be zero or more"
+  },
+  {
+   "name": "applied_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Date the credit was applied on the carrying invoice; null until applied",
+   "bd": "Shows how long a due credit waited before it was given, which is how late credits are reported.",
+   "example": "2026-12-05",
+   "syn": "application date; credit applied date"
+  },
+  {
+   "name": "variance_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "Credit due minus credit applied, in euro; positive when the customer was under-credited, null until applied",
+   "bd": "The money left owing to the customer, or given beyond the due amount, the net leakage in either direction.",
+   "example": "0.00",
+   "syn": "credit variance; due less applied"
+  },
+  {
+   "name": "leakage_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "UNPAID_DUE",
+    "PAID_NOT_DUE",
+    "LATE",
+    "OVER_CAP",
+    "NONE"
+   ],
+   "desc": "Kind of leakage on the credit: due but not applied, applied but not due, applied late, applied beyond the cap, or none",
+   "bd": "Says what went wrong on each credit, so billing fixes and disputes go to the right team.",
+   "example": "NONE",
+   "syn": "leakage class; credit leakage category"
+  },
+  {
+   "name": "proactive_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the credit was applied without a customer claim, as the contract allows for automatic credits",
+   "bd": "Shows how many credits are given without the customer asking, which is the test of automatic credit processes.",
+   "example": "true",
+   "syn": "proactive credit flag; automatic credit flag"
+  }
+ ],
+ "measures": [
+  {
+   "name": "ledger_line_count",
+   "agg": "count_distinct",
+   "expr": "service_credit_id",
+   "desc": "Count of distinct service credit lines in the selected period."
+  },
+  {
+   "name": "credit_due_total_eur",
+   "agg": "sum",
+   "expr": "credit_due_eur",
+   "desc": "Sum of credit due in euro over the selected credit lines, before the cap."
+  },
+  {
+   "name": "applied_credit_total_eur",
+   "agg": "sum",
+   "expr": "applied_credit_eur",
+   "desc": "Sum of credit applied on invoices in euro over the selected credit lines."
+  },
+  {
+   "name": "variance_total_eur",
+   "agg": "sum",
+   "expr": "variance_eur",
+   "desc": "Sum of credit due minus credit applied in euro, the net leakage over the selected lines."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "applied_line_count",
+   "desc": "Credit lines that reached an invoice, the base of the credit application share.",
+   "type": "simple",
+   "measure": "ledger_line_count",
+   "filter": "applied_invoice_id IS NOT NULL"
+  },
+  {
+   "name": "applied_line_share",
+   "desc": "Share of credit lines applied on an invoice; the rest are still owed or were refused.",
+   "type": "ratio",
+   "numerator": "applied_line_count",
+   "denominator": "ledger_line_count"
+  },
+  {
+   "name": "leakage_line_count",
+   "desc": "Credit lines with any leakage type other than none, the workload of the revenue assurance review.",
+   "type": "simple",
+   "measure": "ledger_line_count",
+   "filter": "leakage_type <> 'NONE'"
+  },
+  {
+   "name": "leakage_variance_eur",
+   "desc": "Net euro left owing or over-given on lines with leakage, the amount at stake in credit reconciliation.",
+   "type": "simple",
+   "measure": "variance_total_eur",
+   "filter": "leakage_type <> 'NONE'"
+  }
+ ],
+ "ai_instructions": "One row per service credit line, updated in place as the claim and invoice move. A null applied_invoice_id means the credit is not yet on a bill. Count lines with count distinct service_credit_id; sum euro amounts, never a share. Customer account and billing detail is restricted to billing and revenue assurance staff; do not expose it to other readers.",
+ "ai_questions": "How much credit due on business SLA breaches in Q3 2026 was never applied to an invoice? | Which SLA objectives produced the most OVER_CAP leakage lines in 2026? | What share of credits in November 2026 were applied without a customer claim?",
+ "ai_synonyms": "Service Credit Register; SLA Credit Ledger; Credit Leakage Register",
+ "pii_readers": [
+  "billing-operations",
+  "revenue-assurance-analysts"
+ ],
+ "consumes": [
+  [
+   "DP197",
+   "Billing account and subscription of the measured service, which route the credit and match claims and invoice lines."
+  ],
+  [
+   "DP496",
+   "BILLING service cases on the service's subscription opened within the claim window, read as the customer's claim and its outcome."
+  ],
+  [
+   "DP131",
+   "ADJUSTMENT charges on the account's invoices, matched to each credit for the amount applied and the invoice that carried it."
+  ]
+ ]
+}

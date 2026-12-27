@@ -1,0 +1,311 @@
+{
+  "ref": "DP379",
+  "name": "Medical Equipment Risk and Replacement Priority",
+  "layer": "gold",
+  "schema_name": "workforce",
+  "table": "medical_equipment_risk_and_replacement_priority",
+  "domain": "Workforce, Equipment and Supply",
+  "domain_code": "workforce",
+  "subdomain": "Medical Equipment and Devices",
+  "capability": "ranking medical equipment for replacement from age, downtime, notices and test status",
+  "value_stream": "Staff and Equip Care Safely",
+  "owner_team": "hc-workforce-supply",
+  "grain": "One row per medical equipment asset per calendar month assessed (local calendar month), combining age, condition, downtime, safety notices and test status into a replacement priority.",
+  "description": "Monthly assessment of each medical equipment asset, one row per asset and month, combining its age, remaining support, downtime and corrective repairs over the last twelve months, preventive maintenance compliance, open field safety notices and overdue performance tests into a weighted replacement priority from 0 to 100. The score ranks assets for the capital replacement plan; it is a rule-based weighting, not a trained model, and each row keeps the parameters used to build it.",
+  "business_value": "Without a ranked replacement view, the capital plan replaces kit by age or by complaint, and a failing asset with open safety notices or an overdue test can stay in clinical use unseen.",
+  "criticality": "medium",
+  "classification": "internal",
+  "ai_tier": "open",
+  "retention": "P10Y",
+  "refresh": "monthly",
+  "consumers": [
+    "equipment-and-estates-teams",
+    "procurement-teams",
+    "finance-teams",
+    "ai-agents"
+  ],
+  "standards": [
+    "Regulation (EU) 2017/745 (Medical Devices Regulation, MDR)",
+    "ISO 55000:2024 and ISO 55001:2024 (asset management)"
+  ],
+  "upstream_systems": "Derived monthly on Databricks from the equipment asset register, the work order records of the maintenance system and the device safety notice register",
+  "taxonomy_lineage": "DP359, DP364, DP377 -> DP379",
+  "derived": true,
+  "build_schedule": "0 6 3 * *",
+  "build_desc": "Monthly dbt model on Databricks: one row per equipment asset in DP359 that is medical or radiological equipment, for each calendar month. It reads commissioned_date and end_of_support_date from DP359, current versions of EQUIPMENT work orders from DP364 completed in the twelve months to the assessment month for downtime, corrective and preventive maintenance counts, and DP377 notice action lines with asset_id set and status OPEN or IN_PROGRESS. It computes the weighted score from build parameters and writes one row per asset and month.",
+  "consumes": [
+    [
+      "DP359",
+      "Equipment asset register (current versions), read for commissioned and end-of-support dates and the asset status, per asset."
+    ],
+    [
+      "DP364",
+      "Equipment maintenance work orders, read for downtime, corrective jobs, preventive maintenance timeliness and overdue performance tests in the twelve months to the assessment month."
+    ],
+    [
+      "DP377",
+      "Product safety and supply notice action lines, read for open notices on each asset (lines with asset_id set)."
+    ]
+  ],
+  "unique": [
+    "equipment_assessment_id",
+    "asset_id",
+    "assessment_month"
+  ],
+  "partition_by": [
+    "assessment_month"
+  ],
+  "columns": [
+    {
+      "name": "equipment_assessment_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "pk": true,
+      "syn": "equipment assessment key; asset assessment id",
+      "desc": "Surrogate key built by the model as EQA- followed by the eight digits of asset_id and the assessment month as yyyymm, so a rebuilt month replaces its row.",
+      "bd": "The reference a reviewer quotes for one asset's assessment in one month; a correction rebuilds the same row rather than adding one.",
+      "example": "EQA-00412983-202612",
+      "regex": "^EQA-[0-9]{8}-[0-9]{6}$"
+    },
+    {
+      "name": "asset_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "fk": "DP359.asset_id",
+      "syn": "asset key; equipment asset id",
+      "desc": "Equipment asset in DP359 being assessed; only medical and radiological equipment assets are assessed, while estates and vehicles are excluded.",
+      "bd": "Which machine the replacement priority is about, so the capital plan names one asset rather than a model.",
+      "example": "AST-00412983",
+      "regex": "^AST-[0-9]{8}$"
+    },
+    {
+      "name": "assessment_month",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "tdim": true,
+      "granularity": "month",
+      "syn": "assessment month; month assessed",
+      "desc": "First day of the local calendar month assessed, as a date.",
+      "bd": "The month the priority is read for; the plan can be reproduced for any earlier month from the same inputs.",
+      "example": "2026-12-01"
+    },
+    {
+      "name": "asset_status",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "dim": true,
+      "enum": [
+        "AWAITING_ACCEPTANCE",
+        "IN_SERVICE",
+        "OUT_OF_SERVICE",
+        "QUARANTINED",
+        "DISPOSED"
+      ],
+      "syn": "asset state; in service status",
+      "desc": "Status of the asset in DP359 at the end of the assessment month.",
+      "bd": "Only assets in service carry clinical risk today; an asset out of service or disposed is listed for the record, not for replacement.",
+      "example": "IN_SERVICE"
+    },
+    {
+      "name": "asset_age_years",
+      "type": "DECIMAL(4,1)",
+      "req": true,
+      "sens": "internal",
+      "syn": "asset age; age at assessment",
+      "desc": "Years from commissioned_date in DP359 to the end of the assessment month, to one decimal place.",
+      "bd": "Older kit tends to fail more often and is harder to support, so age is the first input to a replacement case.",
+      "example": "11.8",
+      "range": ">= 0 AND <= 999.9",
+      "range_msg": "asset_age_years must be between 0 and 999.9"
+    },
+    {
+      "name": "years_to_end_of_support",
+      "type": "DECIMAL(4,1)",
+      "req": false,
+      "sens": "internal",
+      "syn": "support runway; years to end of support",
+      "desc": "Years from the end of the assessment month to end_of_support_date in DP359; negative when the manufacturer's support has already ended. Blank when no end date is held.",
+      "bd": "The support runway: once the maker stops fixing faults the risk rises, so this sets the replacement timing.",
+      "example": "0.5",
+      "range": ">= -99.9 AND <= 99.9",
+      "range_msg": "years_to_end_of_support must be between -99.9 and 99.9"
+    },
+    {
+      "name": "end_of_support_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "dim": true,
+      "syn": "support ended; unsupported asset",
+      "desc": "True when end_of_support_date in DP359 is on or before the end of the assessment month, so the manufacturer no longer supports the asset.",
+      "bd": "An unsupported device still in clinical use is a finding the equipment team must act on, so it weighs heavily in the score.",
+      "example": "false"
+    },
+    {
+      "name": "downtime_hours_12m",
+      "type": "DECIMAL(7,2)",
+      "req": true,
+      "sens": "internal",
+      "syn": "downtime last 12 months; hours out of use",
+      "desc": "Sum of downtime_hours on the current versions of COMPLETED EQUIPMENT work orders in DP364 completed in the twelve months to the end of the assessment month, for the asset.",
+      "bd": "Hours the asset was out of use, so it shows the clinical capacity lost to a failing machine.",
+      "example": "14.50",
+      "range": ">= 0",
+      "range_msg": "downtime_hours_12m must be zero or more"
+    },
+    {
+      "name": "ppm_compliance_pct_12m",
+      "type": "DECIMAL(5,2)",
+      "req": false,
+      "sens": "internal",
+      "syn": "preventive maintenance on time; PPM compliance",
+      "desc": "Percentage of PPM work orders in DP364 for the asset with a required_by_date in the twelve months to the assessment month that were completed on or before that date. Blank when none fell due.",
+      "bd": "A low share means the asset is not kept to its planned maintenance, a sign of neglect that raises replacement risk.",
+      "example": "78.50",
+      "range": ">= 0 AND <= 100",
+      "range_msg": "ppm_compliance_pct_12m must be between 0 and 100"
+    },
+    {
+      "name": "corrective_jobs_12m",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "syn": "breakdown repairs last 12 months; corrective jobs",
+      "desc": "Count of CORRECTIVE work orders on the asset in DP364 completed in the twelve months to the end of the assessment month.",
+      "bd": "Breakdown repairs in a year; repeated breakdowns are the clearest sign that an asset should be replaced.",
+      "example": "3",
+      "range": ">= 0",
+      "range_msg": "corrective_jobs_12m must be zero or more"
+    },
+    {
+      "name": "open_safety_notices",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "syn": "open field safety notices; open notices on asset",
+      "desc": "Count of DP377 notice action lines with asset_id set to the asset and notice_action_status OPEN or IN_PROGRESS at the end of the assessment month.",
+      "bd": "Open manufacturer safety notices on the asset; each is an action the team must finish before the asset is trusted.",
+      "example": "1",
+      "range": ">= 0",
+      "range_msg": "open_safety_notices must be zero or more"
+    },
+    {
+      "name": "performance_test_overdue_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "dim": true,
+      "syn": "overdue performance test; safety test overdue",
+      "desc": "True when a PERFORMANCE_TEST work order in DP364 for the asset is past its required_by_date at the end of the assessment month and is not completed.",
+      "bd": "An overdue performance or safety test is a compliance gap the equipment team must close before the next planned use.",
+      "example": "false"
+    },
+    {
+      "name": "replacement_priority_score",
+      "type": "DECIMAL(5,2)",
+      "req": true,
+      "sens": "internal",
+      "syn": "replacement priority; replacement score",
+      "desc": "Weighted rule-based score from 0 to 100 built from asset_age_years, downtime_hours_12m, corrective_jobs_12m, open_safety_notices, end_of_support_flag and performance_test_overdue_flag, with the weights held as build parameters on each row's build.",
+      "bd": "Ranks the assets for the capital plan, so the replacement order follows the rank rather than the age of the kit.",
+      "example": "72.40",
+      "range": ">= 0 AND <= 100",
+      "range_msg": "replacement_priority_score must be between 0 and 100"
+    },
+    {
+      "name": "recommended_replacement_year",
+      "type": "INTEGER",
+      "req": false,
+      "sens": "internal",
+      "syn": "replacement year; proposed replacement year",
+      "desc": "Financial year the build proposes for the asset's replacement, set by the replacement timing parameters from the score and the support runway. Blank when no replacement is proposed.",
+      "bd": "The year the capital plan should provide for the replacement, so the cost falls into the right budget cycle.",
+      "example": "2028",
+      "range": ">= 2000 AND <= 2100",
+      "range_msg": "recommended_replacement_year must be between 2000 and 2100"
+    }
+  ],
+  "measures": [
+    {
+      "name": "assessment_count",
+      "agg": "count_distinct",
+      "expr": "equipment_assessment_id",
+      "desc": "Asset assessments in the selected rows; count assets per month, never add scores."
+    },
+    {
+      "name": "downtime_hours_total",
+      "agg": "sum",
+      "expr": "downtime_hours_12m",
+      "desc": "Downtime hours across the selected assets in the same assessment month; twelve-month and month-end figures, so never added across months.",
+      "non_additive": true
+    },
+    {
+      "name": "corrective_job_total",
+      "agg": "sum",
+      "expr": "corrective_jobs_12m",
+      "desc": "Breakdown repairs across the selected assets in the same assessment month; twelve-month and month-end figures, so never added across months.",
+      "non_additive": true
+    },
+    {
+      "name": "open_safety_notice_total",
+      "agg": "sum",
+      "expr": "open_safety_notices",
+      "desc": "Open field safety notice lines across the selected assets in the same assessment month; twelve-month and month-end figures, so never added across months.",
+      "non_additive": true
+    },
+    {
+      "name": "replacement_priority_average",
+      "agg": "avg",
+      "expr": "replacement_priority_score",
+      "desc": "Average replacement priority across the selected assets; a score is averaged, never summed."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "end_of_support_asset_count",
+      "desc": "Assets with manufacturer support ended in the assessment month.",
+      "type": "simple",
+      "measure": "assessment_count",
+      "filter": "end_of_support_flag = true"
+    },
+    {
+      "name": "overdue_test_asset_count",
+      "desc": "Assets with an overdue performance test at the end of the assessment month.",
+      "type": "simple",
+      "measure": "assessment_count",
+      "filter": "performance_test_overdue_flag = true"
+    },
+    {
+      "name": "open_notice_asset_count",
+      "desc": "Assets with at least one open field safety notice in the assessment month.",
+      "type": "simple",
+      "measure": "assessment_count",
+      "filter": "open_safety_notices > 0"
+    },
+    {
+      "name": "unsupported_asset_share",
+      "desc": "Share of assessed assets whose manufacturer support has ended: a ratio of counts, never summed.",
+      "type": "ratio",
+      "numerator": "end_of_support_asset_count",
+      "denominator": "assessment_count"
+    }
+  ],
+  "extra_dq": [
+    {
+      "id": "eqa_key_and_grain",
+      "type": "accuracy",
+      "selector": "equipment_assessment_id,asset_id,assessment_month",
+      "threshold": 1.0,
+      "operator": ">=",
+      "severity": "error",
+      "description": "equipment_assessment_id equals EQA- followed by the digits of asset_id and assessment_month as yyyymm, and there is one row per asset and assessment month."
+    }
+  ],
+  "ai_instructions": "One row per asset and assessment month. Read the latest complete month for the current priority and rank assets by replacement_priority_score, never by summing scores. Downtime, corrective and notice counts are per asset and add across assets within one month only. Scores are rule-based, not model outputs, so quote the weighting from the build.",
+  "ai_questions": "Which medical equipment assets have manufacturer support ended in the latest assessed month? | What share of assessed medical equipment assets are unsupported in the latest assessed month? | How many assets have an overdue performance test or an open field safety notice in the latest assessed month?",
+  "ai_synonyms": "Medical Equipment Replacement Priority; Equipment Replacement Ranking; Medical Device Risk Score; Replacement Priority Register"
+}

@@ -1,0 +1,420 @@
+{
+ "ref": "DP067",
+ "name": "Ward Capacity and Flow Snapshot",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "ward_capacity_and_flow_snapshot",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Bed Management and Discharge",
+ "capability": "hourly ward bed state and flow position for the capacity command centre",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per ward per hourly snapshot time (snapshot_at, on the hour): beds available, occupied, closed, escalation and awaiting cleaning, waiting bed requests, elective arrivals due, expected and completed discharges, discharge-ready patients still in a bed and patients with NEWS2 of 5 or more; the natural key is location_id plus snapshot_at.",
+ "description": "Hourly position of every ward, critical care unit and virtual ward of the six hospitals: beds available, occupied, closed, opened for escalation and awaiting cleaning, waiting bed requests, elective arrivals due, expected and completed discharges, discharge-ready patients still in a bed and patients with NEWS2 of 5 or more. Built from bed events, ward stays, discharge readiness, observations, theatre lists and virtual ward stays, reconciled to the daily census; the command centre and discharge teams steer by it.",
+ "business_value": "Without one hourly ward picture site managers balance six hospitals by phone and spreadsheet, beds held by discharge-ready patients or awaiting cleaning go unseen, admissions wait in the emergency department and escalation comes hours late.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P5Y",
+ "refresh": "hourly",
+ "consumers": [
+  "bed-managers",
+  "capacity-planners",
+  "discharge-coordinators",
+  "nursing-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Location",
+  "HL7 FHIR R5 MeasureReport",
+  "Royal College of Physicians National Early Warning Score 2 (NEWS2)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, hourly)",
+ "taxonomy_lineage": "DP001, DP006, DP031, DP037, DP038, DP045, DP047, DP051, DP054, DP114 -> DP067 -> the capacity command centre",
+ "sectors": [
+  "hospitals",
+  "emergency",
+  "mental-health"
+ ],
+ "derived": true,
+ "build_schedule": "5 * * * *",
+ "build_desc": "Hourly dbt model on Databricks that takes each ward's state at the top of the hour from event times: bed category and virtual ward places from DP001, bed status and open requests from DP037, open ward stays from DP054, readiness and expected dates from DP038, the latest FINAL NEWS2 set per patient from DP114, today's theatre cases from DP031 and virtual ward stays from DP051. It rebuilds the last three hours so late events restate them, then freezes them.",
+ "consumes": [
+  [
+   "DP037",
+   "Bed status changes, escalation beds and open bed requests targeting each ward, with their source."
+  ],
+  [
+   "DP054",
+   "Ward and bed segments open at the snapshot time (who occupies a bed) and segments ended since midnight."
+  ],
+  [
+   "DP047",
+   "Inpatient stays, so a segment that ends with the patient leaving hospital counts as a discharge, not a ward move."
+  ],
+  [
+   "DP038",
+   "Latest expected discharge date and discharge-ready date of each patient on the ward."
+  ],
+  [
+   "DP114",
+   "Latest FINAL observation set on a NEWS2 scale for each patient on the ward within the scoring window."
+  ],
+  [
+   "DP031",
+   "Theatre cases on today's lists, so elective bed requests for cases cancelled today drop out of arrivals due."
+  ],
+  [
+   "DP051",
+   "Open virtual ward and hospital-at-home stays, which give virtual ward occupancy."
+  ],
+  [
+   "DP045",
+   "Daily ward census counts that the first snapshot after each census time is reconciled to."
+  ]
+ ],
+ "unique": [
+  "flow_snapshot_id",
+  "location_id",
+  "snapshot_at"
+ ],
+ "partition_by": [
+  "snapshot_at"
+ ],
+ "columns": [
+  {
+   "name": "flow_snapshot_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^FS-[0-9]{7}-[0-9]{10}$",
+   "desc": "Key of one ward's position at one snapshot hour: FS-, the seven digits of location_id and snapshot_at as yyyymmddhh (UTC), derived from the natural key",
+   "bd": "Gives each ward-hour one row, so a restated hour replaces its own row instead of adding a second bed count to the command centre picture.",
+   "example": "FS-0021450-2026112409",
+   "syn": "snapshot key; ward hour id"
+  },
+  {
+   "name": "snapshot_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "hour",
+   "sens": "internal",
+   "desc": "Time (UTC, on the hour) the ward position is taken at; 'today' and 'since midnight' counts use the hospital's local calendar day",
+   "bd": "Fixes which hour the picture describes; the latest snapshot is the position now, and comparing hours shows whether flow is keeping up with demand through the day.",
+   "example": "2026-11-24T09:00:00Z",
+   "syn": "snapshot time; as-of hour"
+  },
+  {
+   "name": "location_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the ward or unit (location_type WARD), critical care units and virtual wards registered as wards included, as DP045 counts it",
+   "bd": "The ward site managers move patients and staff between; the same key as the daily census, rosters and bed events, so a ward's hourly picture lines up with them.",
+   "example": "LOC-0021450",
+   "syn": "ward; unit; ward location"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital the ward belongs to, from the ward's DP001 version in force",
+   "bd": "The hospital whose site team owns the ward's capacity; occupancy, escalation and transfers between the six hospitals are balanced at this level.",
+   "example": "ORG-000147",
+   "syn": "hospital; site"
+  },
+  {
+   "name": "bed_category",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "GENERAL_AND_ACUTE",
+    "CRITICAL_CARE",
+    "MATERNITY",
+    "MENTAL_HEALTH",
+    "VIRTUAL_WARD"
+   ],
+   "desc": "Bed pool of the ward: DP001 bed_category of the ward's WARD row in the version valid at snapshot_at, the same five-value list; VIRTUAL_WARD for virtual ward and hospital-at-home wards",
+   "bd": "GENERAL_AND_ACUTE carries the headline occupancy; CRITICAL_CARE, MATERNITY and MENTAL_HEALTH run to their own thresholds; VIRTUAL_WARD places are never added to the physical bed base.",
+   "example": "GENERAL_AND_ACUTE",
+   "syn": "bed type; ward category"
+  },
+  {
+   "name": "beds_available",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Bed counts cannot be negative",
+   "desc": "Beds of the ward open for patients at snapshot_at, occupied or vacant, escalation beds included and closed beds excluded (DP037), as DP045 defines it; virtual ward: its BED place rows in DP001",
+   "bd": "The occupancy denominator: the beds the ward can staff and fill this hour; a falling count with steady demand is the first sign the site needs to escalate.",
+   "example": "28",
+   "syn": "open beds; staffed beds"
+  },
+  {
+   "name": "beds_occupied",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Bed counts cannot be negative",
+   "desc": "Beds with a patient at snapshot_at from DP054 segments open then, leave included, as DP045 defines it; virtual ward: patients with an open DP051 stay",
+   "bd": "Patients the ward holds now; with beds_available it gives occupancy, which the site compares with its safety level (85% is a common planning figure, a parameter).",
+   "example": "27",
+   "syn": "occupied beds; patients in beds"
+  },
+  {
+   "name": "beds_closed",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Bed counts cannot be negative",
+   "desc": "Beds of the ward's active bed base closed or blocked at snapshot_at for staffing, infection control, maintenance or estates (DP037 status), as DP045 defines it",
+   "bd": "Capacity lost this hour; closures for staffing go to the staffing huddle and infection closures to the infection prevention team, each with its own fix.",
+   "example": "2",
+   "syn": "closed beds; blocked beds"
+  },
+  {
+   "name": "escalation_beds_open",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Bed counts cannot be negative",
+   "desc": "Beds open at snapshot_at above the ward's baseline bed base (surge or escalation beds, DP037 ESCALATION_CAPACITY), counted inside beds_available, as DP045 defines it",
+   "bd": "Shows how far the ward is running above its funded base; escalation beds cost extra staff and should close first as pressure falls.",
+   "example": "1",
+   "syn": "surge beds; escalation beds"
+  },
+  {
+   "name": "beds_awaiting_cleaning",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Bed counts cannot be negative",
+   "desc": "Vacant beds counted in beds_available whose latest DP037 status at snapshot_at is HOUSEKEEPING (awaiting cleaning after a patient left)",
+   "bd": "Empty beds that cannot take the next patient yet; a queue of them while admissions wait sends housekeeping to that ward first.",
+   "example": "1",
+   "syn": "dirty beds; beds to clean"
+  },
+  {
+   "name": "pending_bed_requests",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Request counts cannot be negative",
+   "desc": "Open DP037 bed requests targeting the ward at snapshot_at (requested, not yet allocated or cancelled) from any source other than ELECTIVE; untargeted requests are not counted",
+   "bd": "Patients waiting for a bed on this ward: emergency admissions, step-downs and transfers; set against free and soon-free beds, it shows where to discharge or move first.",
+   "example": "4",
+   "syn": "bed requests waiting; patients awaiting a bed"
+  },
+  {
+   "name": "elective_admissions_due",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Admission counts cannot be negative",
+   "desc": "Open ELECTIVE DP037 bed requests targeting the ward for patients due today, less those whose theatre case on today's list (DP031) is cancelled",
+   "bd": "Planned arrivals the ward must keep beds for; when they outnumber likely free beds, operations are cancelled for want of a bed unless discharges move earlier.",
+   "example": "3",
+   "syn": "planned arrivals; elective admissions today"
+  },
+  {
+   "name": "expected_discharges_today",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Discharge counts cannot be negative",
+   "desc": "Patients on the ward at snapshot_at whose latest expected discharge date (DP038 expected_discharge_date) is today",
+   "bd": "Beds the ward expects to free today; tracked against discharges since midnight, it shows by mid-morning whether the day's discharges will come in time for admissions.",
+   "example": "5",
+   "syn": "expected discharges; planned discharges today"
+  },
+  {
+   "name": "discharges_since_midnight",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Discharge counts cannot be negative",
+   "desc": "Patients who left hospital from this ward between local midnight and snapshot_at: DP054 segments ended with the DP047 stay discharged, deaths included; ward moves excluded",
+   "bd": "Discharges done so far today; early discharges free beds for the day's admissions, so the count at midday is what discharge teams are held to.",
+   "example": "2",
+   "syn": "discharges today; completed discharges"
+  },
+  {
+   "name": "discharge_ready_patients",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Patient counts cannot be negative",
+   "desc": "Patients occupying a bed on the ward at snapshot_at whose latest DP038 discharge_ready_date is today or earlier and not withdrawn",
+   "bd": "Beds held by patients who no longer need them; the delayed discharge teams work these first, as each one blocks an admission waiting in the emergency department.",
+   "example": "6",
+   "syn": "medically ready patients; ready to go"
+  },
+  {
+   "name": "news2_5_or_more_patients",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Patient counts cannot be negative",
+   "desc": "Patients on the ward whose latest FINAL DP114 set on a NEWS2 scale (Scale 1 or 2), taken within the scoring window before snapshot_at, scored 5 or more",
+   "bd": "Patients needing urgent clinical review; a ward with several is not the place for the next admission, and nurse staffing or outreach is sent there first.",
+   "example": "2",
+   "syn": "NEWS2 5 plus; deteriorating patients"
+  }
+ ],
+ "measures": [
+  {
+   "name": "ward_count",
+   "agg": "count_distinct",
+   "expr": "location_id",
+   "desc": "Count of distinct wards in the selection."
+  },
+  {
+   "name": "available_beds_total",
+   "agg": "sum",
+   "expr": "beds_available",
+   "non_additive": true,
+   "desc": "Beds available across wards at one snapshot; a stock, never added across hours."
+  },
+  {
+   "name": "occupied_beds_total",
+   "agg": "sum",
+   "expr": "beds_occupied",
+   "non_additive": true,
+   "desc": "Occupied beds across wards at one snapshot; a stock, never added across hours."
+  },
+  {
+   "name": "closed_beds_total",
+   "agg": "sum",
+   "expr": "beds_closed",
+   "non_additive": true,
+   "desc": "Closed or blocked beds across wards at one snapshot."
+  },
+  {
+   "name": "escalation_beds_total",
+   "agg": "sum",
+   "expr": "escalation_beds_open",
+   "non_additive": true,
+   "desc": "Escalation beds open across wards at one snapshot."
+  },
+  {
+   "name": "beds_awaiting_cleaning_total",
+   "agg": "sum",
+   "expr": "beds_awaiting_cleaning",
+   "non_additive": true,
+   "desc": "Vacant beds awaiting cleaning across wards at one snapshot."
+  },
+  {
+   "name": "pending_bed_requests_total",
+   "agg": "sum",
+   "expr": "pending_bed_requests",
+   "non_additive": true,
+   "desc": "Open non-elective bed requests across wards at one snapshot."
+  },
+  {
+   "name": "discharge_ready_total",
+   "agg": "sum",
+   "expr": "discharge_ready_patients",
+   "non_additive": true,
+   "desc": "Discharge-ready patients still in a bed across wards at one snapshot."
+  },
+  {
+   "name": "expected_discharges_total",
+   "agg": "sum",
+   "expr": "expected_discharges_today",
+   "non_additive": true,
+   "desc": "Patients expected to leave today across wards, as at one snapshot."
+  },
+  {
+   "name": "discharges_since_midnight_total",
+   "agg": "sum",
+   "expr": "discharges_since_midnight",
+   "non_additive": true,
+   "desc": "Discharges since local midnight across wards, as at one snapshot; a running total, never added across hours."
+  },
+  {
+   "name": "news2_5_or_more_total",
+   "agg": "sum",
+   "expr": "news2_5_or_more_patients",
+   "non_additive": true,
+   "desc": "Patients with a latest NEWS2 of 5 or more across wards at one snapshot."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "ga_available_beds",
+   "type": "simple",
+   "measure": "available_beds_total",
+   "filter": "bed_category = 'GENERAL_AND_ACUTE'",
+   "desc": "General and acute beds available at the snapshot: the denominator of headline bed occupancy."
+  },
+  {
+   "name": "ga_occupied_beds",
+   "type": "simple",
+   "measure": "occupied_beds_total",
+   "filter": "bed_category = 'GENERAL_AND_ACUTE'",
+   "desc": "General and acute beds occupied at the snapshot: the numerator of headline bed occupancy."
+  },
+  {
+   "name": "ga_bed_occupancy",
+   "type": "ratio",
+   "numerator": "ga_occupied_beds",
+   "denominator": "ga_available_beds",
+   "desc": "General and acute bed occupancy at the snapshot, by hospital or across the system, compared with the occupancy safety level the site plans to."
+  },
+  {
+   "name": "discharge_ready_in_hospital_beds",
+   "type": "simple",
+   "measure": "discharge_ready_total",
+   "filter": "bed_category IN ('GENERAL_AND_ACUTE', 'CRITICAL_CARE', 'MATERNITY', 'MENTAL_HEALTH')",
+   "desc": "Patients ready to leave but still occupying a physical hospital bed at the snapshot: the capacity that delayed discharge work can release."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "ward_capacity_and_flow_snapshot_bed_counts_consistent",
+   "type": "accuracy",
+   "selector": "beds_available,beds_occupied,escalation_beds_open,beds_awaiting_cleaning",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "beds_occupied and escalation_beds_open never exceed beds_available, and beds_awaiting_cleaning never exceeds beds_available minus beds_occupied; otherwise occupancy runs above 100% or vacant beds are double counted."
+  },
+  {
+   "id": "ward_capacity_and_flow_snapshot_reconciles_to_census",
+   "type": "accuracy",
+   "selector": "location_id,snapshot_at,beds_available,beds_occupied",
+   "threshold": 0.98,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "On physical wards (bed_category not VIRTUAL_WARD) the first snapshot after each daily census time agrees with DP045 beds_available and beds_occupied for the same ward and census date within one bed; a larger gap means a late bed or ADT feed to restate."
+  }
+ ],
+ "ai_instructions": "One row per ward per hourly snapshot: read one snapshot_at (the latest for now) and never add beds or patients across hours; they are stocks, and since-midnight counts are running totals. Occupancy is sum(beds_occupied) over sum(beds_available), never an average; report general and acute apart from other categories. Counts describe wards: never join them to patient products to name anyone.",
+ "ai_questions": "What is general and acute bed occupancy at each hospital at the latest snapshot? | Which wards have discharge-ready patients in beds while bed requests are waiting for them at the latest snapshot? | How many patients with a NEWS2 score of 5 or more are on each hospital's wards at the latest snapshot?",
+ "ai_synonyms": "Bed State; Ward Flow Snapshot; Capacity Board; Hourly Bed Position; Site Capacity Picture"
+}

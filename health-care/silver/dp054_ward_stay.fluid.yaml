@@ -1,0 +1,1064 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP054 | Patient Access and Flow
+# Tier      : Domain -> layer: silver
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog hc_silver.access.ward_stay (Delta)
+# Lineage   : DP001, DP006, DP008, DP010, DP028, DP033, DP361 -> DP054 -> DP025, DP045, DP067, DP083, DP158, DP219, DP229, DP233; also read by DP166, DP312
+# Grain     : One row per segment of an inpatient, day-case or observation encounter spent in one ward and bed, from arrival to departure; a ward or bed move closes the segment and opens the next, and an open segment is a patient in that bed now.
+# Standards : HL7 FHIR R5 Encounter (location); HL7 FHIR R5 EncounterHistory; OMOP CDM v5.5 VISIT_DETAIL; HL7 v2 ADT
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.hc_access.ward_stay_v1
+name: Ward Stay
+description: 'Every period a patient spends in one ward and bed (FHIR Encounter.location, OMOP VISIT_DETAIL), conformed
+  from the hospitals'' ADT events: encounter, patient, hospital, ward and bed, order in the stay, arrival, departure
+  and hours, encounter class, ward and responsible specialty, attending consultant and an outlier flag. Re-derived
+  every 15 minutes for encounters with new events, so cancelled and back-entered moves correct history. Stays, the
+  ward census, flow snapshots, infection and costing products read it.'
+domain: Patient Access and Flow
+tags:
+- health-care
+- silver
+- domain-aggregated
+- access
+- class-restricted
+- hourly-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp054
+  taxonomy-domain: access
+  industry: health-care
+  layer: silver
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-patient-flow
+  business-value: Without one conformed segment per move, each PAS counts bed days, outliers and ward length of
+    stay its own way, census and infection rates lack a shared denominator, and the command centre cannot see who
+    is in which bed.
+  grain: One row per segment of an inpatient, day-case or observation encounter spent in one ward and bed, from
+    arrival to departure; a ward or bed move closes the segment and opens the next, and an open segment is a patient
+    in that bed now.
+  consumers: bed-managers, nursing-teams, infection-prevention-teams, capacity-planners, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Encounter (location); HL7 FHIR R5 EncounterHistory; OMOP CDM v5.5 VISIT_DETAIL; HL7 v2
+    ADT
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: hc-patient-flow
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-patient-flow'
+    oncall: hc-patient-flow-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Patient Access and Flow
+    subdomain: Encounters and Hospital Stays
+    businessCapability: conformed ward and bed segments of every hospital stay across the PAS
+    valueStream: Right Care, Right Time
+exposes:
+- exposeId: ward_stay
+  title: Ward Stay
+  description: 'Without one conformed segment per move, each PAS counts bed days, outliers and ward length of stay
+    its own way, census and infection rates lack a shared denominator, and the command centre cannot see who is
+    in which bed. Grain: One row per segment of an inpatient, day-case or observation encounter spent in one ward
+    and bed, from arrival to departure; a ward or bed move closes the segment and opens the next, and an open segment
+    is a patient in that bed now.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - silver
+  - domain-aggregated
+  - access
+  - class-restricted
+  - hourly-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: domain-aggregated
+    refresh-class: hourly
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_silver
+      schema: access
+      table: ward_stay
+      region: eu-central-1
+      partitionBy:
+      - start_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_silver
+  contract:
+    schema:
+    - name: ward_stay_id
+      type: STRING
+      required: true
+      description: Segment identifier minted by the build's key map from the encounter and the ADT event that opened
+        the segment, so re-deriving after a cancel keeps untouched segments' keys
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ward Stay ID
+      businessDefinition: Gives each ward and bed period one key that census rows, infection cases and cost lines
+        can cite, so a bed day is counted once however often the stay is rebuilt.
+      validationRules:
+      - type: regex
+        constraint: ^WS-[0-9]{12}$
+        message: Value must match pattern ^WS-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: WS-000418722031
+        synonyms: ward segment id; visit detail id
+    - name: encounter_id
+      type: STRING
+      required: true
+      description: Encounter Register (DP028) key of the inpatient, day-case or observation encounter the segment
+        belongs to (HL7 v2 PV1-19 visit number, through DP033)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Encounter ID
+      businessDefinition: Groups the segments of one stay, so DP047 counts ward moves and critical care time and
+        costing charges each ward's hours to the right stay.
+      validationRules:
+      - type: regex
+        constraint: ^EN-[0-9]{11}$
+        message: Value must match pattern ^EN-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: EN-20261030417
+        synonyms: inpatient encounter; visit number
+        references: bronze.hc_access.encounter_register_v1.encounter_id
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient, resolved to the surviving identity after merges
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Ties bed occupancy to a person for infection contact tracing and handover; personal, so
+        agents count segments and encounters, never named patients.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient number; EMPI id
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: organisation_id
+      type: STRING
+      required: true
+      description: Organisation Register (DP006) key of the hospital whose PAS recorded the stay (the DP033 sending
+        facility)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Organisation ID
+      businessDefinition: 'First cut of every bed count: the command centre balances the six hospitals on it, and
+        each hospital answers for its own outliers and moves.'
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      - dimension
+      labels:
+        example: ORG-000147
+        synonyms: hospital; site
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: ward_location_id
+      type: STRING
+      required: true
+      description: 'Care Location Register (DP001) key of the ward (location_type WARD) the patient is on: the WARD
+        ancestor of the DP033 to_location_id'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ward Location ID
+      businessDefinition: 'The unit of the census, staffing and infection rates; a place, not a clinical fact: agents
+        may count by ward with counts below 10 suppressed, and DP022 labels govern restricted-category rows.'
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-0021301
+        synonyms: ward; unit
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: bed_location_id
+      type: STRING
+      required: false
+      description: Care Location Register (DP001) key of the bed (location_type BED) the patient occupies; null
+        when placed on the ward without a bed, as on a trolley or chair
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Bed Location ID
+      businessDefinition: Shows which bed is taken now and who lay in it before, which bed boards and contact tracing
+        after an infection need; a bed move opens a new segment.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-0021457
+        synonyms: bed; bed space
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: sequence_number
+      type: INTEGER
+      required: true
+      description: Order of the segment within the encounter by start_at, 1 for the admitting ward and bed
+      sensitivity: internal
+      businessName: Sequence Number
+      businessDefinition: 'Tells the admitting ward from later moves: segments after the first are moves the patient
+        made, which DP045 and DP047 count as transfers and ward moves.'
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Segments are numbered from 1
+      labels:
+        example: '2'
+        synonyms: segment number; move order
+    - name: start_at
+      type: TIMESTAMP
+      required: true
+      description: 'Time (UTC) the patient arrived in the ward and bed: event_occurred_at of the opening ADT event,
+        never the time it was keyed'
+      sensitivity: internal
+      businessName: Start At
+      businessDefinition: 'Start of the patient''s time on the ward: occupancy at any moment, moves at night and
+        time to a specialty bed are measured from it.'
+      labels:
+        example: '2026-11-04T10:52:00Z'
+        synonyms: arrival time; segment start
+    - name: end_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) the patient left the ward or bed, from the next move, discharge or class change event;
+        null while open; a leave of absence does not end it
+      sensitivity: internal
+      businessName: End At
+      businessDefinition: An open segment is a patient in that bed now (leave included, as the bed is held); a closed
+        one gives the hours the ward and bed were used.
+      labels:
+        example: '2026-11-07T15:20:00Z'
+        synonyms: departure time; segment end
+    - name: start_date
+      type: DATE
+      required: true
+      description: Calendar date of start_at in the hospital's local time zone; the as-of date and the partition
+        key
+      sensitivity: internal
+      businessName: Start Date
+      businessDefinition: Day an arrival counts in for moves and ward admissions; occupancy on a date is read from
+        start_at and end_at overlapping it, as the midnight census in DP045 does.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-04'
+        synonyms: arrival date; segment date; as of date
+    - name: duration_hours
+      type: DECIMAL(9,2)
+      required: false
+      description: Hours from start_at to end_at, to two decimals; null while the segment is open
+      sensitivity: internal
+      businessName: Duration Hours
+      businessDefinition: 'Bed hours the ward and bed were used: summed per ward for occupied bed days and costing
+        and per stay for length of stay; never counted for an open segment.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A segment cannot last a negative time
+      labels:
+        example: '76.47'
+        synonyms: segment hours; bed hours
+    - name: encounter_class
+      type: STRING
+      required: true
+      description: 'FHIR Encounter.class of the encounter at segment start, from DP033 (HL7 v2 PV1-2): IMP inpatient,
+        SS short stay or day case, OBSENC observation'
+      sensitivity: internal
+      businessName: Encounter Class
+      businessDefinition: IMP inpatients fill overnight beds, SS day cases go home the same day and OBSENC patients
+        are observed before an admission decision; bed-day denominators choose which to count.
+      validationRules:
+      - type: enum
+        constraint: IMP,SS,OBSENC
+        message: 'Value must be one of: IMP, SS, OBSENC'
+      tags:
+      - dimension
+      labels:
+        example: IMP
+        synonyms: patient class; encounter class
+    - name: ward_specialty_id
+      type: STRING
+      required: false
+      description: Service and Specialty Hierarchy (DP008) key of the specialty the ward is designated for, in the
+        DP001 version valid at start_at
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Ward Specialty ID
+      businessDefinition: What the ward is staffed and equipped for; set beside the responsible specialty it shows
+        outliers, and on a patient's row it hints at the condition, so it is health data.
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: SPC-0300
+        synonyms: ward specialty; ward designation
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: responsible_specialty_id
+      type: STRING
+      required: false
+      description: Service and Specialty Hierarchy (DP008) key of the specialty responsible for the patient in the
+        segment, the latest HL7 v2 PV1-10 hospital service DP033 sent within it
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Responsible Specialty ID
+      businessDefinition: 'Who answers for the patient''s care on this ward: costing, consultant activity and outlier
+        reviews read it; it reveals the kind of care received, so it is health data.'
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: SPC-0110
+        synonyms: treating specialty; responsible specialty
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: attending_practitioner_id
+      type: STRING
+      required: false
+      description: Practitioner Register (DP361) key of the consultant attending the patient in the segment, the
+        latest HL7 v2 PV1-7 DP033 sent within it; null when the PAS sends none
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Attending Practitioner ID
+      businessDefinition: Names who was responsible for the patient on this ward, for outlier review, incident investigation
+        and care-relationship checks on record access (DP025); staff identity, never shown to agents.
+      validationRules:
+      - type: regex
+        constraint: ^PR-[0-9]{8}$
+        message: Value must match pattern ^PR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: PR-00031477
+        synonyms: attending clinician; consultant
+        references: bronze.hc_workforce.practitioner_register_v1.practitioner_id
+    - name: outlier_flag
+      type: BOOLEAN
+      required: true
+      description: True when ward_specialty_id and responsible_specialty_id roll up to different SPECIALTY rows
+        of DP008; false when they match or the ward has no designated specialty
+      sensitivity: internal
+      businessName: Outlier Flag
+      businessDefinition: 'Marks patients placed on another specialty''s ward because their own was full: outliers
+        stay longer, move more and are reviewed later, so bed managers bring them back first.'
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: outlier; boarder; sleep-out
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: ward_stay_key_unique
+        type: uniqueness
+        selector: ward_stay_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (ward_stay_id) must be unique per record.
+      - id: ward_stay_required_complete
+        type: completeness
+        selector: encounter_id,patient_id,organisation_id,ward_location_id,sequence_number,start_at,start_date,encounter_class,outlier_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: ward_stay_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT2H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT2H (hourly refresh class).
+      - id: ward_stay_ward_stay_id_valid
+        type: valid_values
+        selector: ward_stay_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^WS-[0-9]{12}$.
+      - id: ward_stay_encounter_id_valid
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EN-[0-9]{11}$.
+      - id: ward_stay_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: ward_stay_organisation_id_valid
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: ward_stay_ward_location_id_valid
+        type: valid_values
+        selector: ward_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: ward_stay_bed_location_id_valid
+        type: valid_values
+        selector: bed_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: ward_stay_encounter_class_valid
+        type: valid_values
+        selector: encounter_class
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: IMP, SS, OBSENC.'
+      - id: ward_stay_ward_specialty_id_valid
+        type: valid_values
+        selector: ward_specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: ward_stay_responsible_specialty_id_valid
+        type: valid_values
+        selector: responsible_specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: ward_stay_attending_practitioner_id_valid
+        type: valid_values
+        selector: attending_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PR-[0-9]{8}$.
+      - id: ward_stay_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: ward_stay_encounter_id_ref
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null encounter_id must exist in Encounter Register (DP028).
+      - id: ward_stay_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: ward_stay_organisation_id_ref
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null organisation_id must exist in Organisation Register (DP006).
+      - id: ward_stay_ward_location_id_ref
+        type: valid_values
+        selector: ward_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null ward_location_id must exist in Care Location Register (DP001).
+      - id: ward_stay_bed_location_id_ref
+        type: valid_values
+        selector: bed_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null bed_location_id must exist in Care Location Register (DP001).
+      - id: ward_stay_ward_specialty_id_ref
+        type: valid_values
+        selector: ward_specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null ward_specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      - id: ward_stay_responsible_specialty_id_ref
+        type: valid_values
+        selector: responsible_specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null responsible_specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      - id: ward_stay_attending_practitioner_id_ref
+        type: valid_values
+        selector: attending_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null attending_practitioner_id must exist in Practitioner Register (DP361).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-patient-flow
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT2H
+    dataLossSLO: RPO <= 2 hours
+    latencyP95: PT10S
+    completenessTarget: 0.99
+    errorBudget: 0.01
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-bed-managers
+      - group:hc-nursing-teams
+      - group:hc-infection-prevention-teams
+      - group:hc-capacity-planners
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-silver-access-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - ward_specialty_id
+        - responsible_specialty_id
+        - attending_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-capacity-planners
+        columns:
+        - patient_id
+        - ward_specialty_id
+        - responsible_specialty_id
+        - attending_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - ward_specialty_id
+        - responsible_specialty_id
+        - attending_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Conformed ward and bed segments of every hospital stay across the PAS within the Patient
+        Access and Flow domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: ward_stay_semantic_model
+    description: 'Business semantics of Ward Stay (DP054) for analysts, BI tools and AI agents. Grain: One row per
+      segment of an inpatient, day-case or observation encounter spent in one ward and bed, from arrival to departure;
+      a ward or bed move closes the segment and opens the next, and an open segment is a patient in that bed now.
+      Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: start_date
+    entities:
+    - name: ward_stay_id
+      type: primary
+      expr: ward_stay_id
+      description: Primary key. One row per segment of an inpatient, day-case or observation encounter spent in
+        one ward and bed, from arrival to departure; a ward or bed move closes the segment and opens the next, and
+        an open segment is a patient in that bed now.
+    - name: encounter_id
+      type: foreign
+      expr: encounter_id
+      description: References Encounter Register (DP028); joins to its primary entity of the same name. Encounter
+        Register (DP028) key of the inpatient, day-case or observation encounter the segment belongs to (HL7 v2
+        PV1-19 visit number, through DP033)
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient, resolved to the surviving identity after merges
+    - name: organisation_id
+      type: foreign
+      expr: organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the hospital whose PAS recorded the stay (the DP033 sending facility)
+    - name: ward_location_id
+      type: foreign
+      expr: ward_location_id
+      description: 'References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the ward (location_type WARD) the patient is on: the WARD ancestor of the
+        DP033 to_location_id'
+    - name: bed_location_id
+      type: foreign
+      expr: bed_location_id
+      description: References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the bed (location_type BED) the patient occupies; null when placed on the
+        ward without a bed, as on a trolley or chair
+    - name: ward_specialty_id
+      type: foreign
+      expr: ward_specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty the ward is designated for, in the DP001 version
+        valid at start_at
+    - name: responsible_specialty_id
+      type: foreign
+      expr: responsible_specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty responsible for the patient in the segment,
+        the latest HL7 v2 PV1-10 hospital service DP033 sent within it
+    - name: attending_practitioner_id
+      type: foreign
+      expr: attending_practitioner_id
+      description: References Practitioner Register (DP361); joins to its primary entity of the same name. Practitioner
+        Register (DP361) key of the consultant attending the patient in the segment, the latest HL7 v2 PV1-7 DP033
+        sent within it; null when the PAS sends none
+    dimensions:
+    - name: start_date
+      type: time
+      expr: start_date
+      description: Calendar date of start_at in the hospital's local time zone; the as-of date and the partition
+        key
+      typeParams:
+        timeGranularity: day
+    - name: encounter_class
+      type: categorical
+      expr: encounter_class
+      description: 'FHIR Encounter.class of the encounter at segment start, from DP033 (HL7 v2 PV1-2): IMP inpatient,
+        SS short stay or day case, OBSENC observation'
+    - name: outlier_flag
+      type: categorical
+      expr: outlier_flag
+      description: True when ward_specialty_id and responsible_specialty_id roll up to different SPECIALTY rows
+        of DP008; false when they match or the ward has no designated specialty
+    measures:
+    - name: ward_stay_count
+      description: Count of distinct ward and bed segments; one row per segment, so no version filter applies.
+      agg: count_distinct
+      expr: ward_stay_id
+      createMetric: false
+      aggTimeDimension: start_date
+    - name: stay_encounter_count
+      description: Count of distinct encounters with a segment in the filter; one stay has several segments, so
+        never add it across wards.
+      agg: count_distinct
+      expr: encounter_id
+      createMetric: false
+      aggTimeDimension: start_date
+    - name: bed_hours_total
+      description: Hours spent in the selected closed segments, the base of occupied bed days (divide by 24) and
+        ward costing.
+      agg: sum
+      expr: duration_hours
+      createMetric: false
+      aggTimeDimension: start_date
+    metrics:
+    - name: occupied_segment_count
+      description: 'Open segments at the last build: patients in a ward or bed now, patients on leave included,
+        per hospital and class.'
+      type: simple
+      measure: ward_stay_count
+      filter: end_at IS NULL
+      owner: hc-patient-flow
+    - name: outlier_occupied_count
+      description: 'Open segments of patients on another specialty''s ward: the outliers bed managers aim to bring
+        back now.'
+      type: simple
+      measure: ward_stay_count
+      filter: end_at IS NULL AND outlier_flag = true
+      owner: hc-patient-flow
+    - name: outlier_occupied_share
+      description: Share of occupied beds taken by outlier patients at the last build, read per hospital and encounter
+        class.
+      type: ratio
+      numerator: outlier_occupied_count
+      denominator: occupied_segment_count
+      owner: hc-patient-flow
+    - name: in_stay_move_count
+      description: 'Segments after the first of their encounter, dated by start_date: every move between wards or
+        beds patients made.'
+      type: simple
+      measure: ward_stay_count
+      filter: sequence_number > 1
+      owner: hc-patient-flow
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per segment of an inpatient, day-case or observation encounter spent in one ward and bed, from
+        arrival to departure; a ward or bed move closes the segment and opens the next, and an open segment is a
+        patient in that bed now.
+      ai-instructions: 'One row per ward and bed segment, re-derived every 15 minutes; end_at null means the patient
+        is in that bed now, leave included. Count segments for moves and encounters for stays; sum duration_hours
+        over closed segments only. Specialties, patient and consultant are denied: answer by hospital, ward, encounter
+        class, time and outlier flag, counts below 10 suppressed; never per patient.'
+      ai-example-questions: How many patients are in a bed right now on each ward, and how many of them are outliers?
+        | How many moves between wards or beds started between 22:00 and 07:00 last week at each hospital? | How
+        many bed hours did closed inpatient segments account for at each hospital in October 2026?
+      ai-synonyms: Ward Segments; Bed Stay Segments; Ward Movement History; Visit Detail; Encounter Location History
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT2H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.99
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp054_ward_stay.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+consumes:
+- productId: bronze.hc_access.adt_event_stream_v1
+  exposeId: adt_event_stream
+  versionConstraint: ^1.0.0
+  purpose: Admit, transfer, discharge, class change and leave events and their cancellations, with occurrence times,
+    locations, responsible specialty and attending clinician, which open and close each segment.
+  tags:
+  - derivation-input
+- productId: bronze.hc_reference.care_location_register_v1
+  exposeId: care_location_register
+  versionConstraint: ^1.0.0
+  purpose: The WARD ancestor of each bed and the ward's designated specialty in the version valid at arrival, for
+    ward_location_id, ward_specialty_id and the outlier flag.
+  tags:
+  - derivation-input
+- productId: bronze.hc_reference.service_and_specialty_hierarchy_v1
+  exposeId: service_and_specialty_hierarchy
+  versionConstraint: ^1.0.0
+  purpose: The specialty hierarchy, so the outlier flag compares ward and responsible specialty at SPECIALTY level,
+    not at service level.
+  tags:
+  - derivation-input
+- productId: bronze.hc_access.encounter_register_v1
+  exposeId: encounter_register
+  versionConstraint: ^1.0.0
+  purpose: Encounter status, so segments of cancelled or entered-in-error encounters are dropped and a discharged
+    encounter keeps no open segment.
+  tags:
+  - derivation-input
+- productId: bronze.hc_patient.master_patient_index_v1
+  exposeId: master_patient_index
+  versionConstraint: ^1.0.0
+  purpose: Column patient_id is a foreign key into DP010, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_reference.organisation_register_v1
+  exposeId: organisation_register
+  versionConstraint: ^1.0.0
+  purpose: Column organisation_id is a foreign key into DP006, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+- productId: bronze.hc_workforce.practitioner_register_v1
+  exposeId: practitioner_register
+  versionConstraint: ^1.0.0
+  purpose: Column attending_practitioner_id is a foreign key into DP361, so this product reads that port to resolve
+    and validate it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_patient.record_access_anomaly_alert_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_access.daily_ward_census_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.ward_capacity_and_flow_snapshot_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_emergency.ed_boarding_and_corridor_care_episodes_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_medicines.closed_loop_dose_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_medicines.medication_safety_indicators_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_quality.healthcare_associated_infection_cases_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_quality.clinical_quality_indicator_results_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_quality.restrictive_practice_ward_monthly_metrics_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_revenue.patient_level_cost_record_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.hc_access.adt_event_stream_v1
+    exposeId: adt_event_stream
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_reference.care_location_register_v1
+    exposeId: care_location_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_reference.service_and_specialty_hierarchy_v1
+    exposeId: service_and_specialty_hierarchy
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_access.encounter_register_v1
+    exposeId: encounter_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.hc_patient.master_patient_index_v1
+    exposeId: master_patient_index
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_reference.organisation_register_v1
+    exposeId: organisation_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.hc_workforce.practitioner_register_v1
+    exposeId: practitioner_register
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Databricks lakehouse (derived every 15 minutes from the ADT Event Stream of the hospitals'
+      PAS, joined to the encounter, location and specialty masters)
+    taxonomy-lineage: DP001, DP006, DP008, DP010, DP028, DP033, DP361 -> DP054 -> DP025, DP045, DP067, DP083, DP158,
+      DP219, DP229, DP233; also read by DP166, DP312
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-patient-flow
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/dp054_ward_stay.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/silver/dp054_ward_stay.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-bed-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-nursing-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-infection-prevention-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-capacity-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-silver-access-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: ward_stay
+    rules:
+    - id: ward_stay_segments_contiguous
+      type: accuracy
+      selector: encounter_id,sequence_number,start_at,end_at
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Within an encounter sequence_number runs 1 to n in start_at order, segments do not overlap and
+        each end_at equals the next segment's start_at; otherwise bed days double count or vanish between moves.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: encounter_id (STRING), start_at (TIMESTAMP),
+        end_at (TIMESTAMP)'
+    - id: ward_stay_single_open_segment
+      type: accuracy
+      selector: encounter_id,start_at,end_at,duration_hours
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: Each encounter has at most one open segment, and every closed one has duration_hours equal to
+        end_at minus start_at; otherwise a discharged patient still fills a bed in the census.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: encounter_id (STRING), start_at (TIMESTAMP),
+        end_at (TIMESTAMP)'

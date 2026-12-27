@@ -1,0 +1,776 @@
+# FLUID data product contract - Shipping and Logistics industry accelerator (schema v0.7.6)
+# Taxonomy  : DP222 | Customs and Trade Compliance
+# Tier      : Consumer/Agent -> layer: gold
+# Source    : Databricks lakehouse (derived) -> Databricks Unity Catalog sl_gold.customs_trade.customs_hold_rate_kpi (Delta)
+# Lineage   : DP179, DP204, DP205, DP399 -> DP222 (no reader yet; the customs-hold-reduction use case reads it)
+# Grain     : One row per commercial lane group per customs place (the UN/LOCODE of the office or border post) per calendar month, keyed on customs_kpi_id: accepted import declarations lodged and holds placed on goods entering the Union in the month, holds split by source; months are rebuilt daily until final
+# Standards : Regulation (EU) No 952/2013 (Union Customs Code); Implementing Regulation (EU) 2021/414 (ICS2 technical arrangements); UN/LOCODE
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: gold.sl_customs_trade.customs_hold_rate_kpi_v1
+name: Customs Hold Rate KPI
+description: 'Monthly hold rates on goods entering the Union per commercial lane group and customs place (UN/LOCODE):
+  accepted import declarations lodged, declarations held, and holds placed split by source (customs control, ICS2
+  referral, other border agency), with customs document holds and the hours to lift. Built from the Customs Hold
+  Register and the Customs Declaration Register under the Union Customs Code; customs and compliance use it as the
+  baseline that proves each hold-reduction fix.'
+domain: Customs and Trade Compliance
+tags:
+- shipping-logistics
+- gold
+- consumer-aligned
+- customs-trade
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+labels:
+  taxonomy-id: dp222
+  taxonomy-domain: customs_trade
+  industry: shipping-logistics
+  layer: gold
+  criticality: medium
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P2Y
+  owner-team: sl-customs
+  business-value: Without a measured rate per lane and place, the group cannot tell whether holds rise because volume
+    grew or because its own paperwork got worse, nor prove that a fix on one lane cut customs document holds, so
+    hold reduction stays anecdote.
+  grain: 'One row per commercial lane group per customs place (the UN/LOCODE of the office or border post) per calendar
+    month, keyed on customs_kpi_id: accepted import declarations lodged and holds placed on goods entering the Union
+    in the month, holds split by...'
+  consumers: customs-brokers, trade-compliance-officers, control-tower-analysts, executives, ai-agents
+  generated-by: industry-models
+  standards: Regulation (EU) No 952/2013 (Union Customs Code); Implementing Regulation (EU) 2021/414 (ICS2 technical
+    arrangements); UN/LOCODE
+  source-platform: databricks-lakehouse
+metadata:
+  layer: Gold
+  productType: CDP
+  owner:
+    team: sl-customs
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#sl-customs'
+    oncall: sl-customs-oncall
+  createdAt: '2026-12-07T00:00:00Z'
+  businessContext:
+    domain: Customs and Trade Compliance
+    subdomain: Holds, Transit and Temporary Storage
+    businessCapability: measuring entry hold rates by source per lane group, customs place and month
+    valueStream: Risk
+exposes:
+- exposeId: customs_hold_rate_kpi
+  title: Customs Hold Rate KPI
+  description: 'Without a measured rate per lane and place, the group cannot tell whether holds rise because volume
+    grew or because its own paperwork got worse, nor prove that a fix on one lane cut customs document holds, so
+    hold reduction stays anecdote. Grain: One row per commercial lane group per customs place (the UN/LOCODE of
+    the office or border post) per calendar month, keyed on customs_kpi_id: accepted import declarations lodged
+    and holds placed on goods entering the Union in the month, holds split by source; months are rebuilt daily until
+    final'
+  version: 1.0.0
+  kind: table
+  tags:
+  - shipping-logistics
+  - gold
+  - consumer-aligned
+  - customs-trade
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  labels:
+    sensitivity: confidential
+    retention: P2Y
+    data-category: consumer-aligned
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: sl_gold
+      schema: customs_trade
+      table: customs_hold_rate_kpi
+      region: eu-central-1
+      partitionBy:
+      - month_start
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: sl_gold
+  contract:
+    schema:
+    - name: customs_kpi_id
+      type: STRING
+      required: true
+      description: 'Group surrogate of one lane group, customs place and month row: CKP, the year and month, and
+        an eight-digit sequence; kept on rebuild by merging on the unique key'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Customs Kpi ID
+      businessDefinition: Reference a hold review or an action plan cites for one lane at one place in one month,
+        so the baseline a fix is measured against stays the same row.
+      validationRules:
+      - type: regex
+        constraint: ^CKP-[0-9]{6}-[0-9]{8}$
+        message: Value must match pattern ^CKP-[0-9]{6}-[0-9]{8}$
+      tags:
+      - primary-key
+      labels:
+        example: CKP-202611-00004127
+        synonyms: customs KPI row id; hold rate key
+    - name: month_start
+      type: DATE
+      required: true
+      description: First day of the calendar month (UTC) the declarations were lodged in (DP204 lodged_at) and the
+        holds placed in (DP205 hold_opened_at); the period and partition key
+      sensitivity: internal
+      businessName: Month Start
+      businessDefinition: Months are compared to see whether a fix on a lane or at a place held; a month still moves
+        daily until month_final_flag is true.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-01'
+        synonyms: hold month; reporting month; period
+    - name: lane_group_code
+      type: STRING
+      required: true
+      description: Commercial lane group the job's origin and destination (DP179, DP399 UN/LOCODE) map to in the
+        pricing team's mapping (DP245's name; no governed list yet); UNMAPPED with no job or no match
+      sensitivity: internal
+      businessName: Lane Group Code
+      businessDefinition: Reads hold rates on the lanes the group sells, so a lane with many document holds is fixed
+        with its origin offices and shippers; a large UNMAPPED row means the mapping needs extending.
+      tags:
+      - dimension
+      labels:
+        example: EU-ASIA-NORTH
+        synonyms: lane group; trade lane
+    - name: customs_place_unlocode
+      type: STRING
+      required: false
+      description: UN/LOCODE (DP399) of the customs office where the declarations were lodged and of the office
+        or post that placed the holds; null where the location has none, kept as its own row
+      sensitivity: none
+      businessName: Customs Place Unlocode
+      businessDefinition: The port, airport, border crossing or inland clearance place the rate belongs to, so the
+        offices and border posts of one port are read together and places compared.
+      validationRules:
+      - type: regex
+        constraint: ^[A-Z]{2}[A-Z2-9]{3}$
+        message: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$
+      tags:
+      - dimension
+      labels:
+        example: NLRTM
+        synonyms: customs place; port of entry; port
+    - name: import_declaration_count
+      type: INTEGER
+      required: true
+      description: Accepted import declarations (DP204 IMPORT, status ACCEPTED, UNDER_CONTROL or RELEASED) lodged
+        in the month at the place for jobs of the lane group
+      sensitivity: confidential
+      businessName: Import Declaration Count
+      businessDefinition: 'The volume holds are measured against: holds rising on flat volume is a quality problem,
+        on rising volume it may not be. The group''s brokerage volume, so confidential.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '2140'
+        synonyms: import declarations; declarations lodged; clearance volume
+    - name: held_declaration_count
+      type: INTEGER
+      required: true
+      description: Import declarations of the row with at least one DP205 hold of any source linked to them by customs_declaration_id
+      sensitivity: internal
+      businessName: Held Declaration Count
+      businessDefinition: The share of declarations held, the classic control rate, divides this by the declaration
+        count; it differs from the hold counts, which include holds placed before any declaration.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '96'
+        synonyms: held declarations; controlled declarations
+    - name: entry_hold_count
+      type: INTEGER
+      required: true
+      description: Holds (DP205) placed in the month at the place on goods of the lane group entering the Union,
+        any source; holds linked to an export or re-export declaration are left out
+      sensitivity: internal
+      businessName: Entry Hold Count
+      businessDefinition: Every hold the row's goods met at entry, the total the three source counts split; with
+        the declaration count it gives holds per 1,000 declarations.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '131'
+        synonyms: entry holds; holds placed; total holds
+    - name: customs_control_hold_count
+      type: INTEGER
+      required: true
+      description: 'Entry holds of the row placed by customs itself (DP205 hold_source_code CUSTOMS): document requests,
+        physical examinations, risk and security selections'
+      sensitivity: internal
+      businessName: Customs Control Hold Count
+      businessDefinition: Customs' own controls, where the group's declarations and documents are judged; the rate
+        the brokerage desks can move most by lodging complete, correct data.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '74'
+        synonyms: customs control holds; customs holds
+    - name: ics2_referral_hold_count
+      type: INTEGER
+      required: true
+      description: Entry holds of the row raised as ICS2 referrals (DP205 hold_source_code ICS2_REFERRAL), whatever
+        the risk-analysis outcome; the outcomes stay restricted in DP205
+      sensitivity: internal
+      businessName: Ics2 Referral Hold Count
+      businessDefinition: Holds that start from entry summary data before or at loading or arrival; a high rate
+        on a lane points at ENS filing quality (DP220), not at the import declaration.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '41'
+        synonyms: ICS2 referrals; ICS2 risk holds
+    - name: other_agency_hold_count
+      type: INTEGER
+      required: true
+      description: Entry holds of the row placed by a non-customs border agency (DP205 hold_source_code OTHER_BORDER_AGENCY),
+        such as a sanitary and phytosanitary border control post
+      sensitivity: internal
+      businessName: Other Agency Hold Count
+      businessDefinition: Holds the customs desk cannot lift alone; a high rate on a lane calls for earlier notifications
+        and certificates from shippers, not better declarations.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '16'
+        synonyms: border agency holds; other agency holds
+    - name: customs_document_hold_count
+      type: INTEGER
+      required: true
+      description: 'Customs control holds of the row with DP205 hold_reason_code DOCUMENT, where customs asked for
+        documents: the filter of DP205''s customs_import_hold_count'
+      sensitivity: internal
+      businessName: Customs Document Hold Count
+      businessDefinition: The holds the group's own paperwork can prevent, the lever of hold reduction; their share
+        of all entry holds is the own-document cause share the use case values.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '38'
+        synonyms: document holds; customs document requests
+    - name: closed_hold_count
+      type: INTEGER
+      required: true
+      description: Entry holds of the row lifted by the build time (DP205 hold_closed_at set); a hold still open
+        counts here only once lifted
+      sensitivity: internal
+      businessName: Closed Hold Count
+      businessDefinition: The base of the mean time to lift; read against entry_hold_count, a gap that stays open
+        late in a month's life means holds that drag on and build demurrage.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A count cannot be negative
+      labels:
+        example: '124'
+        synonyms: lifted holds; closed holds
+    - name: closed_hold_hours
+      type: DECIMAL(12,2)
+      required: true
+      description: Sum over the row's lifted holds of hold_closed_at minus hold_opened_at (DP205), in hours
+      sensitivity: internal
+      businessName: Closed Hold Hours
+      businessDefinition: Total time goods sat on hold; divided by closed_hold_count it gives the mean hours to
+        lift, the driver of desk effort and of box-days beyond free time.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: Hours on hold cannot be negative
+      labels:
+        example: '3906.50'
+        synonyms: hours on hold; hold hours; time to lift
+    - name: month_final_flag
+      type: BOOLEAN
+      required: true
+      description: True once the month has ended and every hold opened in it is lifted, or six months after the
+        month ended; false while figures can still move
+      sensitivity: none
+      businessName: Month Final Flag
+      businessDefinition: Only final months serve as baselines for a hold-reduction case; an open month is month-to-date
+        and is never ranked against final ones.
+      labels:
+        example: 'true'
+        synonyms: final month flag; month closed
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: customs_hold_rate_kpi_key_unique
+        type: uniqueness
+        selector: customs_kpi_id,lane_group_code,customs_place_unlocode,month_start
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (customs_kpi_id, lane_group_code, customs_place_unlocode, month_start) must be
+          unique per record.
+      - id: customs_hold_rate_kpi_required_complete
+        type: completeness
+        selector: month_start,lane_group_code,import_declaration_count,held_declaration_count,entry_hold_count,customs_control_hold_count,ics2_referral_hold_count,other_agency_hold_count,customs_document_hold_count,closed_hold_count,closed_hold_hours,month_final_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: customs_hold_rate_kpi_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: customs_hold_rate_kpi_customs_kpi_id_valid
+        type: valid_values
+        selector: customs_kpi_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CKP-[0-9]{6}-[0-9]{8}$.
+      - id: customs_hold_rate_kpi_customs_place_unlocode_valid
+        type: valid_values
+        selector: customs_place_unlocode
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[A-Z]{2}[A-Z2-9]{3}$.
+      - id: customs_hold_rate_kpi_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: customs_hold_rate_counts_nested
+        type: accuracy
+        selector: import_declaration_count,held_declaration_count,entry_hold_count,customs_control_hold_count,ics2_referral_hold_count,other_agency_hold_count,customs_document_hold_count,closed_hold_count
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: held_declaration_count <= import_declaration_count; the three source counts add up to entry_hold_count;
+          customs_document_hold_count <= customs_control_hold_count; closed_hold_count <= entry_hold_count. A breach
+          counts a hold or a declaration twice.
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: sl-customs
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:sl-customs-brokers
+      - group:sl-trade-compliance-officers
+      - group:sl-control-tower-analysts
+      - group:sl-executives
+      - group:sl-ai-agents
+      - group:sl-data-stewards
+      - group:sl-ai-agent-gateway
+      writers:
+      - group:sl-gold-customs_trade-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Measuring entry hold rates by source per lane group, customs place and month within the
+        Customs and Trade Compliance domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: customs_hold_rate_kpi_semantic_model
+    description: 'Business semantics of Customs Hold Rate KPI (DP222) for analysts, BI tools and AI agents. Grain:
+      One row per commercial lane group per customs place (the UN/LOCODE of the office or border post) per calendar
+      month, keyed on customs_kpi_id: accepted import declarations lodged and holds placed on goods entering the
+      Union in the month, holds split by source; months are rebuilt daily until final Exports to an Open Semantic
+      Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: month_start
+    entities:
+    - name: customs_kpi_id
+      type: primary
+      expr: customs_kpi_id
+      description: 'Primary key. One row per commercial lane group per customs place (the UN/LOCODE of the office
+        or border post) per calendar month, keyed on customs_kpi_id: accepted import declarations lodged and holds
+        placed on goods entering the Union in the month, holds split by source; months are rebuilt daily until final'
+    dimensions:
+    - name: month_start
+      type: time
+      expr: month_start
+      description: First day of the calendar month (UTC) the declarations were lodged in (DP204 lodged_at) and the
+        holds placed in (DP205 hold_opened_at); the period and partition key
+      typeParams:
+        timeGranularity: month
+    - name: lane_group_code
+      type: categorical
+      expr: lane_group_code
+      description: Commercial lane group the job's origin and destination (DP179, DP399 UN/LOCODE) map to in the
+        pricing team's mapping (DP245's name; no governed list yet); UNMAPPED with no job or no match
+    - name: customs_place_unlocode
+      type: categorical
+      expr: customs_place_unlocode
+      description: UN/LOCODE (DP399) of the customs office where the declarations were lodged and of the office
+        or post that placed the holds; null where the location has none, kept as its own row
+    measures:
+    - name: import_declarations
+      description: Accepted import declarations lodged; a flow, additive across lane groups, places and months.
+      agg: sum
+      expr: import_declaration_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: held_declarations
+      description: Import declarations with at least one hold linked to them.
+      agg: sum
+      expr: held_declaration_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: entry_holds
+      description: Holds placed on goods entering the Union, all sources.
+      agg: sum
+      expr: entry_hold_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: customs_control_holds
+      description: Holds placed by customs itself.
+      agg: sum
+      expr: customs_control_hold_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: ics2_referral_holds
+      description: Holds raised as ICS2 referrals.
+      agg: sum
+      expr: ics2_referral_hold_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: other_agency_holds
+      description: Holds placed by non-customs border agencies.
+      agg: sum
+      expr: other_agency_hold_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: customs_document_holds
+      description: Customs holds where customs asked for documents.
+      agg: sum
+      expr: customs_document_hold_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: closed_holds
+      description: Entry holds lifted by the build time, the base of the mean hours to lift.
+      agg: sum
+      expr: closed_hold_count
+      createMetric: false
+      aggTimeDimension: month_start
+    - name: hours_on_hold
+      description: Hours the lifted holds lasted, summed; divide by closed_holds for the mean, never average row
+        means.
+      agg: sum
+      expr: closed_hold_hours
+      createMetric: false
+      aggTimeDimension: month_start
+    metrics:
+    - name: customs_control_hold_rate
+      description: Customs control holds per accepted import declaration lodged at the same places and lanes (x
+        1,000 for the rate per 1,000 declarations); an exposure rate, not a share, never summed.
+      type: ratio
+      numerator: customs_control_holds
+      denominator: import_declarations
+      owner: sl-customs
+    - name: ics2_referral_hold_rate
+      description: ICS2 referral holds per accepted import declaration (x 1,000 per 1,000); referrals also fall
+        on goods the group does not declare, so read it per lane beside DP220.
+      type: ratio
+      numerator: ics2_referral_holds
+      denominator: import_declarations
+      owner: sl-customs
+    - name: other_agency_hold_rate
+      description: Holds by non-customs border agencies per accepted import declaration (x 1,000 per 1,000); an
+        exposure rate, never summed.
+      type: ratio
+      numerator: other_agency_holds
+      denominator: import_declarations
+      owner: sl-customs
+    - name: customs_document_hold_share
+      description: 'Share of entry holds that are customs document requests, the holds the group''s own paperwork
+        can prevent: the own-document cause share of hold reduction.'
+      type: ratio
+      numerator: customs_document_holds
+      denominator: entry_holds
+      owner: sl-customs
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: 'One row per commercial lane group per customs place (the UN/LOCODE of the office or border post) per
+        calendar month, keyed on customs_kpi_id: accepted import declarations lodged and holds placed on goods entering
+        the Union in the month, holds split by source; months are rebuilt daily until final'
+      ai-instructions: One row per lane group, customs place and month. Sum counts and hours across rows first,
+        then divide; never average or sum rates. Mean hours to lift = sum of closed_hold_hours / sum of closed_hold_count.
+        Hold rates are per accepted import declaration at the same place, exposure rates; held over import declarations
+        is the share held. Rows with month_final_flag false are provisional.
+      ai-example-questions: Which lane groups had the highest customs control hold rate per 1,000 import declarations
+        at NLRTM in November 2026? | What share of entry holds were customs document requests last month, by customs
+        place? | What was the mean time to lift a hold on the EU-ASIA-NORTH lane group over the last three final
+        months?
+      ai-synonyms: Hold Rate Scorecard; Customs Hold KPI; Entry Hold Rates; Border Hold Rate by Lane
+  lifecycle:
+    state: preview
+    retention: P2Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/dp222_customs_hold_rate_kpi.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/README.md
+consumes:
+- productId: silver.sl_customs_trade.customs_hold_register_v1
+  exposeId: customs_hold_register
+  versionConstraint: ^1.0.0
+  purpose: 'Holds on containers, units and consignments: source, reason, placing office or post, job, linked declaration,
+    placement and lift times; the base of every hold count and of the hours on hold.'
+  tags:
+  - derivation-input
+- productId: silver.sl_customs_trade.customs_declaration_register_v1
+  exposeId: customs_declaration_register
+  versionConstraint: ^1.0.0
+  purpose: 'Import declarations: direction, status, office of lodgement, job and lodgement time; the base of the
+    declaration counts, and the direction that keeps export holds out.'
+  tags:
+  - derivation-input
+- productId: bronze.sl_shipments_visibility.shipment_master_v1
+  exposeId: shipment_master
+  versionConstraint: ^1.0.0
+  purpose: Origin and destination of the job behind a declaration or hold, mapped to its commercial lane group.
+  tags:
+  - derivation-input
+- productId: bronze.sl_reference.location_register_v1
+  exposeId: location_register
+  versionConstraint: ^1.0.0
+  purpose: UN/LOCODE of the customs office or border post, the place of the row, and of the job's origin and destination
+    for the lane-group mapping.
+  tags:
+  - derivation-input
+lineage:
+  granularity: table_level
+  upstream:
+  - productId: silver.sl_customs_trade.customs_hold_register_v1
+    exposeId: customs_hold_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: silver.sl_customs_trade.customs_declaration_register_v1
+    exposeId: customs_declaration_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_shipments_visibility.shipment_master_v1
+    exposeId: shipment_master
+    relationship: aggregation
+    tags:
+    - derivation-input
+  - productId: bronze.sl_reference.location_register_v1
+    exposeId: location_register
+    relationship: aggregation
+    tags:
+    - derivation-input
+  labels:
+    upstream-systems: Databricks lakehouse (derived, daily dbt) from the Customs Hold Register (DP205) and the Customs
+      Declaration Register (DP204), with lanes from the Shipment Master (DP179) and places from the Location Register
+      (DP399)
+    taxonomy-lineage: DP179, DP204, DP205, DP399 -> DP222 (no reader yet; the customs-hold-reduction use case reads
+      it)
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - sl-customs
+    - sl-data-governance-council
+lifecycle:
+  state: preview
+  retention: P2Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/dp222_customs_hold_rate_kpi.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/shipping-logistics/gold/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/shipping-logistics/gold/dp222_customs_hold_rate_kpi.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-maritime-transport-customs-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:sl-customs-brokers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-trade-compliance-officers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-control-tower-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-executives
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:sl-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:sl-gold-customs_trade-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: customs_hold_rate_kpi
+    rules:
+    - id: customs_hold_rate_reconciles_to_register
+      type: accuracy
+      selector: month_start,entry_hold_count
+      threshold: 1.0
+      operator: '>='
+      severity: error
+      description: The sum of entry_hold_count per month equals the distinct DP205 customs_hold_id opened in that
+        month and not linked to an export or re-export declaration; a gap means holds fell outside every lane and
+        place row.
+      tags:
+      - reconciliation
+      notRunBecause: 'an accuracy bound over columns that are not numeric: month_start (DATE)'

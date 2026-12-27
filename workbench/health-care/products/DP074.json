@@ -1,0 +1,323 @@
+{
+ "ref": "DP074",
+ "name": "Emergency Call Log",
+ "layer": "bronze",
+ "schema_name": "emergency",
+ "table": "emergency_call_log",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Calls, Dispatch and Transport",
+ "capability": "emergency call answering, caller location and call-to-incident linkage",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per inbound call or emergency communication answered or abandoned at the ambulance dispatch centre (112-transferred, direct, eCall, health-professional line or 116117 transfer), emitted once when the call closes.",
+ "description": "Every inbound call or emergency communication answered or abandoned at the ambulance dispatch centre: 112 calls passed by a first-level answering point, direct, non-voice and eCall communications, the health professional line and 116117 transfers, with connect and answer times (T0, T1), answer wait and handling time, caller location method and accuracy, outcome, incident link, language and handler. Call triage and response performance products read it; recordings stay in the recording system.",
+ "business_value": "Without the call log, the minutes callers wait before anyone answers drop out of response times, duplicate calls inflate demand, abandoned callers go unchecked, and the caller-location and 116117 hand-off duties cannot be evidenced.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "ambulance-control",
+  "quality-and-safety-teams",
+  "workforce-planners",
+  "ai-governance",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "ambulance-control",
+  "quality-and-safety-teams"
+ ],
+ "standards": [
+  "Directive (EU) 2018/1972 (EECC) Article 109",
+  "Commission Delegated Regulation (EU) 2023/444",
+  "EN 15722:2020 eCall minimum set of data",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "topic": "health.cad.emergency-call.v1",
+ "acquisition_mode": "streaming",
+ "upstream_systems": "Dispatch-centre call-handling platform (telephony, caller location and recording) joined by the ambulance CAD call-taking module (call records over Redpanda)",
+ "taxonomy_lineage": "Call-handling platform and CAD -> DP074 -> DP075, DP088",
+ "sectors": [
+  "emergency"
+ ],
+ "columns": [
+  {
+   "name": "emergency_call_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EC-[0-9]{13}$",
+   "desc": "Call reference the dispatch centre mints for each inbound call or emergency communication: EC-, the UTC date of connect (YYYYMMDD) and a five-digit daily sequence; never reused",
+   "bd": "One key per call, so calls and incidents are counted apart: several calls about one event link to one incident, and triage records, AI logs and 116117 hand-offs cite the call they came from.",
+   "example": "EC-2026111800417",
+   "syn": "call reference; call id; inbound call"
+  },
+  {
+   "name": "ems_incident_id",
+   "type": "STRING",
+   "fk": "DP068.ems_incident_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EMS-[0-9]{10}$",
+   "desc": "Ambulance Incidents (DP068) key of the incident the call opened or was linked to; null when the call was abandoned, transferred out or closed with no incident",
+   "bd": "Ties the call's answer delay to the incident's response, and counts how many calls each event produced; duplicate calls on a road crash inflate call demand, not incidents.",
+   "example": "EMS-2026104412",
+   "syn": "CAD incident number; incident reference; job number"
+  },
+  {
+   "name": "call_channel",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "VOICE_EMERGENCY",
+    "NON_VOICE",
+    "ECALL",
+    "HCP_LINE",
+    "TRANSFER_116117",
+    "OTHER_EMERGENCY_SERVICE"
+   ],
+   "desc": "How the call arrived: voice call to 112 or the national emergency number, non-voice communication, vehicle eCall, health professional line, transfer from 116117, or a police or fire control",
+   "bd": "NON_VOICE: real-time text, SMS or total conversation for callers who cannot speak (EECC Art 109(5)); HCP_LINE: urgent requests from clinicians and hospitals. Answer standards differ by channel.",
+   "example": "VOICE_EMERGENCY",
+   "syn": "call route; call source; access channel"
+  },
+  {
+   "name": "psap_connect_ts",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "UTC time the call connected at the first-level public safety answering point that answered 112 and passed it on; null when the call came straight to the dispatch centre",
+   "bd": "Where 112 is answered elsewhere first, the caller's wait starts here, not at T0; the gap to call_connect_ts is the transfer delay that integrated 112 routing sets out to remove.",
+   "example": "2026-11-18T02:13:41Z",
+   "syn": "PSAP connect time; 112 answer point time"
+  },
+  {
+   "name": "call_connect_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the call first tried to connect to the dispatch centre switch (T0), from telephony; for a transferred call, the moment the transfer reached the switch",
+   "bd": "Start of the wait the answer standard measures and, for the first call, the incident's T0; a response clock that starts after T0 hides the minutes callers spend in the queue.",
+   "example": "2026-11-18T02:14:07Z",
+   "syn": "T0; call connect time; call start"
+  },
+  {
+   "name": "call_answer_ts",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "UTC time a call handler began communicating with the caller (T1), from telephony; null when the caller hung up before answer",
+   "bd": "When triage can begin; T1 minus T0 is the answer delay reported against the national standard, and rising answer delays show handler shortfalls before response times slip.",
+   "example": "2026-11-18T02:14:12Z",
+   "syn": "T1; call answer time; answered time"
+  },
+  {
+   "name": "answer_wait_seconds",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a wait in seconds is never negative",
+   "desc": "Whole seconds from call_connect_ts to call_answer_ts as the call-handling platform reports them; for an abandoned call, seconds until the caller hung up",
+   "bd": "The caller's wait: averaged or ranked (median, 90th centile) over answered calls; on abandoned calls it shows how long callers held before giving up. Never summed across calls.",
+   "example": "5",
+   "syn": "answer delay; time to answer; queue time"
+  },
+  {
+   "name": "call_handling_seconds",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a duration in seconds is never negative",
+   "desc": "Whole seconds from call_answer_ts to the end of the call, as the call-handling platform reports them; null for abandoned calls",
+   "bd": "Handler workload: summed by hour it gives the call-handling hours the centre's staffing is planned on; long calls in one category point to protocol or language difficulties.",
+   "example": "312",
+   "syn": "handling time; talk time; call duration"
+  },
+  {
+   "name": "call_outcome",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "INCIDENT_CREATED",
+    "LINKED_TO_EXISTING",
+    "TRANSFERRED_OUT",
+    "NO_INCIDENT",
+    "ABANDONED"
+   ],
+   "desc": "How the call ended: opened a new incident, linked to an existing incident, passed to another service, closed with no incident, or abandoned by the caller before answer",
+   "bd": "LINKED_TO_EXISTING: further calls on one event; TRANSFERRED_OUT: to 116117, police, fire or another centre; NO_INCIDENT: advice only, misdial, silent or hoax; ABANDONED: hung up before answer.",
+   "example": "INCIDENT_CREATED",
+   "syn": "call disposition; call result"
+  },
+  {
+   "name": "caller_location_method",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NETWORK_CELL",
+    "HANDSET_DERIVED",
+    "FIXED_LINE_ADDRESS",
+    "ECALL_MSD",
+    "CALLER_STATED"
+   ],
+   "desc": "Method behind the best caller location received: mobile network cell, handset-derived (such as Advanced Mobile Location), fixed-line address, eCall minimum set of data, or caller stated; null if none",
+   "bd": "EECC Art 109(6) requires network-based and, where available, handset-derived location without delay; calls located only by cell or by the caller's description are harder to find.",
+   "example": "HANDSET_DERIVED",
+   "syn": "location source; caller location type"
+  },
+  {
+   "name": "caller_location_accuracy_m",
+   "type": "DECIMAL(8,1)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "a location accuracy radius is never negative",
+   "desc": "Radius in metres of the caller location estimate as its source reports it; null for caller-stated or missing locations",
+   "bd": "Delegated Regulation (EU) 2023/444 sets requirements for the quality of caller location; wide radii lengthen the search for the patient, so accuracy is tracked by location method and network.",
+   "example": "18.5",
+   "syn": "location accuracy; uncertainty radius"
+  },
+  {
+   "name": "caller_number_hash",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "Keyed hash of the calling line identity computed by the call-handling platform; the clear number stays in telephony; null when the number is withheld or absent",
+   "bd": "Finds repeat and frequent callers and further calls about one event without exposing the number; still personal data (pseudonymised), never shown to agents.",
+   "example": "9f2c41d87a0be35e6c1d4f8a2b7e9031",
+   "syn": "caller hash; calling number token"
+  },
+  {
+   "name": "call_language_code",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "regex": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+   "desc": "BCP 47 tag of the language the call was conducted in, as the handler records it, including calls held through an interpreter service",
+   "bd": "Interpreter demand, time to coding and AI call-triage accuracy are monitored by language in aggregate, because arrest recognition can fall when caller and handler share no language.",
+   "example": "pl",
+   "syn": "call language; caller language"
+  },
+  {
+   "name": "call_handler_employee_id",
+   "type": "STRING",
+   "fk": "DP358.employee_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^EMP-[0-9]{7}$",
+   "desc": "Employee Register (DP358) key of the call handler who answered the call; null when the call was abandoned",
+   "bd": "Supports handler feedback, staffing and quality audit of answered calls; personal data about staff, read by control managers and clinical safety reviews, never by agents.",
+   "example": "EMP-0187342",
+   "syn": "call handler; call taker; emergency medical dispatcher"
+  },
+  {
+   "name": "recording_ref",
+   "type": "STRING",
+   "sens": "restricted",
+   "desc": "Pointer to the voice, text or video recording of the call in the recording system; the recording never leaves that system and every retrieval is logged",
+   "bd": "Lets clinical safety reviews, complaints and AI call-triage audits retrieve the exact call; recordings hold health data and the caller's voice, so the pointer is restricted.",
+   "example": "REC-7F3A9C21E4B8",
+   "syn": "recording reference; voice log pointer"
+  },
+  {
+   "name": "call_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Health system's local calendar day of call_connect_ts; the business date of the call and the partition key",
+   "bd": "Reporting day for call volumes, answer delays and abandoned calls, the same local day DP068 reports incidents by for their first call.",
+   "example": "2026-11-18",
+   "syn": "call day; date of call"
+  }
+ ],
+ "partition_by": [
+  "call_date"
+ ],
+ "measures": [
+  {
+   "name": "call_count",
+   "agg": "count_distinct",
+   "expr": "emergency_call_id",
+   "desc": "Count of distinct inbound calls and emergency communications, grouped by call_date, channel or outcome."
+  },
+  {
+   "name": "mean_answer_wait_seconds",
+   "agg": "avg",
+   "expr": "answer_wait_seconds",
+   "desc": "Mean seconds from T0 to T1; read over answered calls only (call_answer_ts IS NOT NULL), never summed."
+  },
+  {
+   "name": "median_answer_wait_seconds",
+   "agg": "median",
+   "expr": "answer_wait_seconds",
+   "desc": "Median seconds from T0 to T1 over the calls in the filter; read over answered calls only."
+  },
+  {
+   "name": "total_call_handling_seconds",
+   "agg": "sum",
+   "expr": "call_handling_seconds",
+   "desc": "Sum of seconds handlers spent on answered calls; the call-handling workload by hour, day or channel."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "abandoned_call_count",
+   "type": "simple",
+   "measure": "call_count",
+   "filter": "call_outcome = 'ABANDONED'",
+   "desc": "Calls where the caller hung up before a handler answered; each needs a call-back check, and a rise is the first sign the centre is short of handlers."
+  },
+  {
+   "name": "abandoned_call_share",
+   "type": "ratio",
+   "numerator": "abandoned_call_count",
+   "denominator": "call_count",
+   "desc": "Share of inbound calls abandoned before answer, by channel, hour and day; read beside the mean answer wait."
+  },
+  {
+   "name": "emergency_answer_wait_mean",
+   "type": "simple",
+   "measure": "mean_answer_wait_seconds",
+   "filter": "call_answer_ts IS NOT NULL AND call_channel IN ('VOICE_EMERGENCY', 'NON_VOICE', 'ECALL')",
+   "desc": "Mean answer wait for answered emergency-number calls, eCalls and non-voice communications; the call-answer indicator reported against the national standard."
+  },
+  {
+   "name": "transfer_116117_call_count",
+   "type": "simple",
+   "measure": "call_count",
+   "filter": "call_channel = 'TRANSFER_116117'",
+   "desc": "Calls passed to the dispatch centre by the 116117 non-emergency on-call service; with their outcomes they show how the two services share urgent demand."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "emergency_call_time_order",
+   "type": "accuracy",
+   "selector": "psap_connect_ts,call_connect_ts,call_answer_ts,answer_wait_seconds",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Wherever set, psap_connect_ts <= call_connect_ts <= call_answer_ts, and on answered calls answer_wait_seconds is within one second of call_answer_ts minus call_connect_ts; otherwise answer delays and T0 are wrong."
+  },
+  {
+   "id": "emergency_call_outcome_consistency",
+   "type": "accuracy",
+   "selector": "call_outcome,call_answer_ts,ems_incident_id,call_handler_employee_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "ABANDONED calls carry no call_answer_ts, handler or incident; every other call carries call_answer_ts; INCIDENT_CREATED and LINKED_TO_EXISTING calls carry ems_incident_id and the others do not."
+  }
+ ],
+ "ai_instructions": "One row per inbound call. Count calls with call_count and incidents with count_distinct ems_incident_id: several calls can share one incident. Average or take the median of answer_wait_seconds over answered calls only; never sum it. Caller hash and handler id are personal and denied, recording_ref is restricted: answer with counts and waits by channel, outcome, location method and language.",
+ "ai_questions": "What was the mean answer wait for answered emergency-number calls in each hour of 18 November 2026? | What share of calls to the dispatch centre were abandoned before answer in October 2026, by call channel? | How many calls were transferred from the 116117 service in October 2026, and how many of them opened an incident?",
+ "ai_synonyms": "Emergency Call Records; 112 Call Log; Dispatch Centre Calls; Call Handling Log"
+}

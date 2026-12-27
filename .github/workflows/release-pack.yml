@@ -1,0 +1,75 @@
+name: release-pack
+
+# Tag a pack release (for example `pack-financial-services-1.0.0`) to publish its index, signed.
+# Consumers (the Command Center, or any CI) read pack-index.json, verify the signature and the per-pack digest,
+# and pin the tag. Packs are data: nothing in them is executed. How to verify the signature: SECURITY.md.
+#
+# Two jobs. `gate` runs this repository's code (checks and tests) with a read-only token and no signing identity.
+# `publish` has write access and the OIDC identity but runs none of the repository's code: it signs and uploads the
+# one file the gate produced the same way every time. Only a tag whose commit is on main is released.
+
+on:
+  push:
+    tags: ["pack-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Gate (read-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag commit must be on main
+        run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main. Tag a commit that is on main."
+            exit 1
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install --require-hashes -r requirements/ci.txt
+      - name: Gate
+        run: |
+          python tools/check_packs.py
+          python tools/build_index.py --check
+          python -m pytest tests -q
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pack-index
+          path: pack-index.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Sign and publish
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the GitHub release
+      id-token: write # keyless signing (Sigstore)
+    steps:
+      # The signed file is the gate's pack-index.json for this tag's commit, not a checkout: no repository code runs here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pack-index
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.1"
+      - name: Sign the index
+        run: cosign sign-blob --yes --bundle pack-index.json.sigstore.json pack-index.json
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" pack-index.json pack-index.json.sigstore.json --verify-tag --generate-notes

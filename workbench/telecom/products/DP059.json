@@ -1,0 +1,308 @@
+{
+ "ref": "DP059",
+ "name": "Dealer Commission Ledger",
+ "layer": "silver",
+ "schema_name": "sales_orders",
+ "table": "dealer_commission_ledger",
+ "domain": "Sales, Channels and Orders",
+ "domain_code": "sales_orders",
+ "subdomain": "Channels, Dealers and Commissions",
+ "capability": "paying and clawing back dealer commissions line by line",
+ "value_stream": "Market and sales",
+ "owner_team": "tc-sales",
+ "grain": "One row per commission or clawback line: one qualifying sales event or reversal for one dealer under one commission rule, with its calculation, validation and payment status.",
+ "description": "Ledger of every commission a dealer or channel earns and every clawback that reverses one, one row per line: the rule applied, the dealer paid, the sale or cancellation behind it, the subscription sold, the amount in EUR (negative for a clawback), the reason, the validation and payment status, and any linked fraud case. Built nightly from commission rules, orders, cancellations, unpaid bills and port-outs, so each settlement month can be rebuilt. It is the basis for dealer payment runs and fraud tests.",
+ "business_value": "Without a line-level ledger tied to orders and unpaid bills, dealers are paid on sales that were withdrawn or never billed, clawbacks are missed, and commission cost cannot be reconciled to the general ledger.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "revenue-assurance-analysts",
+  "fraud-analysts",
+  "sales-operations",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "revenue-assurance-analysts",
+  "fraud-analysts"
+ ],
+ "standards": [
+  "TM Forum TMF622 Product Ordering",
+  "TM Forum TMF678 Customer Bill"
+ ],
+ "upstream_systems": "Commission administration rules, and order, cancellation, billing and porting records (dbt on Databricks)",
+ "taxonomy_lineage": "Commission administration and order systems -> DP048, DP049, DP050, DP052, DP055, DP066, DP075, DP130, DP169 -> DP059 -> DP062; also read by DP063, DP152, DP194, DP514",
+ "sectors": [
+  "consumer-mobile",
+  "consumer-fixed",
+  "business"
+ ],
+ "derived": true,
+ "build_schedule": "30 3 * * *",
+ "build_desc": "Daily dbt model on Databricks that builds each commission line from the rule in force on the event date: earned lines from completed order items in DP052 and DP048, clawback lines from withdrawals and cancellations in DP050, non-payment lines from unpaid invoices in DP130 and port-out lines from completed port requests in DP075. It checks each line against the dealer's channel status and holds any line that fails.",
+ "consumes": [
+  [
+   "DP048",
+   "Order completion and capture dates that set the qualifying date of an earned line"
+  ],
+  [
+   "DP075",
+   "Completed number port-out requests that raise a PORT_OUT clawback line"
+  ],
+  [
+   "DP130",
+   "Open balance and due date of each invoice: a bill unpaid past its due date raises a NON_PAYMENT clawback line"
+  ]
+ ],
+ "partition_by": [
+  "event_date"
+ ],
+ "columns": [
+  {
+   "name": "commission_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CLN-[0-9]{8}-[0-9]{7}$",
+   "desc": "Surrogate key of one commission or clawback line, built from the line's event date and a daily sequence; never reused",
+   "bd": "Gives each payment and reversal its own identity, so a line paid and later clawed back is two lines that can be matched, not one edited figure.",
+   "example": "CLN-20261130-0004821",
+   "syn": "commission line id; ledger line key; line number"
+  },
+  {
+   "name": "commission_rule_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP049.commission_rule_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CRL-[0-9]{7}$",
+   "desc": "Dealer Commission Plan (DP049) key of the rule version applied to the line",
+   "bd": "Lets finance recompute any line from the terms in force on its date, which is what a dealer dispute or an audit asks for.",
+   "example": "CRL-0004127",
+   "syn": "rule applied; commission rule; rule key"
+  },
+  {
+   "name": "sales_channel_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP055.sales_channel_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CH-[A-Z0-9]{3}-[0-9]{5}$",
+   "desc": "Sales Channel and Dealer Register (DP055) key of the dealer or outlet paid, as its channel record stood on the event date",
+   "bd": "Says who is paid, so over-payment is tested per dealer and a dealer's clawbacks are not netted against another dealer's commission.",
+   "example": "CH-DLR-00031",
+   "syn": "dealer paid; paid channel; dealer organisation"
+  },
+  {
+   "name": "product_order_item_id",
+   "type": "STRING",
+   "fk": "DP052.product_order_item_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PORD-[0-9]{8}-[0-9]{7}-[0-9]{2}$",
+   "desc": "Product Order Line (DP052) key of the sale an earned line pays for; null for clawback lines that reverse no sale line",
+   "bd": "Ties each payment to the product sold, so commission on a line later cancelled is recognised as a reversal.",
+   "example": "PORD-20261201-0004821-01",
+   "syn": "sale line; order item; sold item"
+  },
+  {
+   "name": "order_cancellation_id",
+   "type": "STRING",
+   "fk": "DP050.order_cancellation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^OCN-[0-9]{4}-[0-9]{7}$",
+   "desc": "Order Cancellation and Withdrawal (DP050) key of the request that caused a clawback line; null for earned lines",
+   "bd": "Shows which cancellation or withdrawal reversed the commission, so each clawback can be matched to the request the customer made.",
+   "example": "OCN-2026-0004412",
+   "syn": "cancellation reference; withdrawal reference; reversal cause"
+  },
+  {
+   "name": "subscription_id",
+   "type": "STRING",
+   "fk": "DP066.subscription_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^SUB-[0-9]{10}$",
+   "desc": "Subscription Register (DP066) key of the line sold or disconnected; personal data on a consumer line, null where no subscription applies",
+   "bd": "Ties commission to the line that earned it, so a line that disconnects early is clawed back and an early disconnection is seen across all dealers.",
+   "example": "SUB-0004823117",
+   "syn": "line sold; subscription; sold line"
+  },
+  {
+   "name": "line_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "EARN",
+    "CLAWBACK",
+    "ADJUSTMENT",
+    "BONUS"
+   ],
+   "desc": "Kind of line: EARN, CLAWBACK, ADJUSTMENT or BONUS",
+   "bd": "Separates what is owed from what is recovered and corrected, so a clawback that is missing or double is visible at once.",
+   "example": "EARN",
+   "syn": "entry type; ledger line type"
+  },
+  {
+   "name": "event_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date of the qualifying sale or the reversal the line records",
+   "bd": "Dates the commission to the sale or reversal, so the line lands in the period in which the operator earned or recovered it.",
+   "example": "2026-11-30",
+   "syn": "qualifying date; reversal date; line date"
+  },
+  {
+   "name": "amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Amount of the line in EUR, positive for earnings and negative for clawbacks, before any later payment status change",
+   "bd": "The money the operator owes the dealer or recovers from it; summed by settlement month it is the commission cost in the general ledger.",
+   "example": "45.00",
+   "syn": "line amount; commission amount; signed amount"
+  },
+  {
+   "name": "clawback_reason",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "WITHDRAWAL",
+    "EARLY_DISCONNECTION",
+    "NON_PAYMENT",
+    "FRAUD_CONFIRMED",
+    "PORT_OUT",
+    "DUPLICATE"
+   ],
+   "desc": "Reason a clawback line reverses commission: WITHDRAWAL, EARLY_DISCONNECTION, NON_PAYMENT, FRAUD_CONFIRMED, PORT_OUT or DUPLICATE; null on earned lines",
+   "bd": "Says why money is recovered, which decides whether the dealer is at fault or the customer simply left.",
+   "example": "WITHDRAWAL",
+   "syn": "clawback cause; reversal reason"
+  },
+  {
+   "name": "validation_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "VALID",
+    "HELD_FOR_REVIEW",
+    "REJECTED"
+   ],
+   "desc": "Result of the checks on the line: VALID, HELD_FOR_REVIEW or REJECTED",
+   "bd": "Keeps a suspicious or unsupported payment out of the payment run until a person has cleared it.",
+   "example": "VALID",
+   "syn": "check status; line status"
+  },
+  {
+   "name": "hold_reason",
+   "type": "STRING",
+   "sens": "internal",
+   "desc": "Why the line is held or rejected, as a short text the check writes; null for VALID lines",
+   "bd": "Tells the reviewer what to check before releasing money, so holds are cleared on evidence and not on instinct.",
+   "example": "Sale cancelled within clawback window",
+   "syn": "hold reason; rejection reason"
+  },
+  {
+   "name": "settlement_month",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "First day of the commission period the line is settled in",
+   "bd": "Places each line in the month it is paid, so monthly commission cost and the payment run reconcile to the same figures.",
+   "example": "2026-11-01",
+   "syn": "commission period; settlement period"
+  },
+  {
+   "name": "commission_payment_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "ACCRUED",
+    "APPROVED",
+    "PAID",
+    "RECOVERED",
+    "WRITTEN_OFF"
+   ],
+   "desc": "Where the line stands in payment: ACCRUED, APPROVED, PAID, RECOVERED or WRITTEN_OFF",
+   "bd": "Shows what is still owed, what has left the operator and what could not be recovered from a dealer that has gone.",
+   "example": "PAID",
+   "syn": "payment state; payout status"
+  },
+  {
+   "name": "fraud_case_id",
+   "type": "STRING",
+   "fk": "DP169.fraud_case_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^FRD-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{6}$",
+   "desc": "Fraud Case Register (DP169) key of the case linked to the line; null unless the line is held or clawed back for fraud",
+   "bd": "Links a commission loss to the fraud case behind it, so dealer fraud is counted once in the fraud loss and in the commission recovery.",
+   "example": "FRD-2026-11-000417",
+   "syn": "linked fraud case; fraud reference"
+  }
+ ],
+ "measures": [
+  {
+   "name": "commission_line_count",
+   "agg": "count_distinct",
+   "expr": "commission_line_id",
+   "desc": "Count of distinct ledger lines across the filter; a line is counted once however often it is re-read."
+  },
+  {
+   "name": "commission_amount_eur",
+   "agg": "sum",
+   "expr": "amount_eur",
+   "desc": "Net commission in EUR: earnings less clawbacks across the filter; the flow that reconciles to the general ledger."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "clawback_line_count",
+   "type": "simple",
+   "measure": "commission_line_count",
+   "filter": "line_type = 'CLAWBACK'",
+   "desc": "Clawback lines by reason and dealer: the commission recovered from reversed sales."
+  },
+  {
+   "name": "held_line_count",
+   "type": "simple",
+   "measure": "commission_line_count",
+   "filter": "validation_status = 'HELD_FOR_REVIEW'",
+   "desc": "Lines held for review, not yet paid or recovered: the backlog the commission desk must clear before the payment run."
+  },
+  {
+   "name": "clawback_line_share",
+   "type": "ratio",
+   "numerator": "clawback_line_count",
+   "denominator": "commission_line_count",
+   "desc": "Share of ledger lines that are clawbacks, by dealer or month; a rising share for one dealer flags over-selling or poor sales quality."
+  },
+  {
+   "name": "valid_net_commission_eur",
+   "type": "simple",
+   "measure": "commission_amount_eur",
+   "filter": "validation_status = 'VALID'",
+   "desc": "Net commission in EUR on valid lines, earnings and bonuses less clawbacks, by dealer and settlement month; the commission cost the payment run and the ledger reconcile to."
+  }
+ ],
+ "ai_instructions": "Silver ledger, rebuilt nightly. Count lines with count distinct commission_line_id, never rows. Net commission is the sum of amount_eur, already negative for clawbacks; filter validation_status = 'VALID' for what is payable and group by settlement_month for a payment run. subscription_id is personal data: report by dealer, rule, reason and month, not by customer or line.",
+ "ai_questions": "What was net commission paid to channel CH-DLR-00031 in November 2026? | How many clawback lines were raised for early disconnection in the last quarter, by dealer? | How many ledger lines are held for review, and what do they total?",
+ "ai_synonyms": "Commission Ledger; Dealer Payment Ledger; Commission and Clawback Register; Dealer Commission Lines"
+}

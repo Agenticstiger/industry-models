@@ -1,0 +1,847 @@
+# FLUID data product contract - Tower Management industry accelerator (schema v0.7.6)
+# Taxonomy  : DP013 | Operations and AI Uptime
+# Tier      : Domain -> layer: silver
+# Source    : Redpanda Kafka topic towerco.fsm.work-orders.v1 -> Databricks Unity Catalog towerco_silver.ops.maintenance_tickets (Delta)
+# Lineage   : FSM + DP012 -> DP013 -> DP014, DP015, DP018
+# Grain     : One row per maintenance ticket, holding its current dispatch, resolution and SLA state.
+# Standards : ITIL incident and problem management; TowerCo field-service SLA model
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: silver.ops.maintenance_tickets_v1
+name: Maintenance Tickets
+description: 'Operational ledger of corrective and preventive maintenance: every ticket keyed to site and triggering
+  alarm, with contractor assignment, dispatch and resolution timestamps, time-to-repair, contractor SLA state and
+  cost, conformed from field-service work-order events on Redpanda. It is how contractor SLAs are enforced, MTTR
+  is measured and the cost side of every truck roll reaches site profitability.'
+domain: Operations and AI Uptime
+tags:
+- tower-management
+- silver
+- domain-aggregated
+- ops
+- class-internal
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp013
+  taxonomy-domain: ops
+  industry: tower-management
+  layer: silver
+  criticality: high
+  data-classification: internal
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: tm-network-operations
+  business-value: Field maintenance is the third-largest operating cost, after ground rent and grid electricity,
+    and the lever on MTTR; unmanaged contractor SLAs silently convert into tenant SLA penalties.
+  grain: One row per maintenance ticket, holding its current dispatch, resolution and SLA state.
+  consumers: noc-operators, field-service-managers, finance-analysts, ai-agents
+  generated-by: industry-models
+  standards: ITIL incident and problem management; TowerCo field-service SLA model
+  source-platform: redpanda-kafka
+metadata:
+  layer: Silver
+  productType: ADP
+  owner:
+    team: tm-network-operations
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tm-network-operations'
+    oncall: tm-network-operations-oncall
+  createdAt: '2026-12-24T09:00:00Z'
+  businessContext:
+    domain: Operations and AI Uptime
+    subdomain: Field Maintenance
+    businessCapability: Corrective and preventive maintenance management
+    valueStream: AI-Powered Uptime
+exposes:
+- exposeId: maintenance_tickets
+  title: Maintenance Tickets
+  description: 'Field maintenance is the third-largest operating cost, after ground rent and grid electricity, and
+    the lever on MTTR; unmanaged contractor SLAs silently convert into tenant SLA penalties. Grain: One row per
+    maintenance ticket, holding its current dispatch, resolution and SLA state.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - tower-management
+  - silver
+  - domain-aggregated
+  - ops
+  - class-internal
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: internal
+    retention: P5Y
+    data-category: domain-aggregated
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: towerco_silver
+      schema: ops
+      table: maintenance_tickets
+      region: eu-west-1
+      partitionBy: &id001
+      - created_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: towerco_silver
+  contract:
+    schema:
+    - name: ticket_id
+      type: STRING
+      required: true
+      description: Enterprise-unique identifier of the maintenance ticket
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Ticket ID
+      businessDefinition: Work-order reference the NOC, contractors and finance quote for one job; links the truck
+        roll to its triggering alarm, its cost in site profitability and the downtime evidence in Uptime SLAs (DP014).
+      tags:
+      - primary-key
+      labels:
+        example: WO-IE-2026-003902
+        synonyms: work order; incident id
+    - name: site_id
+      type: STRING
+      required: true
+      description: Tower site the ticket concerns
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Site ID
+      businessDefinition: Enterprise site key from the Site Master (DP001); rolls maintenance cost into site profitability
+        and exposes towers with repeat truck rolls that need a root-cause fix.
+      tags:
+      - foreign-key
+      labels:
+        example: TWR-IE-00042
+        synonyms: site code
+        references: bronze.asset.site_master_v1.site_id
+    - name: alarm_event_id
+      type: STRING
+      required: false
+      description: Alarm event that triggered the ticket, for corrective work
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Alarm Event ID
+      businessDefinition: Ties a corrective job to the alarm in Site Alarms (DP012) that opened it, so the fix can
+        be verified against the clear event; empty for planned work such as preventive visits.
+      tags:
+      - foreign-key
+      labels:
+        example: AL-00042-20261101-091512-3
+        synonyms: triggering alarm
+        references: bronze.iot.site_alarms_v1.alarm_event_id
+    - name: ticket_type
+      type: STRING
+      required: true
+      description: Kind of maintenance work ordered
+      sensitivity: none
+      businessName: Ticket Type
+      businessDefinition: 'Separates reactive from planned spend: CORRECTIVE and SECURITY_CALLOUT answer events,
+        PREVENTIVE and INSPECTION follow the plan, REFUEL closes a fuel dispatch, UPGRADE changes site equipment.'
+      validationRules:
+      - type: enum
+        constraint: CORRECTIVE,PREVENTIVE,REFUEL,SECURITY_CALLOUT,UPGRADE,INSPECTION
+        message: 'Value must be one of: CORRECTIVE, PREVENTIVE, REFUEL, SECURITY_CALLOUT, UPGRADE, INSPECTION'
+      tags:
+      - dimension
+      labels:
+        example: CORRECTIVE
+        synonyms: work type
+    - name: priority
+      type: STRING
+      required: true
+      description: Dispatch priority; P1 means a site is dark or unsafe
+      sensitivity: none
+      businessName: Priority
+      businessDefinition: Drives the resolution deadline under the contractor SLA and the NOC's escalation order;
+        P1 work warrants an emergency callout at any hour, and the open P1 count is watched live.
+      validationRules:
+      - type: enum
+        constraint: P1,P2,P3,P4
+        message: 'Value must be one of: P1, P2, P3, P4'
+      tags:
+      - dimension
+      labels:
+        example: P1
+        synonyms: severity
+    - name: contractor_id
+      type: STRING
+      required: true
+      description: Maintenance contractor the ticket is assigned to
+      sensitivity: internal
+      businessName: Contractor ID
+      businessDefinition: 'Basis for holding partners to account: MTTR, SLA breaches and cost are compared contractor
+        by contractor to enforce contracts; outside network operations they are shared only in aggregate.'
+      tags:
+      - foreign-key
+      labels:
+        example: VND-IE-00731
+        synonyms: vendor id; service partner
+        references: bronze.reference.vendor_contractor_master_v1.vendor_id
+    - name: created_ts
+      type: TIMESTAMP
+      required: true
+      description: Timestamp (UTC) the ticket was created
+      sensitivity: none
+      businessName: Created Ts
+      businessDefinition: Starts the repair clock that time to repair is measured from, and its gap after the triggering
+        alarm shows how quickly the NOC turned an alarm into work.
+      labels:
+        example: '2026-11-01T09:16:00Z'
+        synonyms: open time
+    - name: created_date
+      type: DATE
+      required: true
+      description: Calendar date the ticket was created; the partition key
+      sensitivity: none
+      businessName: Created Date
+      businessDefinition: Day a ticket counts toward intake volumes in weekly and monthly reporting by contractor
+        and region, and the first filter for queries, since the ledger is stored by it.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-01'
+        synonyms: as of date
+    - name: dispatched_ts
+      type: TIMESTAMP
+      required: false
+      description: Timestamp (UTC) a field team was dispatched
+      sensitivity: none
+      businessName: Dispatched Ts
+      businessDefinition: Splits repair time into NOC decision time before it and contractor travel and fix time
+        after it, so delays are pinned on the right party; empty until a team is sent.
+      labels:
+        example: '2026-11-01T09:55:00Z'
+        synonyms: dispatch time
+    - name: resolved_ts
+      type: TIMESTAMP
+      required: false
+      description: Timestamp (UTC) the work was completed and the condition verified cleared
+      sensitivity: none
+      businessName: Resolved Ts
+      businessDefinition: 'Stops the repair clock: set against the SLA deadline it decides a contractor breach,
+        and because it needs a verified clear, a crew leaving with the fault still present does not stop it.'
+      labels:
+        example: '2026-11-01T13:40:00Z'
+        synonyms: fix time
+    - name: time_to_repair_hours
+      type: DECIMAL(8,2)
+      required: false
+      description: Hours from ticket creation to verified resolution
+      sensitivity: none
+      businessName: Time To Repair Hours
+      businessDefinition: Basis of MTTR, the headline field-operations KPI; averaged only over resolved and closed
+        tickets, never summed, and compared by contractor, region and alarm type to find slow repairs.
+      labels:
+        example: '4.40'
+        synonyms: TTR; repair time
+    - name: sla_due_ts
+      type: TIMESTAMP
+      required: false
+      description: Contractual deadline for resolution under the contractor SLA
+      sensitivity: none
+      businessName: SLA Due Ts
+      businessDefinition: 'Escalation trigger: open tickets nearing it are chased before they breach, since a late
+        repair breaks the contractor''s terms and can also tip the site into a tenant SLA penalty.'
+      labels:
+        example: '2026-11-01T15:16:00Z'
+        synonyms: SLA deadline
+    - name: sla_breached_flag
+      type: BOOLEAN
+      required: true
+      description: True when resolution missed the contractor SLA deadline
+      sensitivity: none
+      businessName: SLA Breached Flag
+      businessDefinition: Feeds the contractor-performance figure used to enforce field-service contracts; breach
+        rates by contractor and region show where escalation, retraining or a change of contractor is needed.
+      tags:
+      - dimension
+      labels:
+        example: 'false'
+        synonyms: SLA miss
+    - name: ticket_status
+      type: STRING
+      required: true
+      description: Lifecycle status of the ticket
+      sensitivity: none
+      businessName: Ticket Status
+      businessDefinition: 'Where the job stands: OPEN, DISPATCHED and ON_SITE are live work on the NOC board, RESOLVED
+        and CLOSED feed MTTR, and CANCELLED marks work withdrawn before completion.'
+      validationRules:
+      - type: enum
+        constraint: OPEN,DISPATCHED,ON_SITE,RESOLVED,CLOSED,CANCELLED
+        message: 'Value must be one of: OPEN, DISPATCHED, ON_SITE, RESOLVED, CLOSED, CANCELLED'
+      tags:
+      - dimension
+      labels:
+        example: RESOLVED
+        synonyms: work order status
+    - name: resolution_code
+      type: STRING
+      required: false
+      description: Outcome code recorded in the field service management system when the field team concludes the
+        job, one of six closure values.
+      sensitivity: none
+      businessName: Resolution Code
+      businessDefinition: 'Outcome label for the job: FIXED, REPLACED and FUEL_DELIVERED are completed work, NO_FAULT_FOUND
+        a wasted trip, DEFERRED and ESCALATED unfinished; Predictive Maintenance (DP015) trains on it.'
+      validationRules:
+      - type: enum
+        constraint: FIXED,REPLACED,FUEL_DELIVERED,NO_FAULT_FOUND,DEFERRED,ESCALATED
+        message: 'Value must be one of: FIXED, REPLACED, FUEL_DELIVERED, NO_FAULT_FOUND, DEFERRED, ESCALATED'
+      tags:
+      - dimension
+      labels:
+        example: FIXED
+        synonyms: closure code
+    - name: total_cost
+      type: DECIMAL(12,2)
+      required: false
+      description: Total parts and labour cost of the ticket in portfolio reporting currency
+      sensitivity: confidential
+      businessName: Total Cost
+      businessDefinition: Truck-roll cost that flows into Site Profitability (DP018) as maintenance OPEX; one reporting
+        currency lets it sum across regions, and it leaves network operations only in aggregate.
+      labels:
+        example: '420.00'
+        synonyms: maintenance cost
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: maintenance_tickets_key_unique
+        type: uniqueness
+        selector: ticket_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (ticket_id) must be unique per record.
+      - id: maintenance_tickets_required_complete
+        type: completeness
+        selector: site_id,ticket_type,priority,contractor_id,created_ts,created_date,sla_breached_flag,ticket_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: maintenance_tickets_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: maintenance_tickets_ticket_type_valid
+        type: valid_values
+        selector: ticket_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CORRECTIVE, PREVENTIVE, REFUEL, SECURITY_CALLOUT, UPGRADE, INSPECTION.'
+      - id: maintenance_tickets_priority_valid
+        type: valid_values
+        selector: priority
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: P1, P2, P3, P4.'
+      - id: maintenance_tickets_ticket_status_valid
+        type: valid_values
+        selector: ticket_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: OPEN, DISPATCHED, ON_SITE, RESOLVED, CLOSED, CANCELLED.'
+      - id: maintenance_tickets_resolution_code_valid
+        type: valid_values
+        selector: resolution_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: FIXED, REPLACED, FUEL_DELIVERED, NO_FAULT_FOUND, DEFERRED, ESCALATED.'
+      - id: maintenance_tickets_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: maintenance_tickets_site_id_ref
+        type: valid_values
+        selector: site_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null site_id must exist in Site Master (DP001).
+      - id: maintenance_tickets_alarm_event_id_ref
+        type: valid_values
+        selector: alarm_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null alarm_event_id must exist in Site Alarms (DP012).
+      - id: maintenance_tickets_contractor_id_ref
+        type: valid_values
+        selector: contractor_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null contractor_id must exist in Vendor and Contractor Master (DP022).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tm-network-operations
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tm-noc-operators
+      - group:tm-field-service-managers
+      - group:tm-finance-analysts
+      - group:tm-ai-agents
+      - group:tm-data-stewards
+      - group:tm-ai-agent-gateway
+      writers:
+      - group:tm-silver-ops-pipeline
+    classification: Internal
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Corrective and preventive maintenance management within the Operations and AI Uptime domain
+        only; outputs must respect the product's classification and sovereignty policy, and no customer-facing generation,
+        model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: maintenance_tickets_semantic_model
+    description: 'Business semantics of Maintenance Tickets (DP013) for analysts, BI tools and AI agents. Grain:
+      One row per maintenance ticket, holding its current dispatch, resolution and SLA state. Exports to an Open
+      Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: created_date
+    entities:
+    - name: ticket_id
+      type: primary
+      expr: ticket_id
+      description: Primary key. One row per maintenance ticket, holding its current dispatch, resolution and SLA
+        state.
+    - name: site_id
+      type: foreign
+      expr: site_id
+      description: References Site Master (DP001); joins to its primary entity of the same name. Tower site the
+        ticket concerns
+    - name: alarm_event_id
+      type: foreign
+      expr: alarm_event_id
+      description: References Site Alarms (DP012); joins to its primary entity of the same name. Alarm event that
+        triggered the ticket, for corrective work
+    - name: contractor_id
+      type: foreign
+      expr: contractor_id
+      description: References Vendor and Contractor Master (DP022); joins to its primary entity of the same name.
+        Maintenance contractor the ticket is assigned to
+    dimensions:
+    - name: ticket_type
+      type: categorical
+      expr: ticket_type
+      description: Kind of maintenance work ordered
+    - name: priority
+      type: categorical
+      expr: priority
+      description: Dispatch priority; P1 means a site is dark or unsafe
+    - name: created_date
+      type: time
+      expr: created_date
+      description: Calendar date the ticket was created; the partition key
+      typeParams:
+        timeGranularity: day
+    - name: sla_breached_flag
+      type: categorical
+      expr: sla_breached_flag
+      description: True when resolution missed the contractor SLA deadline
+    - name: ticket_status
+      type: categorical
+      expr: ticket_status
+      description: Lifecycle status of the ticket
+    - name: resolution_code
+      type: categorical
+      expr: resolution_code
+      description: Outcome code recorded in the field service management system when the field team concludes the
+        job, one of six closure values.
+    measures:
+    - name: ticket_count
+      description: Count of distinct maintenance tickets.
+      agg: count_distinct
+      expr: ticket_id
+      createMetric: false
+      aggTimeDimension: created_date
+    - name: time_to_repair_hours
+      description: Average time to repair in hours across resolved tickets.
+      agg: avg
+      expr: time_to_repair_hours
+      createMetric: false
+      aggTimeDimension: created_date
+    - name: total_cost
+      description: Total maintenance cost across the selected tickets.
+      agg: sum
+      expr: total_cost
+      createMetric: false
+      aggTimeDimension: created_date
+    metrics:
+    - name: mean_time_to_repair_hours
+      description: Mean time to repair across resolved tickets; the headline field-operations KPI.
+      type: simple
+      measure: time_to_repair_hours
+      filter: ticket_status IN ('RESOLVED', 'CLOSED')
+      owner: tm-network-operations
+    - name: sla_breached_ticket_count
+      description: Tickets resolved past the contractor SLA deadline; the contractor-performance enforcement figure.
+      type: simple
+      measure: ticket_count
+      filter: sla_breached_flag = true
+      owner: tm-network-operations
+    - name: open_p1_ticket_count
+      description: P1 tickets currently open; sites dark or unsafe at this moment.
+      type: simple
+      measure: ticket_count
+      filter: priority = 'P1' AND ticket_status IN ('OPEN', 'DISPATCHED', 'ON_SITE')
+      owner: tm-network-operations
+    - name: maintenance_cost_total
+      description: Total maintenance spend across the selected tickets; the OPEX line feeding site profitability.
+      type: simple
+      measure: total_cost
+      owner: tm-network-operations
+    - name: no_fault_found_ticket_count
+      description: Tickets closed with no fault found; truck rolls sent to a symptom or an alarm that had already
+        cleared, which alarm correlation should remove. Requested by noc-alarm-correlation-and-root-cause.
+      type: simple
+      measure: ticket_count
+      filter: resolution_code = 'NO_FAULT_FOUND'
+      owner: tm-network-operations
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per maintenance ticket, holding its current dispatch, resolution and SLA state.
+      ai-instructions: 'One row per ticket at its current state. Compute MTTR only over RESOLVED and CLOSED tickets;
+        open tickets have no repair time. Contractor costs and SLA breaches are commercially sensitive to the contractor
+        relationship: aggregate before sharing beyond tm-network-operations. A refuel ticket closes the loop that
+        a DP010 dispatch opens.'
+      ai-example-questions: What is MTTR by contractor and region this quarter? | Which open P1 tickets have been
+        unresolved past their SLA deadline? | Which sites generated the most corrective tickets per alarm type this
+        month?
+      ai-synonyms: Work Orders; Field Tickets; Maintenance Log; Truck Rolls
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/silver/dp013_maintenance_tickets.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/silver/README.md
+builds:
+- id: ingest-maintenance-tickets
+  description: Continuously lands towerco.fsm.work-orders.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table towerco_silver.ops.maintenance_tickets on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - maintenance_tickets
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - towerco.fsm.work-orders.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/towerco_silver/ops/dlq/maintenance_tickets
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: towerco.fsm.work-orders.v1
+    kafka-cluster: towerco-redpanda-events
+    consumer-group: forge-tm-maintenance-tickets-v1
+consumes:
+- productId: bronze.iot.site_alarms_v1
+  exposeId: site_alarms
+  versionConstraint: ^1.0.0
+  purpose: Triggering alarms that corrective tickets are opened from and verified against.
+  tags:
+  - reference-join
+- productId: bronze.asset.site_master_v1
+  exposeId: site_master
+  versionConstraint: ^1.0.0
+  purpose: Column site_id is a foreign key into DP001, so this product reads that port to resolve and validate it.
+  tags:
+  - reference-join
+- productId: bronze.reference.vendor_contractor_master_v1
+  exposeId: vendor_contractor_master
+  versionConstraint: ^1.0.0
+  purpose: Column contractor_id is a foreign key into DP022, so this product reads that port to resolve and validate
+    it.
+  tags:
+  - reference-join
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.ops.uptime_slas_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.ops.predictive_maintenance_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.finance.site_profitability_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.ops.planned_work_notifications_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.ops.site_outage_incidents_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.ops.preventive_maintenance_plan_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.ops.field_visits_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.ops.asset_failure_records_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.ops.site_security_incidents_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.finance.site_cost_ledger_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.connectivity.coverage_outage_impact_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.connectivity.fibre_faults_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hse.permits_to_work_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.workforce.spare_parts_stock_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.workforce.field_partner_scorecard_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  upstream:
+  - productId: bronze.iot.site_alarms_v1
+    exposeId: site_alarms
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.asset.site_master_v1
+    exposeId: site_master
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  - productId: bronze.reference.vendor_contractor_master_v1
+    exposeId: vendor_contractor_master
+    relationship: lookup_enrichment
+    tags:
+    - reference-join
+  labels:
+    upstream-systems: Field service management system (events over Redpanda); DP012
+    taxonomy-lineage: FSM + DP012 -> DP013 -> DP014, DP015, DP018
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tm-network-operations
+    - tm-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/silver/dp013_maintenance_tickets.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/tower-management/silver/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/tower-management/silver/dp013_maintenance_tickets.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-west-1
+  - eu-central-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications,gdpr
+accessPolicy:
+  grants:
+  - principal: group:tm-noc-operators
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-field-service-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-finance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tm-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tm-silver-ops-pipeline
+    permissions:
+    - write
+    - insert
+    - update

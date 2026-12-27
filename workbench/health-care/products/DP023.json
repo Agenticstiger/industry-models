@@ -1,0 +1,384 @@
+{
+ "ref": "DP023",
+ "name": "Patient 360 Care View",
+ "layer": "gold",
+ "schema_name": "patient",
+ "table": "patient_360_care_view",
+ "domain": "Patient Identity and Consent",
+ "domain_code": "patient",
+ "subdomain": "Patient 360",
+ "capability": "one role-masked current view of each patient for clinicians and agents",
+ "value_stream": "Know the Patient",
+ "owner_team": "hc-patient-administration",
+ "grain": "One row per active patient identity (a living DP010 identity that is VERIFIED, UNVERIFIED or TEMPORARY), rewritten continuously as any of its inputs change and role-masked for clinicians and agents; a merge, inactivation or death deletes the row.",
+ "description": "One governed row per living patient for clinicians and AI agents: identity state, who the patient is and whom to contact, the encounter in progress with bed and responsible clinician, open episodes, active problems, allergies, current medicines, alerts and risks, recent reports and the patient summary in force. It is rewritten within seconds of a change, holds nothing from a segment labelled in DP022 and shows no sign that anything was withheld (EHDS Art 8); every read is logged in DP018.",
+ "business_value": "Clinicians rebuild each patient from the EHR, the PAS, pharmacy and results systems at every contact, so an allergy or a virtual-ward episode is missed; an agent reading raw tables would also see what a patient restricted. One governed row stops both.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "clinicians",
+  "nursing-teams",
+  "emergency-department-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "clinicians",
+  "nursing-teams",
+  "emergency-department-teams"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Patient",
+  "HL7 FHIR International Patient Summary IG 2.0.1",
+  "Regulation (EU) 2025/327 (EHDS) Articles 8 and 9",
+  "Regulation (EU) 2016/679 (GDPR) Articles 9(2)(h) and 25"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, continuous Spark Structured Streaming over the patient, consent, segment-label, encounter, clinical, medicines, diagnostics and patient summary products)",
+ "taxonomy_lineage": "DP001, DP010, DP011, DP012, DP015, DP022, DP028, DP029, DP033, DP108, DP114, DP115, DP116, DP118, DP121, DP126, DP136, DP144, DP160, DP185, DP201, DP270, DP361 -> DP023 -> clinician desktops and AI agents (hospital-acute, clinical-quality-safety use cases)",
+ "sectors": [
+  "hospitals",
+  "emergency",
+  "primary-care",
+  "outpatient",
+  "mental-health",
+  "long-term-care"
+ ],
+ "derived": true,
+ "build_sql": "APPLY CHANGES INTO hc_gold.patient.patient_360_care_view\nFROM (\n  SELECT v.* FROM (\n    SELECT patient_id, changed_at AS trigger_at FROM STREAM(hc_bronze.patient.master_patient_index)\n    UNION ALL SELECT surviving_patient_id, changed_at FROM STREAM(hc_bronze.patient.master_patient_index)\n      WHERE surviving_patient_id IS NOT NULL\n    UNION ALL SELECT patient_id, changed_at FROM STREAM(hc_bronze.patient.patient_identifier_cross_reference)\n    UNION ALL SELECT patient_id, changed_at FROM STREAM(hc_bronze.patient.related_person_register)\n    UNION ALL SELECT patient_id, changed_at FROM STREAM(hc_bronze.patient.patient_consent_and_restriction_register)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.patient.sensitive_record_segment_register)\n    UNION ALL SELECT patient_id, changed_at FROM STREAM(hc_bronze.access.encounter_register)\n    UNION ALL SELECT patient_id, event_recorded_at FROM STREAM(hc_bronze.access.adt_event_stream)\n    UNION ALL SELECT patient_id, changed_at FROM STREAM(hc_bronze.access.episode_of_care_register)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.clinical.condition_and_problem_list)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.clinical.allergy_and_intolerance_list)\n    UNION ALL SELECT patient_id, changed_at FROM STREAM(hc_bronze.medicines.prescription_register)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.medicines.medication_therapy_courses)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.clinical.care_plan_register)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.community.frailty_and_functional_status_snapshot)\n    UNION ALL SELECT patient_id, entered_at FROM STREAM(hc_bronze.clinical.vital_signs_early_warning_score_record)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_bronze.research.research_subject_enrolment)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.diagnostics.diagnostic_report_register)\n    UNION ALL SELECT patient_id, _ingested_at FROM STREAM(hc_silver.clinical.hospital_discharge_report_register)\n    UNION ALL SELECT patient_id, generated_at FROM STREAM(hc_gold.clinical.international_patient_summary)\n  ) AS trg,\n  LATERAL build_patient_care_view(trg.patient_id, trg.trigger_at, 'P360-2026.4') AS v\n  WHERE trg.patient_id IS NOT NULL\n)\nKEYS (patient_id)\nAPPLY AS DELETE WHEN row_operation = 'DELETE'\nSEQUENCE BY as_of_ts\nCOLUMNS * EXCEPT (row_operation)\nSTORED AS SCD TYPE 1",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks (APPLY CHANGES, SCD type 1): any change to a patient's identity, identifiers, related persons, consents, segment labels, encounters, ADT movements, episodes, problems, allergies, prescriptions, therapy courses, care plans, frailty snapshots, early warning scores, trial enrolments, reports or patient summary re-derives that patient's row from current versions, following DP010 merges to the survivor. Any item whose own source record, or any source entry a consolidated item merges, has a DP022 label in force (valid_to_ts IS NULL) is left out, whatever the label's scope: labelled content is read only in its holding system, under the label's rule. A WHOLE_RECORD EHDS access restriction in DP011 leaves the clinical summaries null. Summaries are capped as each column says; a merged, inactive or deceased identity deletes the row.",
+ "consumes": [
+  [
+   "DP010",
+   "Identity status, names, birth date, gender, deceased flag and merges: which identities get a row, the demographics line and the survivor a merged patient's inputs follow."
+  ],
+  [
+   "DP015",
+   "Identity re-links (MERGE, UNMERGE, CORRECTION with previous_patient_id), so a row is rebuilt or split the moment a link changes; identifier values are never read."
+  ],
+  [
+   "DP012",
+   "Current next of kin, emergency contacts and main carers with information_sharing_agreed_flag, for the related persons line."
+  ],
+  [
+   "DP011",
+   "Active EHDS access restrictions: a WHOLE_RECORD restriction empties the clinical summaries; segment-level ones apply through DP022."
+  ],
+  [
+   "DP022",
+   "Segment labels in force, so no labelled document, entry, prescription, report or encounter content reaches the row, and nothing says it was left out."
+  ],
+  [
+   "DP028",
+   "Encounters in progress or on hold, for the current encounter and its class."
+  ],
+  [
+   "DP033",
+   "The latest admit or transfer event of the current encounter, for the occupied bed and the attending clinician."
+  ],
+  [
+   "DP029",
+   "Active episodes of care (virtual ward, community caseload, pathway) and their care managers."
+  ],
+  [
+   "DP118",
+   "Active conditions, not refuted or entered in error, for the problems line."
+  ],
+  [
+   "DP115",
+   "Active allergies and intolerances and explicit no-known-allergies statements, for the allergies line."
+  ],
+  [
+   "DP160",
+   "Active medication therapy courses, the patient's current medicines."
+  ],
+  [
+   "DP144",
+   "The latest prescription of each active course, for dose and frequency."
+  ],
+  [
+   "DP116",
+   "Active care plans of type END_OF_LIFE_AND_ADVANCE_CARE_PLAN and their resuscitation_decision_recorded_flag, so a plan that limits escalation is seen before treatment."
+  ],
+  [
+   "DP201",
+   "The latest frailty snapshot's frailty_category_code and Clinical Frailty Scale score, shown when frailty is MODERATE or SEVERE."
+  ],
+  [
+   "DP114",
+   "The latest final early warning score (NEWS2 for adults) of the current encounter."
+  ],
+  [
+   "DP270",
+   "Enrolments ON_STUDY or in FOLLOW_UP, shown only as being on a study protocol: neither the study (phi) nor the arm is named."
+  ],
+  [
+   "DP185",
+   "Final diagnostic reports of the last 90 days, for the recent reports line."
+  ],
+  [
+   "DP121",
+   "The latest FINAL or AMENDED hospital discharge report, for the recent reports line."
+  ],
+  [
+   "DP136",
+   "The patient summary version in force (current_version_flag = true), for its key."
+  ],
+  [
+   "DP126",
+   "Active clinical alerts and flags (flag_status ACTIVE, in period), such as infection control, violence risk to staff, difficult airway, implant or device and reasonable adjustments, for the alerts line."
+  ],
+  [
+   "DP108",
+   "Current nursing risk assessments of the open encounter (current_version_flag true) whose instrument_risk_band is HIGH (falls, pressure injury, VTE, malnutrition, delirium), for the alerts line."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient the row describes; one row per living identity that is not merged or inactive",
+   "bd": "The key a clinician's lookup starts from and the one every read logs in DP018; it is personal data, so AI agents never receive it and answer with counts only.",
+   "example": "PT-0004823117",
+   "syn": "patient; enterprise patient id; EMPI id"
+  },
+  {
+   "name": "as_of_ts",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "UTC time the streaming build last rewrote the row, on the latest change to any of the patient's inputs",
+   "bd": "Shows how current the picture is: a clinician confirms a fact older than the contact in hand, such as a bed or a medicine, in the source record before acting on it.",
+   "example": "2026-11-24T06:12:41Z",
+   "syn": "refresh time; as-of time"
+  },
+  {
+   "name": "identity_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "VERIFIED",
+    "UNVERIFIED",
+    "TEMPORARY"
+   ],
+   "desc": "Identity state from DP010: VERIFIED, UNVERIFIED or TEMPORARY (an unidentified patient); merged and inactive identities have no row",
+   "bd": "Warns staff to confirm who the patient is before acting: a TEMPORARY or UNVERIFIED identity may still be merged, and only a VERIFIED one is fit for cross-border exchange.",
+   "example": "VERIFIED",
+   "syn": "identity state; trace status"
+  },
+  {
+   "name": "demographics_summary",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Display name, date of birth with age in years, and administrative gender from DP010, as one line",
+   "bd": "Gives the two identifiers, name and date of birth, that staff check against the wristband or the caller before any care; national identifiers and record numbers never appear.",
+   "example": "Ana Lucia Moreau; 1958-07-14 (68 years); FEMALE",
+   "syn": "patient banner; demographics"
+  },
+  {
+   "name": "related_persons_summary",
+   "type": "STRING",
+   "sens": "pii",
+   "desc": "Up to three current related persons from DP012 (next of kin, emergency contact, main carer), each as name, HL7 v3 relationship code, role and whether sharing is agreed",
+   "bd": "Tells staff whom to call and whom they may tell about the patient's care; contact numbers stay in DP012, and a relationship never gives authority to decide (DP009).",
+   "example": "Marek Horvath, SPS, next of kin, sharing agreed; Iva Horvath, CHILD, emergency contact, sharing not agreed",
+   "syn": "next of kin; carers and contacts"
+  },
+  {
+   "name": "current_encounter_id",
+   "type": "STRING",
+   "fk": "DP028.encounter_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EN-[0-9]{11}$",
+   "desc": "Encounter Register (DP028) key of the patient's encounter IN_PROGRESS or ON_HOLD, the most recently started when several are open; null when none",
+   "bd": "Tells the clinician the patient is in care now and where to record what they do; the stay's notes, orders and results are filed under this encounter.",
+   "example": "EN-20261030417",
+   "syn": "open encounter; current admission or attendance"
+  },
+  {
+   "name": "encounter_class",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "AMB",
+    "EMER",
+    "FLD",
+    "HH",
+    "IMP",
+    "OBSENC",
+    "PRENC",
+    "SS",
+    "VR"
+   ],
+   "desc": "Class of the current encounter from DP028 (FHIR R5 Encounter.class, HL7 v3 ActCode), such as IMP inpatient, EMER emergency, AMB ambulatory or VR virtual; null when none is open",
+   "bd": "Sets what the clinician can expect: an IMP patient has a bed and a responsible consultant, an EMER one is in the emergency department, an HH or VR contact happens at home.",
+   "example": "IMP",
+   "syn": "encounter type; care setting class"
+  },
+  {
+   "name": "current_location_id",
+   "type": "STRING",
+   "fk": "DP001.location_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$",
+   "desc": "Care Location Register (DP001) key of the bed or ward the patient occupies, from the latest admit or transfer ADT event (DP033) of the current encounter; null outside a stay",
+   "bd": "Sends the clinician, porter or rapid response team to the right bed; a place, not a clinical fact: agents may count by ward or unit (counts below 10 suppressed). Left out when its encounter carries a DP022 label.",
+   "example": "LOC-0021457",
+   "syn": "current bed; current ward"
+  },
+  {
+   "name": "responsible_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the clinician responsible now: the attending clinician of the current encounter (DP033), else the care manager of the latest active episode (DP029)",
+   "bd": "Names who to call about the patient and who answers for the plan of care; a referrer or a past consultant never appears here.",
+   "example": "PR-00031477",
+   "syn": "responsible clinician; attending clinician"
+  },
+  {
+   "name": "open_episodes_summary",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Up to three ACTIVE episodes of care from DP029, as care model, episode type and start date, such as a virtual ward or a community caseload",
+   "bd": "Shows the pathways the patient is on outside this contact, so an admitting team calls the virtual ward or community team that already knows the patient.",
+   "example": "VIRTUAL_WARD Heart failure virtual ward from 2026-11-12; COMMUNITY_CASELOAD District nursing wound care from 2026-09-03",
+   "syn": "active episodes; care pathways"
+  },
+  {
+   "name": "active_problems_summary",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Up to eight conditions from DP118 that are ACTIVE, RECURRENCE or RELAPSE and not REFUTED or ENTERED_IN_ERROR, as preferred term and onset year, most recently asserted first",
+   "bd": "The problems a clinician must keep in mind at this contact; restricted content is left out without notice, so a missing condition is never proof of its absence.",
+   "example": "Type 2 diabetes mellitus (2014); Essential hypertension (2011); Chronic kidney disease stage 3 (2023)",
+   "syn": "problem list; active conditions"
+  },
+  {
+   "name": "allergies_summary",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Active allergies and intolerances from DP115 as substance, criticality and worst reaction; 'No known allergies' only when DP115 holds that statement; null when nothing is recorded",
+   "bd": "Read before any prescription, contrast or latex contact: a null means nothing is recorded, not that the patient has no allergies, so the clinician asks.",
+   "example": "Penicillin, HIGH, anaphylaxis; Latex, LOW, urticaria",
+   "syn": "allergy list; allergies and intolerances"
+  },
+  {
+   "name": "current_medications_summary",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Up to ten active therapy courses from DP160 with dose and frequency from the latest prescription of each (DP144), newest first",
+   "bd": "The medicines the patient takes now, for reconciliation at admission and interaction checks; restricted medicines are left out without notice, so the patient is asked.",
+   "example": "Metformin 1000 mg BID; Ramipril 5 mg QD; Atorvastatin 40 mg PM",
+   "syn": "medication list; current medicines"
+  },
+  {
+   "name": "alerts_and_risks_summary",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Active clinical alerts and flags (DP126), HIGH nursing risk bands of the current encounter (DP108), active advance care plan and recorded resuscitation decision (DP116), frailty when MODERATE or SEVERE (DP201), the encounter's latest early warning score (DP114) and trial participation (DP270)",
+   "bd": "What must change how care is given now: a plan that limits escalation, severe frailty, a rising NEWS2, or a study protocol whose research team must be asked before treatment changes.",
+   "example": "Advance care plan, resuscitation decision recorded; Frailty SEVERE (CFS 7) 2026-09-14; NEWS2 6 at 2026-11-24T06:05Z; On a study protocol",
+   "syn": "alerts and flags; risk summary"
+  },
+  {
+   "name": "recent_reports_summary",
+   "type": "STRING",
+   "sens": "phi",
+   "desc": "Up to five final diagnostic reports of the last 90 days from DP185 (name and date, newest first) and the latest FINAL or AMENDED discharge report from DP121 (date and issuing hospital)",
+   "bd": "Points the clinician to the results and discharge letter that matter now, so tests are not repeated and the last hospital plan is followed; report content stays in the source.",
+   "example": "2026-11-23 Full blood count FINAL; 2026-11-22 CT chest FINAL; Discharge report 2026-10-04 Regional General Hospital North",
+   "syn": "recent results; recent reports"
+  },
+  {
+   "name": "latest_patient_summary_id",
+   "type": "STRING",
+   "fk": "DP136.patient_summary_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^PS-[0-9]{11}$",
+   "desc": "International Patient Summary (DP136) key of the summary version in force for the patient (current_version_flag true); null when none has been generated",
+   "bd": "Opens the summary a clinician abroad or out of hours sees, and shows which patients still lack one before the EHDS patient summary applies on 26 March 2029.",
+   "example": "PS-00041872331",
+   "syn": "patient summary; IPS version"
+  }
+ ],
+ "measures": [
+  {
+   "name": "patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct patients in the selected rows; one current row per living identity, so it is never added across refreshes."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "inpatient_now_count",
+   "type": "simple",
+   "measure": "patient_count",
+   "filter": "encounter_class = 'IMP'",
+   "desc": "Patients whose current encounter is an inpatient stay; the population whose bed, attending clinician and early warning score must be current."
+  },
+  {
+   "name": "unconfirmed_identity_in_care_count",
+   "type": "simple",
+   "measure": "patient_count",
+   "filter": "identity_status IN ('UNVERIFIED', 'TEMPORARY') AND current_encounter_id IS NOT NULL",
+   "desc": "Patients in care now whose identity is unverified or temporary; each is a wrong-patient risk until patient administration resolves it."
+  },
+  {
+   "name": "patient_summary_in_force_count",
+   "type": "simple",
+   "measure": "patient_count",
+   "filter": "latest_patient_summary_id IS NOT NULL",
+   "desc": "Living patients with an International Patient Summary in force, the numerator of EHDS patient summary readiness."
+  },
+  {
+   "name": "patient_summary_coverage_share",
+   "type": "ratio",
+   "numerator": "patient_summary_in_force_count",
+   "denominator": "patient_count",
+   "desc": "Share of living patients with a patient summary in force; tracked by identity status towards 26 March 2029."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "patient_360_active_identities_only",
+   "type": "accuracy",
+   "selector": "patient_id,identity_status",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every patient_id is a current DP010 identity that is VERIFIED, UNVERIFIED or TEMPORARY with deceased_flag false, and identity_status equals DP010's; a merged or deceased identity left here shows a clinician a second, stale record."
+  },
+  {
+   "id": "patient_360_current_encounter_open",
+   "type": "accuracy",
+   "selector": "current_encounter_id,patient_id,encounter_class,current_location_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "A non-null current_encounter_id is a current DP028 encounter of the same patient that is IN_PROGRESS or ON_HOLD with the same encounter_class; current_location_id is null when it is null."
+  }
+ ],
+ "ai_instructions": "One current row per living patient: check as_of_ts, count with count_distinct. Agents get no patient_id or personal or health column: count by identity_status, encounter_class, summary coverage and ward, counts below 10 suppressed. Restricted content is left out without notice (EHDS Art 8): never state or infer that a patient has no condition, medicine or allergy, or that anything was withheld.",
+ "ai_questions": "How many patients are in an inpatient encounter now, by ward? | How many patients in care now have an unverified or temporary identity? | What share of living patients has an International Patient Summary in force?",
+ "ai_synonyms": "Patient 360; Patient Care View; Patient Context for Agents; Clinical Patient Summary View"
+}

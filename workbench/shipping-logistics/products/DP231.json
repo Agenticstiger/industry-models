@@ -1,0 +1,329 @@
+{
+ "ref": "DP231",
+ "name": "Freight Invoice Register",
+ "layer": "silver",
+ "schema_name": "forwarding_commercial",
+ "table": "freight_invoice_register",
+ "domain": "Forwarding, Pricing and Commercial",
+ "domain_code": "forwarding_commercial",
+ "subdomain": "Freight Audit and Payables",
+ "capability": "carrier invoice lines matched to the expected buy, with variance and surcharge codes",
+ "value_stream": "Commercial",
+ "owner_team": "sl-commercial",
+ "grain": "One row per distinct carrier invoice line, keyed on the DP223 key of its latest received copy (earlier re-sent copies get no row), matched to its job charge line and expected rate",
+ "description": "One row per carrier invoice line, matched to the job it bills: the carrier, the expected buy charge on the Job Charge Register (or the master shipment for a shared buy, or the air waybill for an airline line), the surcharge it recovers, the invoiced amount in its currency and in EUR, the expected EUR amount, the variance between them and a match status. Freight audit works from these rows, and carrier cost in the close and the margin ledger is taken from them. Re-sent lines are counted once.",
+ "business_value": "Without matching each carrier line to its expected buy, overcharges are paid unnoticed, the variance is invisible at close, and the group cannot recover what carriers billed above contract.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "hourly",
+ "consumers": [
+  "freight-auditors",
+  "carrier-procurement-managers",
+  "finance-controllers",
+  "air-cargo-operators",
+  "ai-agents"
+ ],
+ "standards": [
+  "EN 16931 (UBL and CII syntaxes)",
+  "UN/EDIFACT INVOIC",
+  "IATA CASS settlement (field names only)",
+  "ISO 4217 (currency codes)"
+ ],
+ "derived": true,
+ "build_schedule": "0 * * * *",
+ "build_desc": "Hourly dbt model: takes each new or changed carrier invoice line of DP223, de-duplicates re-sent lines on carrier, invoice and line number, maps the carrier's charge code to the group charge code and surcharge code through the APPROVED DP410 mappings in force on the invoice date, matches it to the BUY job charge line of DP232 by carrier shipment reference, job or master reference, converts the invoiced amount to EUR at the rate on fx_rate_id, and sets match_status_code from the variance against the expected amount.",
+ "consumes": [
+  [
+   "DP234",
+   "Rate lines behind each expected amount, used to test a matched line against its contract or tariff rate."
+  ],
+  [
+   "DP227",
+   "Carrier contract terms that set the expected amount and the shortfall position."
+  ],
+  [
+   "DP236",
+   "Surcharge schedule lines that set the expected surcharge on bunker, ETS and FuelEU lines."
+  ],
+  [
+   "DP410",
+   "Approved mappings of each carrier's own charge codes (DP223 carrier_charge_code) to the group charge_code and surcharge_code, in force on the invoice date."
+  ]
+ ],
+ "upstream_systems": "Derived hourly in dbt from the Carrier Invoice Line Stream (DP223), matched to the Job Charge Register (DP232) and the Master Consolidation Register (DP233)",
+ "taxonomy_lineage": "Freight audit platform, DP223, DP232, DP233, DP312, DP234, DP227, DP236, DP407 -> DP231 -> DP226, DP235, DP244; also read by DP228, DP246, DP248",
+ "sectors": [
+  "forwarding-customs",
+  "air-cargo",
+  "road-freight"
+ ],
+ "partition_by": [
+  "invoice_date"
+ ],
+ "columns": [
+  {
+   "name": "carrier_invoice_line_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "fk": "DP223.carrier_invoice_line_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CIL-[0-9]{4}-[0-9]{8}$",
+   "desc": "Key of the bronze carrier invoice line this row is built from: the latest received copy of each carrier, invoice and line number",
+   "bd": "Lets every audit decision, dispute and payment trace back to the line the carrier actually sent.",
+   "example": "CIL-2026-00412771",
+   "syn": "invoice line id; received line id"
+  },
+  {
+   "name": "job_charge_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP232.job_charge_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "BUY job charge line of the Job Charge Register that the invoice line was matched to; null for an unmatched line",
+   "bd": "Compares the invoiced cost with the buy price the job was priced on, the test that finds the overcharge.",
+   "example": "JCH-0004127710",
+   "syn": "expected buy line; job charge id"
+  },
+  {
+   "name": "shipment_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP179.shipment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Shipment (house job) the invoiced charge belongs to, from the Shipment Master; null where the line has no usable reference",
+   "bd": "Ties the carrier cost to the job it was incurred on, so job margin includes what the carrier actually billed.",
+   "example": "SHP-00412771",
+   "syn": "job; house shipment"
+  },
+  {
+   "name": "master_shipment_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP233.master_shipment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Master shipment the cost is shared across, for a consolidated buy; null for a charge billed to one house job",
+   "bd": "Allocates one carrier invoice to the house jobs in a consolidation, so no job is charged the whole bill.",
+   "example": "MSH-2026-004127",
+   "syn": "master consolidation; master shipment"
+  },
+  {
+   "name": "air_waybill_id",
+   "type": "STRING",
+   "req": false,
+   "fk": "DP312.air_waybill_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Air waybill the airline charge was billed on, from the Air Waybill Register; null for a non-air line",
+   "bd": "Lets the air desk audit each airline charge against the waybill it belongs to, rather than against totals.",
+   "example": "AWB-0000412771",
+   "syn": "air waybill; AWB"
+  },
+  {
+   "name": "carrier_party_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP398.party_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Party Register (DP398) key of the carrier or airline that issued the invoice line",
+   "bd": "Says whose contract and rates the line is tested against, and whose billing errors feed the carrier scorecard.",
+   "example": "PTY-000418830",
+   "syn": "carrier; supplier; airline"
+  },
+  {
+   "name": "match_status_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "MATCHED",
+    "VARIANCE",
+    "DISPUTED",
+    "UNMATCHED"
+   ],
+   "desc": "Audit outcome of the line: matched within tolerance, matched with a variance, disputed with the carrier, or unmatched to any expected charge",
+   "bd": "Decides what needs work: a variance is recovered, a dispute is pursued, and an unmatched line goes to manual audit before it is paid.",
+   "example": "VARIANCE",
+   "syn": "match status; audit status"
+  },
+  {
+   "name": "surcharge_code",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "BUNKER",
+    "AIR_FUEL",
+    "EU_ETS",
+    "FUELEU_MARITIME",
+    "SECURITY",
+    "PEAK",
+    "EMERGENCY",
+    "OTHER"
+   ],
+   "desc": "Surcharge the line recovers: bunker (including the bunker adjustment factor), air fuel, EU ETS, FuelEU Maritime, security, peak, emergency or other; null for a freight line",
+   "bd": "Shows which regulated and index surcharges the carrier billed, so ETS and FuelEU costs are audited against the contract clause that allows them.",
+   "example": "EU_ETS",
+   "syn": "surcharge type; surcharge category"
+  },
+  {
+   "name": "charge_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Group charge code the carrier's own code was mapped to through the APPROVED mappings of the Charge Code Mapping Register (DP410); the same code the job charge line carries",
+   "bd": "Matches what the carrier billed to what the group charges for, so an unknown code does not slip through as freight.",
+   "example": "OCEAN_FREIGHT",
+   "syn": "charge type; mapped charge code"
+  },
+  {
+   "name": "invoiced_amount",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Signed net amount of the line as billed, in currency_code, negative on a credit-note line",
+   "bd": "The cost the carrier claims in its own currency, kept so a dispute can quote the figure exactly as billed.",
+   "example": "1700.00",
+   "syn": "billed amount; invoiced amount; carrier amount"
+  },
+  {
+   "name": "currency_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "none",
+   "semanticType": "currency_code",
+   "regex": "^[A-Z]{3}$",
+   "desc": "ISO 4217 currency of invoiced_amount, as billed by the carrier",
+   "bd": "Shows the currency the carrier billed in, so the EUR conversion and any currency dispute are checked against the right rate.",
+   "example": "USD",
+   "syn": "invoice currency; currency"
+  },
+  {
+   "name": "fx_rate_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP407.fx_rate_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Exchange rate row of the Currency and Exchange Rate Reference used to convert the line to EUR",
+   "bd": "Records which rate turned the carrier's currency into EUR, so the variance can be re-performed and the rate challenged.",
+   "example": "FXR-2026-00041277",
+   "syn": "rate id; conversion rate"
+  },
+  {
+   "name": "invoiced_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "invoiced_amount converted to EUR at the rate on fx_rate_id; negative on a credit-note line",
+   "bd": "The group's EUR cost for the line as billed, the figure freight audit sums and the close reports.",
+   "example": "1712.04",
+   "syn": "billed EUR; invoiced EUR; invoiced amount EUR"
+  },
+  {
+   "name": "expected_amount_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "Expected buy amount in EUR from the matched job charge line, or from the rate lines when no job charge exists; null for an unmatched line",
+   "bd": "The cost the group priced the job at, the yardstick each carrier line is tested against.",
+   "example": "1690.00",
+   "syn": "expected EUR; expected cost; expected buy"
+  },
+  {
+   "name": "variance_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "desc": "invoiced_amount_eur less expected_amount_eur; positive when the carrier billed above expected cost; null when no expected amount exists",
+   "bd": "The overcharge the group can recover, or the under-billing it must accrue, line by line.",
+   "example": "22.04",
+   "syn": "variance; overcharge; billed variance"
+  },
+  {
+   "name": "invoice_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Issue date on the carrier's document, or the statement date of a CASS settlement; the as-of date and the partition key",
+   "bd": "Places the cost in the period it was billed in, the period audit and the close read it against.",
+   "example": "2026-11-30",
+   "syn": "invoice date; issue date; statement date"
+  }
+ ],
+ "measures": [
+  {
+   "name": "invoice_line_count",
+   "agg": "count_distinct",
+   "expr": "carrier_invoice_line_id",
+   "desc": "Count of distinct carrier invoice lines in the selected period, each re-sent line counted once."
+  },
+  {
+   "name": "invoiced_eur_total",
+   "agg": "sum",
+   "expr": "invoiced_amount_eur",
+   "desc": "Sum of billed carrier cost in EUR across the selected lines, including credit-note lines as negatives."
+  },
+  {
+   "name": "variance_eur_total",
+   "agg": "sum",
+   "expr": "variance_eur",
+   "desc": "Sum of variance in EUR across the selected lines; a positive total is carrier billing above expected cost."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "disputed_line_count",
+   "desc": "Lines the group has disputed with the carrier, the cost still in question at close.",
+   "type": "simple",
+   "measure": "invoice_line_count",
+   "filter": "match_status_code = 'DISPUTED'"
+  },
+  {
+   "name": "unmatched_line_count",
+   "desc": "Lines matched to no expected charge, the lines that need manual audit before they can be paid.",
+   "type": "simple",
+   "measure": "invoice_line_count",
+   "filter": "match_status_code = 'UNMATCHED'"
+  },
+  {
+   "name": "unmatched_line_share",
+   "desc": "Share of carrier lines that match no expected charge; a high share means job costing or references are incomplete.",
+   "type": "ratio",
+   "numerator": "unmatched_line_count",
+   "denominator": "invoice_line_count"
+  },
+  {
+   "name": "overbilled_variance_eur",
+   "desc": "EUR billed above the expected buy on lines with a variance or a dispute: the overcharge freight audit can recover from carriers.",
+   "type": "simple",
+   "measure": "variance_eur_total",
+   "filter": "match_status_code IN ('VARIANCE', 'DISPUTED') AND variance_eur > 0"
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "freight_invoice_variance_reconciles",
+   "type": "accuracy",
+   "selector": "invoiced_amount_eur,expected_amount_eur,variance_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Where an expected amount exists, variance_eur equals invoiced_amount_eur less expected_amount_eur to the cent; a wrong variance hides an overcharge from recovery."
+  }
+ ],
+ "ai_instructions": "One row per carrier invoice line, matched or flagged. Sum invoiced_amount_eur and variance_eur, never invoiced_amount across currencies. A positive variance_eur means the carrier billed above the expected buy. Read match_status_code first: an UNMATCHED line has no expected amount and no variance. These are cost evidence, not approved payments, and carrier names and amounts are confidential.",
+ "ai_questions": "Which carriers billed the most variance above expected cost in the third quarter of 2026? | How many carrier invoice lines for shipment SHP-00412771 or its master shipment are unmatched? | What is the total EUR variance on EU ETS surcharge lines received in November 2026?",
+ "ai_synonyms": "Carrier Invoice Matches; Freight Audit Register; Matched Carrier Invoices; Buy Invoice Register"
+}

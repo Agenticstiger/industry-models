@@ -1,0 +1,270 @@
+{
+ "ref": "DP298",
+ "name": "Transport Link Utilisation Hourly",
+ "layer": "silver",
+ "schema_name": "network_operations",
+ "table": "transport_link_utilisation_hourly",
+ "domain": "Network Operations and Assurance",
+ "domain_code": "network_operations",
+ "subdomain": "Network Performance and Service Levels",
+ "capability": "hourly governed load and discards per transport link",
+ "value_stream": "Resource",
+ "owner_team": "tc-network-operations",
+ "grain": "One row per topology link per hour",
+ "description": "One row per transport link per hour: capacity in that hour, the mean, 95th percentile and peak utilisation of the busier direction, packets discarded and errored across both ends, minutes the link was up, and whether the hour was the link's daily busy hour. Built hourly from the topology link register (DP252) and the interface traffic counters (DP279), so planners and the operations centre read one governed load per link instead of raw counters. It drives upgrade timing and congestion alerts.",
+ "business_value": "Without a governed hourly load per link, capacity upgrades are timed on guesses and congestion is found by customers, so a link can run hot for weeks before anyone orders more capacity.",
+ "criticality": "medium",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P2Y",
+ "refresh": "hourly",
+ "consumers": [
+  "network-planners",
+  "noc-engineers",
+  "ai-agents"
+ ],
+ "standards": [
+  "TM Forum TMF628 Performance Management"
+ ],
+ "sectors": [
+  "cross-industry"
+ ],
+ "upstream_systems": "Interface traffic counters (streaming, 15-minute samples), conformed hourly into link-hours (dbt)",
+ "taxonomy_lineage": "DP252, DP279 -> DP298 -> transport capacity planning and congestion alerts (no R1 reader); also read by DP257, DP358",
+ "derived": true,
+ "build_schedule": "20 * * * *",
+ "build_desc": "Hourly dbt model that rolls the 15-minute interface samples of each topology link into the hour's capacity, mean, p95 and peak utilisation of the busier direction, its discards and errors, its up minutes and its busy-hour flag.",
+ "consumes": [
+  [
+   "DP279",
+   "15-minute counter samples of the link's a-end and b-end interfaces (DP252), rolled up to link-hours for utilisation, discards and errors."
+  ]
+ ],
+ "partition_by": [
+  "utilisation_date"
+ ],
+ "columns": [
+  {
+   "name": "link_utilisation_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Surrogate key of one topology link in one hour, built from the link and the hour",
+   "bd": "Gives each link-hour its own record, so a congestion alert or an upgrade request traces to the exact hour measured.",
+   "example": "LUH-2026112114-0004127",
+   "regex": "^LUH-[0-9]{10}-[0-9]{7}$",
+   "syn": "link hour key; utilisation id"
+  },
+  {
+   "name": "topology_link_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP252.topology_link_id",
+   "sens": "internal",
+   "desc": "Topology link measured, from the Network Topology Link Register",
+   "bd": "Ties the load to the link's capacity and endpoints, so an upgrade is ordered for the link that is actually full.",
+   "example": "TL-0000412877",
+   "syn": "link; topology link",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "hour_start",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "Start of the measured hour in UTC; with utilisation_date it places each load figure in its hour",
+   "bd": "Dates each load figure to its hour, so busy-hour and peak analysis line up across links.",
+   "example": "2026-11-21T14:00:00Z",
+   "syn": "hour; as of time"
+  },
+  {
+   "name": "utilisation_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "tdim": true,
+   "granularity": "day",
+   "desc": "Calendar date (UTC) of hour_start; the time dimension and partition key, as DP281 keys its cell-hours",
+   "bd": "Lets daily, weekly and monthly load be read and partitions pruned by day, without converting hour timestamps.",
+   "example": "2026-11-21",
+   "syn": "date; utilisation day"
+  },
+  {
+   "name": "capacity_gbps",
+   "type": "DECIMAL(12,3)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "desc": "Link capacity in the hour, in gigabits per second, for the busier direction",
+   "bd": "The denominator of every utilisation figure, so a capacity change shows up in the load before it shows up in the alarms.",
+   "example": "100.000",
+   "syn": "link capacity; bandwidth"
+  },
+  {
+   "name": "mean_utilisation_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "utilisation is a percentage from 0 to 100",
+   "desc": "Mean utilisation of the busier direction over the hour, as a percentage of capacity; a rate, never summed",
+   "bd": "The typical load on the link through the hour, the figure planners compare with their capacity rules.",
+   "example": "41.20",
+   "syn": "mean utilisation; average load"
+  },
+  {
+   "name": "p95_utilisation_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "utilisation is a percentage from 0 to 100",
+   "desc": "95th percentile of the hour's 15-minute samples for the busier direction, as a percentage of capacity; a rate, never summed",
+   "bd": "The load the link carries for all but the busiest five percent of samples, the standard test for whether it needs more capacity.",
+   "example": "78.90",
+   "syn": "p95 utilisation; 95th percentile load"
+  },
+  {
+   "name": "peak_utilisation_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "utilisation is a percentage from 0 to 100",
+   "desc": "Highest 15-minute sample in the hour for the busier direction, as a percentage of capacity; a rate, never summed",
+   "bd": "Shows the worst moment inside the hour, which decides whether customers felt a slowdown even when the average looked fine.",
+   "example": "92.10",
+   "syn": "peak utilisation; highest sample"
+  },
+  {
+   "name": "discards_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "desc": "Packets discarded in the hour across both ends of the link",
+   "bd": "Counts packets the link had to throw away, the clearest sign that traffic was being lost to congestion.",
+   "example": "3812",
+   "syn": "packet discards; dropped packets"
+  },
+  {
+   "name": "errors_count",
+   "type": "BIGINT",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "desc": "Errored packets in the hour across both ends of the link",
+   "bd": "Points at physical faults such as a dirty connector or a failing optic, which a capacity upgrade would not fix.",
+   "example": "41",
+   "syn": "packet errors; errored packets"
+  },
+  {
+   "name": "up_minutes",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0 AND <= 60",
+   "range_msg": "up minutes run from 0 to 60 in an hour",
+   "desc": "Minutes in the hour the link was operationally up, from 0 to 60",
+   "bd": "Shows how long the link was down, so load figures from a part-hour outage are not read as a full hour of traffic.",
+   "example": "60",
+   "syn": "minutes up; uptime minutes"
+  },
+  {
+   "name": "busy_hour_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when this hour is the link's daily busy hour, the hour with the highest mean utilisation that day",
+   "bd": "Lets planners read each link at its own peak, not at a common hour that suits some links and misses others.",
+   "example": "true",
+   "syn": "busy hour; peak hour flag"
+  },
+  {
+   "name": "link_layer_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "FIBRE",
+    "OPTICAL",
+    "MICROWAVE",
+    "ETHERNET",
+    "IP_MPLS",
+    "PON"
+   ],
+   "desc": "Layer of the link from the Network Topology Link Register (DP252): FIBRE, OPTICAL, MICROWAVE, ETHERNET, IP_MPLS or PON",
+   "bd": "Reads load where it sits: a hot IP link needs a capacity change, a congested microwave hop a radio upgrade or fibre, and the layers are never mixed.",
+   "example": "IP_MPLS",
+   "syn": "link layer; transport layer"
+  },
+  {
+   "name": "link_role_code",
+   "type": "STRING",
+   "req": false,
+   "dim": true,
+   "sens": "none",
+   "desc": "Role of the link from the Network Topology Link Register (DP252): ACCESS_UPLINK, AGGREGATION, BACKHAUL, FRONTHAUL, CORE or INTERCONNECT",
+   "bd": "Tells a backbone link that carries many sites from a single backhaul link, which sets how urgent a congestion alert is.",
+   "example": "AGGREGATION",
+   "syn": "link type; topology role",
+   "enum": [
+    "ACCESS_UPLINK",
+    "AGGREGATION",
+    "BACKHAUL",
+    "FRONTHAUL",
+    "CORE",
+    "INTERCONNECT"
+   ]
+  }
+ ],
+ "measures": [
+  {
+   "name": "link_hour_count",
+   "agg": "count_distinct",
+   "expr": "link_utilisation_id",
+   "desc": "Count of distinct link-hours in the selected period."
+  },
+  {
+   "name": "discards_total",
+   "agg": "sum",
+   "expr": "discards_count",
+   "desc": "Packets discarded summed over the selected link-hours."
+  },
+  {
+   "name": "errors_total",
+   "agg": "sum",
+   "expr": "errors_count",
+   "desc": "Errored packets summed over the selected link-hours."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "busy_hour_link_count",
+   "desc": "Link-hours that were the link's daily busy hour, the rows a peak-load review reads.",
+   "type": "simple",
+   "measure": "link_hour_count",
+   "filter": "busy_hour_flag = true"
+  },
+  {
+   "name": "discard_link_hour_count",
+   "desc": "Link-hours in which packets were discarded.",
+   "type": "simple",
+   "measure": "link_hour_count",
+   "filter": "discards_count > 0"
+  },
+  {
+   "name": "discard_link_hour_share",
+   "desc": "Share of link-hours with packet discards, a measure of how often links ran out of room.",
+   "type": "ratio",
+   "numerator": "discard_link_hour_count",
+   "denominator": "link_hour_count"
+  }
+ ],
+ "ai_instructions": "One row per topology link per hour. Read utilisation as a rate: never sum or average the mean, p95 or peak percentages across links or hours to one figure. For a busy-hour view, take rows with busy_hour_flag = true and read each link at its own peak. Count link-hours with count distinct link_utilisation_id, and sum discards and errors across hours. The counters carry no customer or subscriber data, so answers may be shared at link level.",
+ "ai_questions": "Which transport links had the highest 95th percentile utilisation in their busy hour in November 2026? | How many link-hours in the last 7 days recorded packet discards? | Which CORE links had peak utilisation above 90 percent in more than three hours a day?",
+ "ai_synonyms": "Link Load Hourly; Transport Utilisation; Backhaul Load Register"
+}

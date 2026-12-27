@@ -1,0 +1,395 @@
+{
+ "ref": "DP091",
+ "name": "Emergency Department Performance Daily",
+ "layer": "gold",
+ "schema_name": "emergency",
+ "table": "emergency_department_performance_daily",
+ "domain": "Emergency, Urgent and Ambulance Care",
+ "domain_code": "emergency",
+ "subdomain": "Emergency Department Operations",
+ "capability": "one governed daily time-standard scorecard per emergency department",
+ "value_stream": "Every Minute Counts",
+ "owner_team": "hc-emergency-care",
+ "grain": "One row per emergency department or urgent treatment centre (organisation_id, as DP076 and DP085 record the department) per local calendar day (report_date); natural key organisation_id and report_date",
+ "description": "The governed daily scorecard of each emergency department and urgent treatment centre: attendances completed that day and how many left within 4 and 6 hours, stayed over 12 and 24 hours (and aged 75 or over beyond 24), left before being seen, returned within 7 days or were admitted, plus ambulance handovers over 60 minutes, hours lost at the door and corridor care hours. Built nightly from attendance, tracking and handover records; counts below small_cell_threshold (default 10) are suppressed outside the system.",
+ "business_value": "Without one daily calculation each hospital reports 4-, 6-, 12- and 24-hour performance, left-before-seen and reattendance from its own clocks, so boards, the ministry and the ambulance service argue over the figures instead of the delays behind them.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "emergency-department-teams",
+  "bed-managers",
+  "regulatory-reporting",
+  "quality-and-safety-teams",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 MeasureReport",
+  "HL7 FHIR R5 Encounter"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP085, DP082, DP076, DP010, DP006 -> DP091 -> board and ministry time-standard returns",
+ "derived": true,
+ "build_schedule": "0 4 * * *",
+ "build_desc": "Nightly dbt model on Databricks that counts DP085 attendances by department and the local day of departure against the 4-, 6-, 12- and 24-hour thresholds, ages patients at arrival from DP010 for the 75-and-over count, finds returns within 7 days of the same patient's previous departure, sums DP076 corridor-space intervals of those attendances, adds DP082 handovers by the day their clock started, and restates the last 8 days.",
+ "consumes": [
+  [
+   "DP085",
+   "Attendances with department, type, arrival, departure, time in department and disposition, and the patient for reattendance."
+  ],
+  [
+   "DP076",
+   "Tracking events in spaces flagged as corridor or non-designated, whose intervals to the next move or departure give corridor care hours."
+  ],
+  [
+   "DP082",
+   "Ambulance handovers at each department: handover minutes over 60 and minutes beyond the handover standard."
+  ],
+  [
+   "DP010",
+   "Birth dates, read only to age patients at arrival for the 75-and-over count; no identifier leaves the build."
+  ]
+ ],
+ "unique": [
+  "ed_performance_day_id",
+  "organisation_id",
+  "report_date"
+ ],
+ "sectors": [
+  "emergency",
+  "hospitals"
+ ],
+ "partition_by": [
+  "report_date"
+ ],
+ "columns": [
+  {
+   "name": "ed_performance_day_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^EDP-[0-9]{8}-ORG-[0-9]{6}$",
+   "desc": "Surrogate key of one department's day, built from the natural key: EDP-, report_date as yyyymmdd and the department's organisation_id; owned by this product",
+   "bd": "Lets a nightly restatement replace its own row rather than add a second, so a department's day is never counted twice in a monthly or national return.",
+   "example": "EDP-20261118-ORG-000147",
+   "syn": "performance day id; department day key"
+  },
+  {
+   "name": "report_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Local calendar day the row reports: attendances and their corridor care by day of departure, ambulance handovers by the day their clock started",
+   "bd": "Counts each completed attendance once, on the day its total time became known, so the day's time-standard figures never change because a patient is still in the department.",
+   "example": "2026-11-18",
+   "syn": "report date; performance date; as of date"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the emergency department or urgent treatment centre, as DP076 and DP085 record the department",
+   "bd": "The department a board, a ministry and the ambulance service hold to the standard; its hospital comes from DP006 part_of_organisation_id for site and group roll-ups.",
+   "example": "ORG-000147",
+   "syn": "department; emergency department; urgent treatment centre"
+  },
+  {
+   "name": "department_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "FULL_ED",
+    "SINGLE_SPECIALTY_ED",
+    "URGENT_TREATMENT_CENTRE",
+    "MINOR_INJURY_UNIT"
+   ],
+   "desc": "Designation of the department on report_date, with DP085's code list: full ED, single-specialty ED, urgent treatment centre or minor injury unit",
+   "bd": "Departments are compared only with their own kind: an urgent treatment centre meets a 4-hour standard far more easily than a full ED, so mixing types flatters the total.",
+   "example": "FULL_ED",
+   "syn": "department type; ED type"
+  },
+  {
+   "name": "completed_attendance_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Attendances at the department that departed on report_date (DP085 departure_ts set), whatever the day they arrived",
+   "bd": "The denominator of every time standard, left-before-seen, reattendance and admission share; patients still in the department count on the day they leave.",
+   "example": "312",
+   "syn": "attendances; completed attendances; departures"
+  },
+  {
+   "name": "within_4h_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of completed_attendance_count, attendances with time_in_department_minutes of 240 or less (DP085)",
+   "bd": "The numerator of the 4-hour standard most systems publish; read against completed attendances of one department type, never against arrivals.",
+   "example": "231",
+   "syn": "within 4 hours; four-hour performance"
+  },
+  {
+   "name": "within_6h_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of completed_attendance_count, attendances with time_in_department_minutes of 360 or less (DP085)",
+   "bd": "The numerator of a 6-hour standard, the target some member states set instead of 4 hours; holding both lets one region report to either rule.",
+   "example": "279",
+   "syn": "within 6 hours; six-hour performance"
+  },
+  {
+   "name": "over_12h_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of completed_attendance_count, attendances with time_in_department_minutes above 720, measured from arrival (DP085)",
+   "bd": "Waits linked to higher 30-day mortality, each a candidate for harm review; counted from arrival, not from the decision to admit, so non-admitted long waits are not missed.",
+   "example": "14",
+   "syn": "12-hour waits; over 12 hours from arrival"
+  },
+  {
+   "name": "over_24h_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of completed_attendance_count, attendances with time_in_department_minutes above 1,440 (DP085)",
+   "bd": "Patients who spent more than a day in the department; some systems report them weekly, and each is a candidate for executive escalation and harm review.",
+   "example": "2",
+   "syn": "24-hour waits; over 24 hours"
+  },
+  {
+   "name": "over_24h_aged_75_plus_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of over_24h_count, patients aged 75 or over at arrival, aged from DP010 birth_date in the build",
+   "bd": "Older patients are harmed most by long trolley waits (delirium, falls, pressure damage), so some systems report them apart with a target that almost none wait beyond 24 hours.",
+   "example": "1",
+   "syn": "over 75s waiting over 24 hours; frail elderly 24-hour waits"
+  },
+  {
+   "name": "left_before_seen_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of completed_attendance_count, attendances with DP085 departure_disposition LEFT_BEFORE_SEEN",
+   "bd": "Patients who gave up waiting before a clinician saw them; a rising share signals unsafe waits and the risk that a sick patient walked out unassessed.",
+   "example": "9",
+   "syn": "left without being seen; did not wait"
+  },
+  {
+   "name": "reattendance_7d_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of completed_attendance_count, attendances that began within 7 days (168 hours) of the same patient's previous departure from any of the system's departments, merges followed",
+   "bd": "Returns soon after discharge suggest a missed diagnosis or an unmet need; planned follow-ups are not told apart (DP085 holds no attendance category), so read it as a trend.",
+   "example": "21",
+   "syn": "7-day reattendance; re-attendance; returns within 7 days"
+  },
+  {
+   "name": "admitted_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of completed_attendance_count, attendances with DP085 departure_disposition ADMITTED",
+   "bd": "The conversion of attendances to beds: admitted patients wait longest for the 4-hour standard, so the day's admissions explain much of a department's performance.",
+   "example": "88",
+   "syn": "admissions from ED; admitted attendances"
+  },
+  {
+   "name": "handovers_over_60m_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Ambulance handovers at the department (DP082 destination_organisation_id) whose clock started on report_date and whose handover_minutes exceeded 60",
+   "bd": "Handovers over an hour, after which most patients were found potentially harmed in one clinical review; the count the hospital and the ambulance service review together each day.",
+   "example": "3",
+   "syn": "60-minute handovers; handover delays over an hour"
+  },
+  {
+   "name": "handover_hours_lost",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Hours lost cannot be negative",
+   "desc": "Hours beyond the handover standard (DP082 minutes_beyond_standard divided by 60) for handovers at the department whose clock started on report_date",
+   "bd": "Ambulance time the department held at its door, the figure the ambulance service sets against its own response performance; summed, never averaged.",
+   "example": "6.40",
+   "syn": "hours lost at hospital; handover delay hours"
+  },
+  {
+   "name": "corridor_care_hours",
+   "type": "DECIMAL(10,2)",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Hours cannot be negative",
+   "desc": "Patient hours in corridor or other non-designated spaces (DP076 corridor_space_flag intervals to the next ZONE_MOVE or DEPARTURE) of attendances that departed on report_date",
+   "bd": "Care given where there is no bay, oxygen point or call bell, which inspectors and boards now ask for; it covers every patient, those awaiting a bed and those still being assessed.",
+   "example": "37.50",
+   "syn": "corridor care; corridor hours; trolley hours in corridors"
+  }
+ ],
+ "measures": [
+  {
+   "name": "completed_attendances",
+   "agg": "sum",
+   "expr": "completed_attendance_count",
+   "desc": "Completed attendances, summed over the selected departments and days; the base of every share."
+  },
+  {
+   "name": "attendances_within_4h",
+   "agg": "sum",
+   "expr": "within_4h_count",
+   "desc": "Completed attendances that left within 4 hours of arrival, summed."
+  },
+  {
+   "name": "attendances_within_6h",
+   "agg": "sum",
+   "expr": "within_6h_count",
+   "desc": "Completed attendances that left within 6 hours of arrival, summed."
+  },
+  {
+   "name": "attendances_over_12h",
+   "agg": "sum",
+   "expr": "over_12h_count",
+   "desc": "Completed attendances with more than 12 hours in the department from arrival, summed."
+  },
+  {
+   "name": "attendances_over_24h",
+   "agg": "sum",
+   "expr": "over_24h_count",
+   "desc": "Completed attendances with more than 24 hours in the department, summed."
+  },
+  {
+   "name": "aged_75_plus_over_24h",
+   "agg": "sum",
+   "expr": "over_24h_aged_75_plus_count",
+   "desc": "Patients aged 75 or over with more than 24 hours in the department, summed."
+  },
+  {
+   "name": "left_before_seen_attendances",
+   "agg": "sum",
+   "expr": "left_before_seen_count",
+   "desc": "Completed attendances that left before being seen by a clinician, summed."
+  },
+  {
+   "name": "reattendances_7d",
+   "agg": "sum",
+   "expr": "reattendance_7d_count",
+   "desc": "Attendances beginning within 7 days of the same patient's previous departure, summed."
+  },
+  {
+   "name": "admitted_attendances",
+   "agg": "sum",
+   "expr": "admitted_count",
+   "desc": "Completed attendances that ended in admission, summed."
+  },
+  {
+   "name": "handovers_over_60m",
+   "agg": "sum",
+   "expr": "handovers_over_60m_count",
+   "desc": "Ambulance handovers at the department that took more than 60 minutes, summed."
+  },
+  {
+   "name": "handover_hours_lost_total",
+   "agg": "sum",
+   "expr": "handover_hours_lost",
+   "desc": "Ambulance hours lost beyond the handover standard at the department, summed."
+  },
+  {
+   "name": "corridor_care_hours_total",
+   "agg": "sum",
+   "expr": "corridor_care_hours",
+   "desc": "Patient hours of corridor or non-designated-space care, summed."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "within_4h_share",
+   "type": "ratio",
+   "numerator": "attendances_within_4h",
+   "denominator": "completed_attendances",
+   "desc": "Share of completed attendances that left within 4 hours of arrival, by department type and period; the headline time standard."
+  },
+  {
+   "name": "over_12h_share",
+   "type": "ratio",
+   "numerator": "attendances_over_12h",
+   "denominator": "completed_attendances",
+   "desc": "Share of completed attendances with more than 12 hours in the department from arrival, by department type and period; the long-wait measure boards read beside the 4-hour standard."
+  },
+  {
+   "name": "left_before_seen_share",
+   "type": "ratio",
+   "numerator": "left_before_seen_attendances",
+   "denominator": "completed_attendances",
+   "desc": "Share of completed attendances that left before being seen; a safety indicator read beside the wait to a clinician."
+  },
+  {
+   "name": "reattendance_7d_share",
+   "type": "ratio",
+   "numerator": "reattendances_7d",
+   "denominator": "completed_attendances",
+   "desc": "Share of completed attendances that were returns within 7 days of a previous departure; a quality indicator read as a trend."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "emergency_department_performance_daily_reconciles_to_attendances",
+   "type": "accuracy",
+   "selector": "report_date,organisation_id,completed_attendance_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Per department and report_date, completed_attendance_count equals DP085 attendances of that department whose departure_ts falls on that local day; a gap means the scorecard and the attendance record disagree."
+  },
+  {
+   "id": "emergency_department_performance_daily_nested_counts",
+   "type": "accuracy",
+   "selector": "completed_attendance_count,within_4h_count,within_6h_count,over_12h_count,over_24h_count,over_24h_aged_75_plus_count,left_before_seen_count,reattendance_7d_count,admitted_count",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "within_4h_count <= within_6h_count <= completed_attendance_count, over_24h_aged_75_plus_count <= over_24h_count <= over_12h_count, and the left-before-seen, reattendance and admitted counts never exceed completed attendances."
+  }
+ ],
+ "ai_instructions": "One row per department and local day, restated for 8 days. Add counts and hours across days and departments; take shares as ratios of summed measures, never averages of daily shares. Compare departments within one department_type. Attendances count by day of departure, handovers by clock start. Counts below small_cell_threshold (default 10) are suppressed in releases outside the system.",
+ "ai_questions": "What share of completed attendances at each full emergency department left within 4 hours in October 2026? | Which departments had the most 12-hour waits and the most ambulance hours lost at handover last week? | How has the left-before-seen share at each urgent treatment centre changed over the last 30 days?",
+ "ai_synonyms": "ED Performance Daily; Emergency Department Scorecard; A&E Time Standards; ED Daily Dashboard"
+}

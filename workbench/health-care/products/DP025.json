@@ -1,0 +1,373 @@
+{
+ "ref": "DP025",
+ "name": "Record Access Anomaly Alert",
+ "layer": "gold",
+ "schema_name": "patient",
+ "table": "record_access_anomaly_alert",
+ "domain": "Patient Identity and Consent",
+ "domain_code": "patient",
+ "subdomain": "Digital Access and Access Transparency",
+ "capability": "detection and privacy review of inappropriate access to patient records",
+ "value_stream": "Know the Patient",
+ "owner_team": "hc-patient-administration",
+ "grain": "One row per access event, or burst of events by one user, that an access rule flagged for privacy review, updated in place with its review outcome.",
+ "description": "Alerts raised on the regional access log (DP018) when an access breaks a care-team rule: no care relationship with the patient, access by a professional or organisation the patient's restriction names, an emergency override, bulk browsing, repeated denied attempts or access without a valid role assignment. Each alert keeps the accessor, the first event, event and patient counts, the rule-set version and the privacy review outcome, linked to any breach raised (GDPR Art 32).",
+ "business_value": "Without alerts nobody reviews who opens which record: a colleague's or neighbour's record is read unnoticed, a stolen account browses thousands of patients for days, and the health system cannot show a supervisory authority that its access controls detect misuse.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "streaming",
+ "consumers": [
+  "data-protection-officers",
+  "information-governance",
+  "cyber-security-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "data-protection-officers",
+  "information-governance"
+ ],
+ "standards": [
+  "Regulation (EU) 2016/679 (GDPR) Articles 32 to 34",
+  "Regulation (EU) 2025/327 (EHDS) Annex II",
+  "HL7 FHIR R5 AuditEvent",
+  "IHE Basic Audit Log Patterns (BALP)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived, continuous Spark Structured Streaming over the regional access log), with review decisions from the privacy officers' review queue (health.privacy-review.alert-decision.v1 over Redpanda)",
+ "taxonomy_lineage": "DP001, DP010, DP011, DP018, DP028, DP029, DP030, DP033, DP054, DP117, DP358, DP361, DP390, DP399 -> DP025 -> privacy officers' review queue and breach handling (DP399)",
+ "sectors": [
+  "hospitals",
+  "emergency",
+  "primary-care",
+  "mental-health",
+  "diagnostics",
+  "cross-industry"
+ ],
+ "derived": true,
+ "build_sql": "APPLY CHANGES INTO hc_gold.patient.record_access_anomaly_alert\nFROM (\n  SELECT alr.* FROM STREAM(hc_bronze.patient.patient_record_access_event) AS e,\n    LATERAL evaluate_access_alert_rules(e.access_event_id, e.patient_id, e.accessor_practitioner_id,\n                                        e.accessor_employee_id, e.accessed_at, 'RAR-2026.3') AS alr\n  WHERE alr.access_alert_id IS NOT NULL\n  UNION ALL\n  SELECT d.* FROM STREAM(read_kafka(bootstrapServers => '${redpanda_bootstrap}',\n                                    subscribe => 'health.privacy-review.alert-decision.v1')) AS k,\n    LATERAL parse_alert_review_decision(CAST(k.value AS STRING)) AS d\n)\nKEYS (access_alert_id)\nIGNORE NULL UPDATES\nSEQUENCE BY sequence_at\nCOLUMNS * EXCEPT (sequence_at)\nSTORED AS SCD TYPE 1",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks (APPLY CHANGES, SCD type 1, IGNORE NULL UPDATES): each logged access, denied ones included, runs the versioned rule set against current state. The care-relationship test passes when the patient has an encounter at the accessor's organisation (DP028), an ADT event or ward stay naming the accessor or their ward assignment (DP033, DP054), an episode, referral or care-team allocation of the accessor or their organisation (DP029, DP030, DP117), within the rule set's time window. Ward assignments cover the locations below them (DP001). Named restrictions come from active DP011 records; leavers and expired roles from DP358 and DP390; an access with no named person (a shared or unidentified account) raises NO_VALID_ASSIGNMENT. A burst stays one alert. Review decisions from the privacy review queue update only the review columns, by access_alert_id.",
+ "consumes": [
+  [
+   "DP018",
+   "Every logged access, granted or denied, that the rules test, and the events behind each alert's event and patient counts."
+  ],
+  [
+   "DP028",
+   "Encounters of the patient at the accessor's organisation (service_provider_organisation_id), the first care-relationship test."
+  ],
+  [
+   "DP033",
+   "ADT events of the patient naming the accessor as attending clinician, a care relationship during a stay."
+  ],
+  [
+   "DP054",
+   "Ward stays of the patient with their attending practitioner and ward, so staff assigned to that ward count as the care team."
+  ],
+  [
+   "DP029",
+   "Active episodes of the patient with their managing organisation and care manager."
+  ],
+  [
+   "DP030",
+   "Referrals of the patient to or from the accessor's organisation, a care relationship before any encounter exists."
+  ],
+  [
+   "DP117",
+   "Care team and caseload allocations open at access time (discharged_at null or later) naming the accessor as care coordinator, key worker or named lead."
+  ],
+  [
+   "DP390",
+   "The accessor's role and care-team assignments, matched on information_system_id and the person, the version current at accessed_at, for the ward test and the NO_VALID_ASSIGNMENT rule."
+  ],
+  [
+   "DP001",
+   "The location hierarchy (parent_location_id), so a site- or ward-level assignment in DP390 covers the wards, bays and beds the patient occupied."
+  ],
+  [
+   "DP011",
+   "Active EHDS access restrictions and information-sharing denials naming a practitioner or organisation, for NAMED_RESTRICTION_ACCESS."
+  ],
+  [
+   "DP358",
+   "Employment status and leaving date, so an access after the leaving date is flagged."
+  ],
+  [
+   "DP361",
+   "The accessor's practitioner record and its employee_id, so one person is followed across both registers."
+  ]
+ ],
+ "partition_by": [
+  "raised_at"
+ ],
+ "columns": [
+  {
+   "name": "access_alert_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AAL-[0-9]{10}$",
+   "desc": "Identifier of one access alert, minted when a rule first fires on an access event or burst of events",
+   "bd": "The case reference privacy officers quote to the accessor's manager and to HR and, when a breach is raised, in the breach record.",
+   "example": "AAL-0000418772",
+   "syn": "alert id; access alert number"
+  },
+  {
+   "name": "raised_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Time (UTC) the rule fired, normally within minutes of the event reaching the access log; the as-of time and partition key",
+   "bd": "Starts the review clock: open alerts past the review target are escalated, and a stolen account found by BULK_ACCESS can be suspended the same day.",
+   "example": "2026-11-18T14:36:52Z",
+   "syn": "alert time; raised time"
+  },
+  {
+   "name": "alert_rule",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "NO_CARE_RELATIONSHIP",
+    "NAMED_RESTRICTION_ACCESS",
+    "BREAK_GLASS_REVIEW",
+    "BULK_ACCESS",
+    "REPEATED_DENIED_ACCESS",
+    "NO_VALID_ASSIGNMENT"
+   ],
+   "desc": "Rule that fired: no care relationship, access by a professional or organisation the patient's restriction names, emergency override, bulk access, repeated denied attempts or no valid role assignment",
+   "bd": "NO_CARE_RELATIONSHIP, NAMED_RESTRICTION_ACCESS, BREAK_GLASS_REVIEW (every override) and NO_VALID_ASSIGNMENT test one access; BULK_ACCESS and REPEATED_DENIED_ACCESS find stolen or misused accounts.",
+   "example": "NO_CARE_RELATIONSHIP",
+   "syn": "alert type; detection rule"
+  },
+  {
+   "name": "rule_set_version",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Version of the access rule set, with its thresholds and time windows, that raised the alert, such as RAR-2026.3",
+   "bd": "Lets privacy officers compare alert volume and precision before and after a rule change, and show which detection controls were in force on a given date.",
+   "example": "RAR-2026.3",
+   "syn": "rule version; detection rule set"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the patient whose record was accessed; null when the alert spans several patients (distinct_patient_count above 1)",
+   "bd": "Names whose privacy may have been breached, and who must be told when a confirmed breach is likely to put them at high risk (GDPR Art 34).",
+   "example": "PT-0004823117",
+   "syn": "patient; record subject"
+  },
+  {
+   "name": "accessor_practitioner_id",
+   "type": "STRING",
+   "fk": "DP361.practitioner_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PR-[0-9]{8}$",
+   "desc": "Practitioner Register (DP361) key of the health professional whose access was flagged, from the access event; null for staff without a practitioner record and for system accounts",
+   "bd": "Names the professional whose access is reviewed; it is personal data about a member of staff, seen only by privacy officers and never by colleagues.",
+   "example": "PR-00031477",
+   "syn": "accessing practitioner; flagged professional"
+  },
+  {
+   "name": "accessor_employee_id",
+   "type": "STRING",
+   "fk": "DP358.employee_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^EMP-[0-9]{7}$",
+   "desc": "Employee Register (DP358) key of the accessor's own employment record, for a practitioner through DP361 employee_id; null for agency, external and system accounts",
+   "bd": "Lets the review reach the line manager and HR and tests the leaver rule; agency and external accessors are traced through their practitioner record instead.",
+   "example": "EMP-0201846",
+   "syn": "accessing employee; flagged staff member"
+  },
+  {
+   "name": "user_access_assignment_id",
+   "type": "STRING",
+   "fk": "DP390.user_access_assignment_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Information System User Access Register (DP390) key of the role or care-team assignment the account held in the logging system at access time; null when none was valid",
+   "bd": "Shows what access the user had been granted, so a review tells an over-broad role (fix the role) from misuse of a correct one (address the person).",
+   "example": "UAA-0000418772",
+   "syn": "role assignment; access assignment",
+   "regex": "^UAA-[0-9]{10}$"
+  },
+  {
+   "name": "first_access_event_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP018.access_event_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^AE-[0-9]{13}$",
+   "desc": "Patient Record Access Event (DP018) key of the first access event in the alert; the alert covers the accessor's events from it up to raised_at",
+   "bd": "Opens the evidence: the reviewer reads the logged events with their purpose and claimed care context, not a summary, as a contested decision requires.",
+   "example": "AE-0004188721937",
+   "syn": "first event; triggering access event"
+  },
+  {
+   "name": "access_event_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "an alert covers at least one access action",
+   "desc": "Individual access actions in the alert: the sum of DP018 event_count over the accessor's events in the alert window",
+   "bd": "Separates one glance from sustained reading; a large count on one record, or across patients, is the first thing the accessor is asked to explain.",
+   "example": "37",
+   "syn": "access actions; events in alert"
+  },
+  {
+   "name": "distinct_patient_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 1",
+   "range_msg": "an alert touches at least one patient's record",
+   "desc": "Distinct patients whose records the alert's events touched; 1 for alerts on one patient",
+   "bd": "Sizes a possible breach: a bulk-access alert over hundreds of patients, once confirmed, is assessed for notification within 72 hours of awareness (GDPR Art 33).",
+   "example": "1",
+   "syn": "patients touched; records accessed"
+  },
+  {
+   "name": "care_relationship_found_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when an encounter, ADT event, ward stay, episode, referral or care-team allocation linked the accessor or their organisation to the patient at access time",
+   "bd": "Context for the reviewer: an override or heavy read inside a care relationship is usually explained by care, while one outside it needs the accessor's stated reason.",
+   "example": "false",
+   "syn": "care relationship; legitimate relationship found"
+  },
+  {
+   "name": "review_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "OPEN",
+    "UNDER_REVIEW",
+    "JUSTIFIED",
+    "INAPPROPRIATE",
+    "ESCALATED_BREACH"
+   ],
+   "desc": "Review state from the privacy officers' review queue: OPEN, UNDER_REVIEW, JUSTIFIED, INAPPROPRIATE or ESCALATED_BREACH",
+   "bd": "OPEN awaits review; UNDER_REVIEW awaits the accessor's answer; JUSTIFIED found a care reason; INAPPROPRIATE found none; ESCALATED_BREACH is recorded as a breach in DP399.",
+   "example": "UNDER_REVIEW",
+   "syn": "review outcome; alert status"
+  },
+  {
+   "name": "reviewed_by_employee_id",
+   "type": "STRING",
+   "fk": "DP358.employee_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^EMP-[0-9]{7}$",
+   "desc": "Employee Register (DP358) key of the privacy officer who recorded the latest review decision; null while the alert is OPEN",
+   "bd": "Shows that a named, independent person decided each alert, the evidence of a working control that a supervisory authority asks for.",
+   "example": "EMP-0187342",
+   "syn": "reviewer; privacy officer"
+  },
+  {
+   "name": "reviewed_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the alert reached JUSTIFIED, INAPPROPRIATE or ESCALATED_BREACH; null while open or under review",
+   "bd": "Measures how fast alerts are closed; a slow review delays the moment a breach is established and its 72-hour notification clock starts (GDPR Art 33).",
+   "example": "2026-11-21T10:05:00Z",
+   "syn": "review time; closed at"
+  },
+  {
+   "name": "data_breach_id",
+   "type": "STRING",
+   "fk": "DP399.data_breach_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Personal Data Breach Register (DP399) key of the breach recorded from this alert; set only on ESCALATED_BREACH",
+   "bd": "Links the alert to the breach record, its risk assessment and any notification, so the evidence chain from access log to authority is complete.",
+   "example": "PDB-2026-000417",
+   "syn": "breach id; breach record",
+   "regex": "^PDB-[0-9]{4}-[0-9]{6}$"
+  }
+ ],
+ "measures": [
+  {
+   "name": "alert_count",
+   "agg": "count_distinct",
+   "expr": "access_alert_id",
+   "desc": "Count of distinct access alerts in the selected period."
+  },
+  {
+   "name": "flagged_access_action_total",
+   "agg": "sum",
+   "expr": "access_event_count",
+   "desc": "Access actions covered by the selected alerts; one event can sit in alerts of two rules, so never read it as distinct events."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_alert_count",
+   "type": "simple",
+   "measure": "alert_count",
+   "filter": "review_status IN ('OPEN', 'UNDER_REVIEW')",
+   "desc": "Alerts not yet decided, the privacy officers' review workload; old open alerts are the backlog a supervisory authority would ask about."
+  },
+  {
+   "name": "reviewed_alert_count",
+   "type": "simple",
+   "measure": "alert_count",
+   "filter": "review_status IN ('JUSTIFIED', 'INAPPROPRIATE', 'ESCALATED_BREACH')",
+   "desc": "Alerts with a review decision, the base against which rule precision is measured."
+  },
+  {
+   "name": "inappropriate_alert_count",
+   "type": "simple",
+   "measure": "alert_count",
+   "filter": "review_status IN ('INAPPROPRIATE', 'ESCALATED_BREACH')",
+   "desc": "Alerts where review found no legitimate reason for the access, including those recorded as personal data breaches."
+  },
+  {
+   "name": "inappropriate_alert_share",
+   "type": "ratio",
+   "numerator": "inappropriate_alert_count",
+   "denominator": "reviewed_alert_count",
+   "desc": "Share of reviewed alerts found inappropriate, by rule and rule-set version; a low share means a rule sends privacy officers too many justified accesses."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "access_alert_review_fields_consistent",
+   "type": "accuracy",
+   "selector": "review_status,reviewed_at,reviewed_by_employee_id,data_breach_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "reviewed_at and reviewed_by_employee_id are set exactly when review_status is JUSTIFIED, INAPPROPRIATE or ESCALATED_BREACH, and data_breach_id exactly when it is ESCALATED_BREACH."
+  },
+  {
+   "id": "access_alert_daily_volume",
+   "type": "anomaly_detection",
+   "selector": "access_alert_id,raised_at",
+   "threshold": 0.5,
+   "operator": "<=",
+   "severity": "warn",
+   "description": "Daily alert count more than 50 percent below or above its 28-day median is held for review: a fall to zero usually means DP018 stopped arriving or a rule broke, not that misuse stopped."
+  }
+ ],
+ "ai_instructions": "One row per alert, updated as it is reviewed: count with count_distinct access_alert_id; never read summed access_event_count as distinct events. Agents get no patient, accessor or reviewer column: answer with counts by rule, status and period. Never tell an accessor or manager that a patient restriction exists; NAMED_RESTRICTION_ACCESS is reviewed as a care-reason question.",
+ "ai_questions": "How many access alerts were raised in October 2026, by rule? | How many alerts are still open or under review, and how many of them were raised more than 14 days ago? | What share of reviewed alerts was found inappropriate, by rule?",
+ "ai_synonyms": "Access Anomaly Alerts; Inappropriate Access Alerts; Privacy Monitoring Alerts; Record Snooping Alerts"
+}

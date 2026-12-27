@@ -1,0 +1,776 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP036 | Patient Access and Flow
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.scheduling.appointment-reminder.v1 -> Databricks Unity Catalog hc_bronze.access.appointment_reminder_and_response_log (Delta)
+# Lineage   : Scheduling systems -> DP036 -> no downstream product yet; also read by DP062
+# Grain     : One row per reminder or booking message sent for an appointment, with the delivery report and the patient's reply merged into the same row as they arrive
+# Standards : HL7 FHIR R5 Communication; Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_access.appointment_reminder_and_response_log_v1
+name: Appointment Reminder and Response Log
+description: 'Log of each reminder or booking message sent to a patient about an appointment, one row per message
+  from the scheduling system''s messaging gateway, with the delivery report and the patient''s reply merged in as
+  they arrive: channel, template code, reminder sequence, delivery result, reply and language. Its cvm-marketing
+  equivalent is the outbound communication record (DP068); this product never carries that key. Wording never names
+  a clinic that would reveal a restricted category.'
+domain: Patient Access and Flow
+tags:
+- health-care
+- bronze
+- source-aligned
+- access
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp036
+  taxonomy-domain: access
+  industry: health-care
+  layer: bronze
+  criticality: medium
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P5Y
+  owner-team: hc-patient-flow
+  business-value: Without it no one can tell a patient who never got the reminder from one who ignored it, so failed
+    contact details look like no-shows, reminders are not tuned by channel or timing, and cancel requests reach
+    the clinic too late to refill.
+  grain: One row per reminder or booking message sent for an appointment, with the delivery report and the patient's
+    reply merged into the same row as they arrive
+  consumers: patient-administration, capacity-planners, data-scientists, ai-agents
+  generated-by: industry-models
+  standards: HL7 FHIR R5 Communication; Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-patient-flow
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-patient-flow'
+    oncall: hc-patient-flow-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Patient Access and Flow
+    subdomain: Booking and Clinic Scheduling
+    businessCapability: reminders and booking messages sent to patients, with their delivery and replies
+    valueStream: Right Care, Right Time
+exposes:
+- exposeId: appointment_reminder_and_response_log
+  title: Appointment Reminder and Response Log
+  description: 'Without it no one can tell a patient who never got the reminder from one who ignored it, so failed
+    contact details look like no-shows, reminders are not tuned by channel or timing, and cancel requests reach
+    the clinic too late to refill. Grain: One row per reminder or booking message sent for an appointment, with
+    the delivery report and the patient''s reply merged into the same row as they arrive'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - access
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P5Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: access
+      table: appointment_reminder_and_response_log
+      region: eu-central-1
+      partitionBy: &id001
+      - sent_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: reminder_message_id
+      type: STRING
+      required: true
+      description: Key minted by the messaging gateway when a reminder or booking message is queued for sending;
+        the patient's reply is held on the same row
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Reminder Message ID
+      businessDefinition: One key per message lets a reminder and its reply count once, so reach is measured against
+        messages actually sent.
+      validationRules:
+      - type: regex
+        constraint: ^RM-[0-9]{12}$
+        message: Value must match pattern ^RM-[0-9]{12}$
+      tags:
+      - primary-key
+      labels:
+        example: RM-202611040001
+        synonyms: message id; reminder id; reminder key
+    - name: appointment_id
+      type: STRING
+      required: true
+      description: Appointment Register (DP026) key of the appointment the message is about (FHIR Appointment.id)
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Appointment ID
+      businessDefinition: Links each reminder to the booking, so reach and replies are read against whether the
+        patient came.
+      validationRules:
+      - type: regex
+        constraint: ^AP-[0-9]{11}$
+        message: Value must match pattern ^AP-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: AP-20261104882
+        synonyms: appointment; booking id
+        references: bronze.hc_access.appointment_register_v1.appointment_id
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the recipient patient (FHIR Communication.recipient)
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Shows whether this person was reached at all; follow DP010 merges to the survivor before
+        counting people.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: recipient; patient
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: reminder_channel
+      type: STRING
+      required: true
+      description: 'Channel the message was sent by: SMS, APP_NOTIFICATION, EMAIL, LETTER or AUTOMATED_CALL'
+      sensitivity: internal
+      businessName: Reminder Channel
+      businessDefinition: Reach differs sharply by channel; the reminder mix is set on these counts, and a letter
+        is the fallback when no digital contact works.
+      validationRules:
+      - type: enum
+        constraint: SMS,APP_NOTIFICATION,EMAIL,LETTER,AUTOMATED_CALL
+        message: 'Value must be one of: SMS, APP_NOTIFICATION, EMAIL, LETTER, AUTOMATED_CALL'
+      tags:
+      - dimension
+      labels:
+        example: SMS
+        synonyms: message channel; reminder channel
+    - name: message_template_code
+      type: STRING
+      required: false
+      description: Code of the message template from the scheduling system's template library; a restricted service
+        is sent under a generic template, so the restriction is applied and not shown
+      sensitivity: internal
+      businessName: Message Template Code
+      businessDefinition: Shows which wording was used, so the rule that no restricted clinic name reaches a patient's
+        phone or post can be audited against what was sent.
+      labels:
+        example: TPL-APPT-GENERIC-01
+        synonyms: template; message template
+    - name: reminder_number
+      type: INTEGER
+      required: true
+      description: 'Position of this message in the reminder sequence for the appointment: 1 for the first reminder
+        or booking confirmation, 2 for the next, and so on'
+      sensitivity: internal
+      businessName: Reminder Number
+      businessDefinition: Shows whether the first reminder, a second chase or a last call was ignored; reply rates
+        fall off quickly after the first message.
+      validationRules:
+      - type: range
+        constraint: '>= 1'
+        message: Reminder numbers start at 1
+      tags:
+      - dimension
+      labels:
+        example: '1'
+        synonyms: reminder sequence; reminder order
+    - name: lead_time_hours
+      type: INTEGER
+      required: false
+      description: Whole hours from sent_at to the appointment's scheduled start; negative when a message is sent
+        after the start
+      sensitivity: internal
+      businessName: Lead Time Hours
+      businessDefinition: Shows whether a reminder came too early to be remembered or too late to act on, the input
+        to the reminder schedule.
+      labels:
+        example: '72'
+        synonyms: hours before appointment; lead hours
+    - name: sent_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the message was handed to the sending channel
+      sensitivity: internal
+      businessName: Sent At
+      businessDefinition: Dates reach and replies, and anchors the lead time before the appointment.
+      labels:
+        example: '2026-11-01T08:00:00Z'
+        synonyms: send time; sent time
+    - name: sent_date
+      type: DATE
+      required: true
+      description: Local calendar day of sent_at; the as-of date of the message and the partition key
+      sensitivity: internal
+      businessName: Sent Date
+      businessDefinition: Counts messages by the clinic's calendar day, so a reminder sent at 23:30 is not counted
+        on the next day.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-01'
+        synonyms: send day; reminder date
+    - name: delivery_status
+      type: STRING
+      required: true
+      description: 'Delivery result reported by the channel provider: SENT (handed to the channel, no delivery report
+        yet), DELIVERED, FAILED (the channel refused the message) or BOUNCED (accepted, then returned undelivered);
+        the row is merged as each report arrives'
+      sensitivity: internal
+      businessName: Delivery Status
+      businessDefinition: A failed or bounced reminder means the patient was never told, so it is a contact-details
+        problem to fix, not a missed appointment to blame on the patient.
+      validationRules:
+      - type: enum
+        constraint: SENT,DELIVERED,FAILED,BOUNCED
+        message: 'Value must be one of: SENT, DELIVERED, FAILED, BOUNCED'
+      tags:
+      - dimension
+      labels:
+        example: DELIVERED
+        synonyms: delivery result; send outcome
+    - name: reminder_response_type
+      type: STRING
+      required: true
+      description: 'The patient''s reply to this message: CONFIRMED, CANCEL_REQUESTED, REBOOK_REQUESTED, or NONE
+        when no reply came'
+      sensitivity: internal
+      businessName: Reminder Response Type
+      businessDefinition: A cancel request is a slot the clinic can refill; a NONE reply to a delivered reminder
+        is an early warning of a missed attendance.
+      validationRules:
+      - type: enum
+        constraint: CONFIRMED,CANCEL_REQUESTED,REBOOK_REQUESTED,NONE
+        message: 'Value must be one of: CONFIRMED, CANCEL_REQUESTED, REBOOK_REQUESTED, NONE'
+      tags:
+      - dimension
+      labels:
+        example: CANCEL_REQUESTED
+        synonyms: reply type; response
+    - name: responded_at
+      type: TIMESTAMP
+      required: false
+      description: Time (UTC) of the patient's reply; null when reminder_response_type is NONE
+      sensitivity: internal
+      businessName: Responded At
+      businessDefinition: How long before the appointment the patient replied decides whether a freed slot can still
+        be offered to the waiting list.
+      labels:
+        example: '2026-11-02T18:14:00Z'
+        synonyms: reply time; responded time
+    - name: language_code
+      type: STRING
+      required: false
+      description: BCP 47 language tag of the message wording, for example en or ro, matching the patient's preferred
+        language on DP010
+      sensitivity: internal
+      semanticType: language_code
+      businessName: Language Code
+      businessDefinition: Shows whether reminders reach patients in their own language, the basis for interpreter
+        and translation requests.
+      validationRules:
+      - type: regex
+        constraint: ^[a-z]{2,3}(-[A-Z]{2})?$
+        message: Value must match pattern ^[a-z]{2,3}(-[A-Z]{2})?$
+      labels:
+        example: en
+        synonyms: message language; wording language
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: appointment_reminder_and_response_log_key_unique
+        type: uniqueness
+        selector: reminder_message_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (reminder_message_id) must be unique per record.
+      - id: appointment_reminder_and_response_log_required_complete
+        type: completeness
+        selector: appointment_id,patient_id,reminder_channel,reminder_number,sent_at,sent_date,delivery_status,reminder_response_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: appointment_reminder_and_response_log_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: appointment_reminder_and_response_log_reminder_message_id_valid
+        type: valid_values
+        selector: reminder_message_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^RM-[0-9]{12}$.
+      - id: appointment_reminder_and_response_log_appointment_id_valid
+        type: valid_values
+        selector: appointment_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^AP-[0-9]{11}$.
+      - id: appointment_reminder_and_response_log_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: appointment_reminder_and_response_log_reminder_channel_valid
+        type: valid_values
+        selector: reminder_channel
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SMS, APP_NOTIFICATION, EMAIL, LETTER, AUTOMATED_CALL.'
+      - id: appointment_reminder_and_response_log_delivery_status_valid
+        type: valid_values
+        selector: delivery_status
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: SENT, DELIVERED, FAILED, BOUNCED.'
+      - id: appointment_reminder_and_response_log_reminder_response_type_valid
+        type: valid_values
+        selector: reminder_response_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: CONFIRMED, CANCEL_REQUESTED, REBOOK_REQUESTED, NONE.'
+      - id: appointment_reminder_and_response_log_language_code_valid
+        type: valid_values
+        selector: language_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^[a-z]{2,3}(-[A-Z]{2})?$.
+      - id: appointment_reminder_and_response_log_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: appointment_reminder_and_response_log_appointment_id_ref
+        type: valid_values
+        selector: appointment_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null appointment_id must exist in Appointment Register (DP026).
+      - id: appointment_reminder_and_response_log_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-patient-flow
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-patient-administration
+      - group:hc-capacity-planners
+      - group:hc-data-scientists
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-access-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        access: deny
+        tags:
+        - pii
+        - ai-agents
+      - principal: group:hc-capacity-planners
+        columns:
+        - patient_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-data-scientists
+        columns:
+        - patient_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        access: deny
+        tags:
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Reminders and booking messages sent to patients, with their delivery and replies within
+        the Patient Access and Flow domain only; outputs must respect the product's classification and sovereignty
+        policy, and no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: appointment_reminder_and_response_log_semantic_model
+    description: 'Business semantics of Appointment Reminder and Response Log (DP036) for analysts, BI tools and
+      AI agents. Grain: One row per reminder or booking message sent for an appointment, with the delivery report
+      and the patient''s reply merged into the same row as they arrive Exports to an Open Semantic Interchange (Apache
+      Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: sent_date
+    entities:
+    - name: reminder_message_id
+      type: primary
+      expr: reminder_message_id
+      description: Primary key. One row per reminder or booking message sent for an appointment, with the delivery
+        report and the patient's reply merged into the same row as they arrive
+    - name: appointment_id
+      type: foreign
+      expr: appointment_id
+      description: References Appointment Register (DP026); joins to its primary entity of the same name. Appointment
+        Register (DP026) key of the appointment the message is about (FHIR Appointment.id)
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the recipient patient (FHIR Communication.recipient)
+    dimensions:
+    - name: reminder_channel
+      type: categorical
+      expr: reminder_channel
+      description: 'Channel the message was sent by: SMS, APP_NOTIFICATION, EMAIL, LETTER or AUTOMATED_CALL'
+    - name: reminder_number
+      type: categorical
+      expr: reminder_number
+      description: 'Position of this message in the reminder sequence for the appointment: 1 for the first reminder
+        or booking confirmation, 2 for the next, and so on'
+    - name: sent_date
+      type: time
+      expr: sent_date
+      description: Local calendar day of sent_at; the as-of date of the message and the partition key
+      typeParams:
+        timeGranularity: day
+    - name: delivery_status
+      type: categorical
+      expr: delivery_status
+      description: 'Delivery result reported by the channel provider: SENT (handed to the channel, no delivery report
+        yet), DELIVERED, FAILED (the channel refused the message) or BOUNCED (accepted, then returned undelivered);
+        the row is merged as each report arrives'
+    - name: reminder_response_type
+      type: categorical
+      expr: reminder_response_type
+      description: 'The patient''s reply to this message: CONFIRMED, CANCEL_REQUESTED, REBOOK_REQUESTED, or NONE
+        when no reply came'
+    measures:
+    - name: reminder_count
+      description: Count of distinct reminder or booking messages; one appointment has several, so never read it
+        as a count of appointments.
+      agg: count_distinct
+      expr: reminder_message_id
+      createMetric: false
+      aggTimeDimension: sent_date
+    - name: patient_count
+      description: Distinct patients sent a message in the filter; a patient may get several messages, so never
+        add it across channels.
+      agg: count_distinct
+      expr: patient_id
+      createMetric: false
+      aggTimeDimension: sent_date
+    metrics:
+    - name: delivered_reminder_count
+      description: Messages that reached the channel; the base for reply rates, so undelivered messages are not
+        counted as ignored.
+      type: simple
+      measure: reminder_count
+      filter: delivery_status = 'DELIVERED'
+      owner: hc-patient-flow
+    - name: reply_count
+      description: 'Delivered messages that got a reply of any kind: confirmed, cancel requested or rebook requested.'
+      type: simple
+      measure: reminder_count
+      filter: delivery_status = 'DELIVERED' AND reminder_response_type <> 'NONE'
+      owner: hc-patient-flow
+    - name: reply_share
+      description: Share of delivered messages that got a reply, by channel, reminder number and month; the reminder
+        response indicator.
+      type: ratio
+      numerator: reply_count
+      denominator: delivered_reminder_count
+      owner: hc-patient-flow
+    - name: cancel_request_count
+      description: Messages answered with a cancel request; each is a slot to refill before the appointment time.
+      type: simple
+      measure: reminder_count
+      filter: reminder_response_type = 'CANCEL_REQUESTED'
+      owner: hc-patient-flow
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per reminder or booking message sent for an appointment, with the delivery report and the patient's
+        reply merged into the same row as they arrive
+      ai-instructions: 'One row per message with its reply on the same row: count distinct reminder_message_id,
+        never appointments. Base reply rates on delivered messages only, since a failed or bounced reminder was
+        never received. patient_id is personal data: answer with counts by reminder_channel, reminder_number and
+        reminder_response_type, suppressing cells below 10.'
+      ai-example-questions: What share of delivered reminders got a reply in October 2026, by channel? | How many
+        reminders failed or bounced in the last 30 days, by channel? | How many cancel requests came by reply to
+        a reminder in September 2026, by reminder number?
+      ai-synonyms: Appointment Reminder Log; Reminder Response Register; Booking Message Log
+  lifecycle:
+    state: preview
+    retention: P5Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp036_appointment_reminder_and_response_log.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-appointment-reminder-and-response-log
+  description: Continuously lands health.scheduling.appointment-reminder.v1 events from the Redpanda Kafka cluster
+    into the governed Delta table hc_bronze.access.appointment_reminder_and_response_log on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - appointment_reminder_and_response_log
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: incremental_merge
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.scheduling.appointment-reminder.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/access/dlq/appointment_reminder_and_response_log
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.scheduling.appointment-reminder.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-appointment-reminder-and-response-log-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_access.missed_appointment_risk_scores_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Scheduling system reminder and messaging gateway events, sent and reply status (streaming
+      over Redpanda)
+    taxonomy-lineage: Scheduling systems -> DP036 -> no downstream product yet; also read by DP062
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-patient-flow
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P5Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp036_appointment_reminder_and_response_log.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp036_appointment_reminder_and_response_log.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-patient-administration
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-capacity-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-scientists
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-access-pipeline
+    permissions:
+    - write
+    - insert
+    - update

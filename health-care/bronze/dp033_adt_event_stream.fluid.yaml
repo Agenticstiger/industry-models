@@ -1,0 +1,980 @@
+# FLUID data product contract - Health Care industry accelerator (schema v0.7.6)
+# Taxonomy  : DP033 | Patient Access and Flow
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic health.pas.adt-event.v1 -> Databricks Unity Catalog hc_bronze.access.adt_event_stream (Delta)
+# Lineage   : Hospital PAS HL7 v2 ADT feed -> DP033 -> DP023, DP025, DP047, DP054, DP061, DP119
+# Grain     : One row per ADT event emitted by a hospital PAS (pre-admit, admit, registration, transfer, discharge, class change, update, cancel admit, transfer or discharge, leave of absence start or return), deduplicated on adt_event_id so a resent HL7 v2 message lands once.
+# Standards : HL7 v2 ADT messages (EVN and PV1 segments); HL7 FHIR R5 EncounterHistory; IHE ITI Patient Administration Management (PAM); Regulation (EU) 2016/679 (GDPR) Article 9
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.hc_access.adt_event_stream_v1
+name: ADT Event Stream
+description: 'Real-time stream of every admission, transfer, discharge, registration, leave and cancellation the
+  six hospitals'' patient administration systems emit as HL7 v2 ADT messages, one row per event: patient, encounter,
+  class, hospital, bed or ward left and entered, responsible specialty and clinician, when the move happened and
+  when it was keyed. Ward stays, inpatient and critical care stays and the command centre''s live bed picture are
+  rebuilt from it (IHE PAM, FHIR R5 EncounterHistory).'
+domain: Patient Access and Flow
+tags:
+- health-care
+- bronze
+- source-aligned
+- access
+- class-restricted
+- streaming-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp033
+  taxonomy-domain: access
+  industry: health-care
+  layer: bronze
+  criticality: high
+  data-classification: restricted
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: hc-patient-flow
+  business-value: Without one deduplicated movement stream each hospital's bed board, ward stays and midnight census
+    disagree, late-keyed discharges hide free beds from the command centre, and infection teams cannot trace who
+    shared a bay.
+  grain: One row per ADT event emitted by a hospital PAS (pre-admit, admit, registration, transfer, discharge, class
+    change, update, cancel admit, transfer or discharge, leave of absence start or return), deduplicated on adt_event_id
+    so a resent HL7 v2 message...
+  consumers: bed-managers, patient-administration, infection-prevention-teams, capacity-planners, ai-agents
+  generated-by: industry-models
+  standards: HL7 v2 ADT messages (EVN and PV1 segments); HL7 FHIR R5 EncounterHistory; IHE ITI Patient Administration
+    Management (PAM); Regulation (EU) 2016/679 (GDPR) Article 9
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: hc-patient-flow
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#hc-patient-flow'
+    oncall: hc-patient-flow-oncall
+  createdAt: '2026-11-24T00:00:00Z'
+  businessContext:
+    domain: Patient Access and Flow
+    subdomain: Encounters and Hospital Stays
+    businessCapability: real-time admission, transfer and discharge events from every hospital PAS
+    valueStream: Right Care, Right Time
+exposes:
+- exposeId: adt_event_stream
+  title: ADT Event Stream
+  description: 'Without one deduplicated movement stream each hospital''s bed board, ward stays and midnight census
+    disagree, late-keyed discharges hide free beds from the command centre, and infection teams cannot trace who
+    shared a bay. Grain: One row per ADT event emitted by a hospital PAS (pre-admit, admit, registration, transfer,
+    discharge, class change, update, cancel admit, transfer or discharge, leave of absence start or return), deduplicated
+    on adt_event_id so a resent HL7 v2 message lands once.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - health-care
+  - bronze
+  - source-aligned
+  - access
+  - class-restricted
+  - streaming-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: restricted
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: streaming
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: hc_bronze
+      schema: access
+      table: adt_event_stream
+      region: eu-central-1
+      partitionBy: &id001
+      - event_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: hc_bronze
+  contract:
+    schema:
+    - name: adt_event_id
+      type: STRING
+      required: true
+      description: Event key assigned at landing from the sending PAS and its HL7 v2 MSH-10 message control id,
+        so a resent message maps to the same key; never reused
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Adt Event ID
+      businessDefinition: Lets ward stays, the census and the command centre take each admission, transfer or discharge
+        once, even when the integration engine resends messages after an outage.
+      validationRules:
+      - type: regex
+        constraint: ^ADT-[0-9]{13}$
+        message: Value must match pattern ^ADT-[0-9]{13}$
+      tags:
+      - primary-key
+      labels:
+        example: ADT-2026110400417
+        synonyms: ADT event id; movement id
+    - name: adt_event_type
+      type: STRING
+      required: true
+      description: 'Event kind mapped from the HL7 v2 ADT trigger: A05 PRE_ADMIT, A01 ADMIT, A04 REGISTER, A02 TRANSFER,
+        A03 DISCHARGE, A06 and A07 CHANGE_TO_, A08 UPDATE, A11 to A13 CANCEL_, A21 and A22 LEAVE_'
+      sensitivity: internal
+      businessName: Adt Event Type
+      businessDefinition: ADMIT, TRANSFER and DISCHARGE move a patient into, between or out of beds and CANCEL_
+        events undo one; CHANGE_TO_ events switch class; LEAVE_ pairs hold the bed; PRE_ADMIT, REGISTER and UPDATE
+        move none.
+      validationRules:
+      - type: enum
+        constraint: PRE_ADMIT,ADMIT,REGISTER,TRANSFER,DISCHARGE,CHANGE_TO_INPATIENT,CHANGE_TO_OUTPATIENT,UPDATE,CANCEL_ADMIT,CANCEL_TRANSFER,CANCEL_DISCHARGE,LEAVE_START,LEAVE_RETURN
+        message: 'Value must be one of: PRE_ADMIT, ADMIT, REGISTER, TRANSFER, DISCHARGE, CHANGE_TO_INPATIENT, CHANGE_TO_OUTPATIENT,
+          UPDATE, CANCEL_ADMIT, CANCEL_TRANSFER, CANCEL_DISCHARGE, LEAVE_START, LEAVE_RETURN'
+      tags:
+      - dimension
+      labels:
+        example: TRANSFER
+        synonyms: trigger event; ADT event type
+    - name: patient_id
+      type: STRING
+      required: true
+      description: Master Patient Index (DP010) key of the patient, resolved by the integration engine from the
+        HL7 v2 PID-3 patient identifier list
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Patient ID
+      businessDefinition: Ties every move to one person for ward-stay rebuilds and infection contact tracing; events
+        are never rewritten, so follow DP010 merges to the survivor before linking.
+      validationRules:
+      - type: regex
+        constraint: ^PT-[0-9]{10}$
+        message: Value must match pattern ^PT-[0-9]{10}$
+      tags:
+      - foreign-key
+      labels:
+        example: PT-0004823117
+        synonyms: patient; subject
+        references: bronze.hc_patient.master_patient_index_v1.patient_id
+    - name: encounter_id
+      type: STRING
+      required: true
+      description: Encounter Register (DP028) key of the admission or attendance the event belongs to, from HL7
+        v2 PV1-19 visit number
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Encounter ID
+      businessDefinition: Groups the events of one stay or attendance, so DP047 builds the stay and DP054 its ward
+        segments; a transfer to another hospital starts a new encounter there.
+      validationRules:
+      - type: regex
+        constraint: ^EN-[0-9]{11}$
+        message: Value must match pattern ^EN-[0-9]{11}$
+      tags:
+      - foreign-key
+      labels:
+        example: EN-20261030417
+        synonyms: visit number; admission number
+        references: bronze.hc_access.encounter_register_v1.encounter_id
+    - name: encounter_class
+      type: STRING
+      required: true
+      description: FHIR Encounter.class after the event, mapped from HL7 v2 PV1-2 patient class to the DP028 list
+        (the six of its codes that hospital ADT events use)
+      sensitivity: internal
+      businessName: Encounter Class
+      businessDefinition: Separates bed flow (IMP inpatients, SS day cases, OBSENC observation) from EMER emergency,
+        AMB outpatient and PRENC pre-admission events; a CHANGE_TO_ row shows the class moved into.
+      validationRules:
+      - type: enum
+        constraint: AMB,EMER,IMP,OBSENC,PRENC,SS
+        message: 'Value must be one of: AMB, EMER, IMP, OBSENC, PRENC, SS'
+      tags:
+      - dimension
+      labels:
+        example: IMP
+        synonyms: patient class; encounter class
+    - name: organisation_id
+      type: STRING
+      required: true
+      description: Organisation Register (DP006) key of the hospital whose PAS emitted the event, mapped from HL7
+        v2 MSH-4 sending facility
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Organisation ID
+      businessDefinition: Attributes beds, moves and late entries to the hospital that answers for them; the command
+        centre balances the six hospitals' flow by it.
+      validationRules:
+      - type: regex
+        constraint: ^ORG-[0-9]{6}$
+        message: Value must match pattern ^ORG-[0-9]{6}$
+      tags:
+      - foreign-key
+      labels:
+        example: ORG-000147
+        synonyms: hospital; sending facility
+        references: bronze.hc_reference.organisation_register_v1.organisation_id
+    - name: from_location_id
+      type: STRING
+      required: false
+      description: 'Care Location Register (DP001) key of the bed, or ward when no bed was held, the patient left:
+        HL7 v2 PV1-6 prior location, or PV1-3 on DISCHARGE and LEAVE_START'
+      sensitivity: internal
+      semanticType: identifier
+      businessName: From Location ID
+      businessDefinition: 'Start of a move: with to_location_id it closes one ward segment and opens the next; a
+        place, not a clinical fact, so agents may count moves by ward or unit with counts below 10 suppressed.'
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-0021450
+        synonyms: prior location; ward left
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: to_location_id
+      type: STRING
+      required: false
+      description: Care Location Register (DP001) key of the bed, or ward when no bed is assigned yet, the patient
+        moved to (HL7 v2 PV1-3); the ward is its WARD ancestor in DP001
+      sensitivity: internal
+      semanticType: identifier
+      businessName: To Location ID
+      businessDefinition: Where the patient is after the event, the base of occupancy and ward stays; null on DISCHARGE.
+        Rows of restricted-category services are governed by DP022 labels, not by hiding the ward.
+      validationRules:
+      - type: regex
+        constraint: ^LOC-[0-9]{7}$
+        message: Value must match pattern ^LOC-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: LOC-0021457
+        synonyms: assigned location; bed; ward entered
+        references: bronze.hc_reference.care_location_register_v1.location_id
+    - name: specialty_id
+      type: STRING
+      required: false
+      description: Service and Specialty Hierarchy (DP008) key of the specialty responsible for the patient after
+        the event, from HL7 v2 PV1-10 hospital service
+      sensitivity: phi
+      semanticType: identifier
+      businessName: Specialty ID
+      businessDefinition: Shows outliers, patients on a ward of another specialty, and who answers for the stay
+        at each move; on a patient's row it reveals the kind of care, so it is health data.
+      validationRules:
+      - type: regex
+        constraint: ^SPC-[0-9]{4}$
+        message: Value must match pattern ^SPC-[0-9]{4}$
+      tags:
+      - foreign-key
+      labels:
+        example: SPC-0110
+        synonyms: hospital service; responsible specialty
+        references: bronze.hc_reference.service_and_specialty_hierarchy_v1.specialty_id
+    - name: attending_practitioner_id
+      type: STRING
+      required: false
+      description: Practitioner Register (DP361) key of the attending clinician after the event, from HL7 v2 PV1-7
+        attending doctor; null when the PAS sends none
+      sensitivity: pii
+      semanticType: identifier
+      businessName: Attending Practitioner ID
+      businessDefinition: Names the consultant responsible at each move for handover, outlier review and incident
+        investigation; personal data, never shown to agents.
+      validationRules:
+      - type: regex
+        constraint: ^PR-[0-9]{8}$
+        message: Value must match pattern ^PR-[0-9]{8}$
+      tags:
+      - foreign-key
+      labels:
+        example: PR-00031477
+        synonyms: attending doctor; responsible consultant
+        references: bronze.hc_workforce.practitioner_register_v1.practitioner_id
+    - name: event_occurred_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the movement actually happened, from HL7 v2 EVN-6 event occurred, or EVN-2 when EVN-6
+        is empty
+      sensitivity: internal
+      businessName: Event Occurred At
+      businessDefinition: 'When the patient really arrived or left: ward stays, bed days and the midnight census
+        use it, never the time the event was keyed.'
+      labels:
+        example: '2026-11-04T10:52:00Z'
+        synonyms: movement time; event time
+    - name: event_recorded_at
+      type: TIMESTAMP
+      required: true
+      description: Time (UTC) the event was entered in the PAS, from HL7 v2 EVN-2 recorded date/time
+      sensitivity: internal
+      businessName: Event Recorded At
+      businessDefinition: Shows when the PAS knew of the move; a gap after event_occurred_at is a late or back-entered
+        event that kept real-time occupancy wrong in the meantime.
+      labels:
+        example: '2026-11-04T11:31:00Z'
+        synonyms: entry time; recorded time
+    - name: entry_delay_minutes
+      type: INTEGER
+      required: false
+      description: Whole minutes from event_occurred_at to event_recorded_at, computed at landing; 0 when keyed
+        as it happened
+      sensitivity: internal
+      businessName: Entry Delay Minutes
+      businessDefinition: 'How live the bed picture is: transfers and discharges keyed hours late, often at shift
+        end or after downtime, leave beds looking full or empty when they are not.'
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: A move cannot be recorded before it happened; a negative lag is a clock or mapping fault.
+      labels:
+        example: '39'
+        synonyms: entry lag; keying delay
+    - name: event_date
+      type: DATE
+      required: true
+      description: Calendar date of event_occurred_at in the hospital's local time zone; the partition key
+      sensitivity: internal
+      businessName: Event Date
+      businessDefinition: Day the move counts in for daily admissions, discharges and midnight census rebuilds;
+        an event keyed late lands on the day it happened, not the day it was entered.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-04'
+        synonyms: movement date; event date
+    - name: message_control_id
+      type: STRING
+      required: true
+      description: HL7 v2 MSH-10 message control id (up to 20 characters) of the message that carried the event,
+        unique within the sending PAS
+      sensitivity: internal
+      businessName: Message Control ID
+      businessDefinition: Traces a row back to the interface message for reconciliation and incident review; a resend
+        repeats the id, so it maps to the same adt_event_id and one row.
+      labels:
+        example: PAS1202611040007731
+        synonyms: MSH-10; message id
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: adt_event_stream_key_unique
+        type: uniqueness
+        selector: adt_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (adt_event_id) must be unique per record.
+      - id: adt_event_stream_required_complete
+        type: completeness
+        selector: adt_event_type,patient_id,encounter_id,encounter_class,organisation_id,event_occurred_at,event_recorded_at,event_date,message_control_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: adt_event_stream_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT15M
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT15M (streaming refresh class).
+      - id: adt_event_stream_adt_event_id_valid
+        type: valid_values
+        selector: adt_event_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ADT-[0-9]{13}$.
+      - id: adt_event_stream_adt_event_type_valid
+        type: valid_values
+        selector: adt_event_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: PRE_ADMIT, ADMIT, REGISTER, TRANSFER, DISCHARGE, CHANGE_TO_INPATIENT,
+          CHANGE_TO_OUTPATIENT, UPDATE, CANCEL_ADMIT, CANCEL_TRANSFER, CANCEL_DISCHARGE, LEAVE_START, LEAVE_RETURN.'
+      - id: adt_event_stream_patient_id_valid
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PT-[0-9]{10}$.
+      - id: adt_event_stream_encounter_id_valid
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^EN-[0-9]{11}$.
+      - id: adt_event_stream_encounter_class_valid
+        type: valid_values
+        selector: encounter_class
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: AMB, EMER, IMP, OBSENC, PRENC, SS.'
+      - id: adt_event_stream_organisation_id_valid
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^ORG-[0-9]{6}$.
+      - id: adt_event_stream_from_location_id_valid
+        type: valid_values
+        selector: from_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: adt_event_stream_to_location_id_valid
+        type: valid_values
+        selector: to_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^LOC-[0-9]{7}$.
+      - id: adt_event_stream_specialty_id_valid
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^SPC-[0-9]{4}$.
+      - id: adt_event_stream_attending_practitioner_id_valid
+        type: valid_values
+        selector: attending_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^PR-[0-9]{8}$.
+      - id: adt_event_stream_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: adt_event_stream_patient_id_ref
+        type: valid_values
+        selector: patient_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null patient_id must exist in Master Patient Index (DP010).
+      - id: adt_event_stream_encounter_id_ref
+        type: valid_values
+        selector: encounter_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null encounter_id must exist in Encounter Register (DP028).
+      - id: adt_event_stream_organisation_id_ref
+        type: valid_values
+        selector: organisation_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null organisation_id must exist in Organisation Register (DP006).
+      - id: adt_event_stream_from_location_id_ref
+        type: valid_values
+        selector: from_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null from_location_id must exist in Care Location Register (DP001).
+      - id: adt_event_stream_to_location_id_ref
+        type: valid_values
+        selector: to_location_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null to_location_id must exist in Care Location Register (DP001).
+      - id: adt_event_stream_specialty_id_ref
+        type: valid_values
+        selector: specialty_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null specialty_id must exist in Service and Specialty Hierarchy (DP008).
+      - id: adt_event_stream_attending_practitioner_id_ref
+        type: valid_values
+        selector: attending_practitioner_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null attending_practitioner_id must exist in Practitioner Register (DP361).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: hc-patient-flow
+  qos:
+    availability: 99.9%
+    freshnessSLO: PT15M
+    dataLossSLO: RPO <= 15 minutes
+    latencyP95: PT5S
+    completenessTarget: 0.98
+    errorBudget: 0.02
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:hc-bed-managers
+      - group:hc-patient-administration
+      - group:hc-infection-prevention-teams
+      - group:hc-capacity-planners
+      - group:hc-ai-agents
+      - group:hc-data-stewards
+      - group:hc-ai-agent-gateway
+      writers:
+      - group:hc-bronze-access-pipeline
+      columnRestrictions:
+      - principal: group:hc-ai-agent-gateway
+        columns:
+        - patient_id
+        - specialty_id
+        - attending_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        - ai-agents
+      - principal: group:hc-capacity-planners
+        columns:
+        - patient_id
+        - specialty_id
+        - attending_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+      - principal: group:hc-ai-agents
+        columns:
+        - patient_id
+        - specialty_id
+        - attending_practitioner_id
+        access: deny
+        tags:
+        - phi
+        - pii
+        labels:
+          rule: named-readers-only
+    classification: Restricted
+    agentPolicy:
+      maxTokensPerRequest: 4096
+      maxTokensPerDay: 250000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - qa
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Real-time admission, transfer and discharge events from every hospital PAS within the Patient
+        Access and Flow domain only; outputs must respect the product's classification and sovereignty policy, and
+        no customer-facing generation, model training or fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-restricted
+      labels:
+        ai-access-tier: restricted
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: adt_event_stream_semantic_model
+    description: 'Business semantics of ADT Event Stream (DP033) for analysts, BI tools and AI agents. Grain: One
+      row per ADT event emitted by a hospital PAS (pre-admit, admit, registration, transfer, discharge, class change,
+      update, cancel admit, transfer or discharge, leave of absence start or return), deduplicated on adt_event_id
+      so a resent HL7 v2 message lands once. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible)
+      model.'
+    defaultAggTimeDimension: event_date
+    entities:
+    - name: adt_event_id
+      type: primary
+      expr: adt_event_id
+      description: Primary key. One row per ADT event emitted by a hospital PAS (pre-admit, admit, registration,
+        transfer, discharge, class change, update, cancel admit, transfer or discharge, leave of absence start or
+        return), deduplicated on adt_event_id so a resent HL7 v2 message lands once.
+    - name: patient_id
+      type: foreign
+      expr: patient_id
+      description: References Master Patient Index (DP010); joins to its primary entity of the same name. Master
+        Patient Index (DP010) key of the patient, resolved by the integration engine from the HL7 v2 PID-3 patient
+        identifier list
+    - name: encounter_id
+      type: foreign
+      expr: encounter_id
+      description: References Encounter Register (DP028); joins to its primary entity of the same name. Encounter
+        Register (DP028) key of the admission or attendance the event belongs to, from HL7 v2 PV1-19 visit number
+    - name: organisation_id
+      type: foreign
+      expr: organisation_id
+      description: References Organisation Register (DP006); joins to its primary entity of the same name. Organisation
+        Register (DP006) key of the hospital whose PAS emitted the event, mapped from HL7 v2 MSH-4 sending facility
+    - name: from_location_id
+      type: foreign
+      expr: from_location_id
+      description: 'References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the bed, or ward when no bed was held, the patient left: HL7 v2 PV1-6 prior
+        location, or PV1-3 on DISCHARGE and LEAVE_START'
+    - name: to_location_id
+      type: foreign
+      expr: to_location_id
+      description: References Care Location Register (DP001); joins to its primary entity of the same name. Care
+        Location Register (DP001) key of the bed, or ward when no bed is assigned yet, the patient moved to (HL7
+        v2 PV1-3); the ward is its WARD ancestor in DP001
+    - name: specialty_id
+      type: foreign
+      expr: specialty_id
+      description: References Service and Specialty Hierarchy (DP008); joins to its primary entity of the same name.
+        Service and Specialty Hierarchy (DP008) key of the specialty responsible for the patient after the event,
+        from HL7 v2 PV1-10 hospital service
+    - name: attending_practitioner_id
+      type: foreign
+      expr: attending_practitioner_id
+      description: References Practitioner Register (DP361); joins to its primary entity of the same name. Practitioner
+        Register (DP361) key of the attending clinician after the event, from HL7 v2 PV1-7 attending doctor; null
+        when the PAS sends none
+    dimensions:
+    - name: adt_event_type
+      type: categorical
+      expr: adt_event_type
+      description: 'Event kind mapped from the HL7 v2 ADT trigger: A05 PRE_ADMIT, A01 ADMIT, A04 REGISTER, A02 TRANSFER,
+        A03 DISCHARGE, A06 and A07 CHANGE_TO_, A08 UPDATE, A11 to A13 CANCEL_, A21 and A22 LEAVE_'
+    - name: encounter_class
+      type: categorical
+      expr: encounter_class
+      description: FHIR Encounter.class after the event, mapped from HL7 v2 PV1-2 patient class to the DP028 list
+        (the six of its codes that hospital ADT events use)
+    - name: event_date
+      type: time
+      expr: event_date
+      description: Calendar date of event_occurred_at in the hospital's local time zone; the partition key
+      typeParams:
+        timeGranularity: day
+    measures:
+    - name: adt_event_count
+      description: Count of distinct ADT events; filter on adt_event_type, since cancellations and updates are events
+        too.
+      agg: count_distinct
+      expr: adt_event_id
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: adt_encounter_count
+      description: Count of distinct encounters with an event in the filter; one stay has many events, so never
+        add it across days or event types.
+      agg: count_distinct
+      expr: encounter_id
+      createMetric: false
+      aggTimeDimension: event_date
+    - name: median_entry_delay_minutes
+      description: Median minutes from a move to its entry in the PAS over the events in the filter; a median, never
+        summed or averaged across hospitals.
+      agg: median
+      expr: entry_delay_minutes
+      createMetric: false
+      aggTimeDimension: event_date
+    metrics:
+    - name: bed_movement_event_count
+      description: Admissions, transfers and discharges by event_date, later cancellations included; the denominator
+        of the late-entry share.
+      type: simple
+      measure: adt_event_count
+      filter: adt_event_type IN ('ADMIT', 'TRANSFER', 'DISCHARGE')
+      owner: hc-patient-flow
+    - name: late_movement_entry_count
+      description: Moves keyed more than 60 minutes after they happened (the default threshold, a local parameter);
+        each left the live bed picture wrong for over an hour.
+      type: simple
+      measure: adt_event_count
+      filter: adt_event_type IN ('ADMIT', 'TRANSFER', 'DISCHARGE') AND entry_delay_minutes > 60
+      owner: hc-patient-flow
+    - name: late_movement_entry_share
+      description: Share of admissions, transfers and discharges keyed late, by hospital and day; the timeliness
+        check the command centre makes before trusting live occupancy.
+      type: ratio
+      numerator: late_movement_entry_count
+      denominator: bed_movement_event_count
+      owner: hc-patient-flow
+    - name: cancelled_movement_event_count
+      description: Moves undone after they were sent; a high count shows keying errors that flash false admissions,
+        transfers or discharges onto live bed boards.
+      type: simple
+      measure: adt_event_count
+      filter: adt_event_type IN ('CANCEL_ADMIT', 'CANCEL_TRANSFER', 'CANCEL_DISCHARGE')
+      owner: hc-patient-flow
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per ADT event emitted by a hospital PAS (pre-admit, admit, registration, transfer, discharge,
+        class change, update, cancel admit, transfer or discharge, leave of absence start or return), deduplicated
+        on adt_event_id so a resent HL7 v2 message lands once.
+      ai-instructions: 'One row per ADT event, deduplicated on adt_event_id; count with count_distinct. CANCEL_
+        events undo a move: read stays and occupancy from DP047, DP054 and DP045. Slice by event_date, never event_recorded_at.
+        Patient, clinician and specialty are personal or health data: answer by hospital, ward, event type and class,
+        suppressing counts below 10; DP022 labels govern restricted-category rows.'
+      ai-example-questions: How many admissions, transfers and discharges did each hospital and ward record yesterday?
+        | What share of admissions, transfers and discharges at each hospital last week was keyed more than an hour
+        after the move? | How many admission, transfer and discharge events were cancelled at each hospital in October
+        2026?
+      ai-synonyms: ADT Feed; Patient Movement Stream; Admission Transfer Discharge Events; PAS Movement Log
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT15M
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.98
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT5S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp033_adt_event_stream.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+builds:
+- id: ingest-adt-event-stream
+  description: Continuously lands health.pas.adt-event.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table hc_bronze.access.adt_event_stream on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - adt_event_stream
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: streaming
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - health.pas.adt-event.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/hc_bronze/access/dlq/adt_event_stream
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: health.pas.adt-event.v1
+    kafka-cluster: hc-redpanda-events
+    consumer-group: forge-hc-adt-event-stream-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: gold.hc_patient.patient_360_care_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_patient.record_access_anomaly_alert_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_access.inpatient_stay_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_access.ward_stay_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: gold.hc_access.inpatient_flow_agent_view_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  - consumer: silver.hc_clinical.critical_care_stay_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Hospital patient administration systems, HL7 v2 ADT messages through the integration engine
+      (streamed over Redpanda)
+    taxonomy-lineage: Hospital PAS HL7 v2 ADT feed -> DP033 -> DP023, DP025, DP047, DP054, DP061, DP119
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - hc-patient-flow
+    - hc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/dp033_adt_event_stream.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/health-care/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/health-care/bronze/dp033_adt_event_stream.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-health-data-privacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:hc-bed-managers
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-patient-administration
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-infection-prevention-teams
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-capacity-planners
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:hc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:hc-bronze-access-pipeline
+    permissions:
+    - write
+    - insert
+    - update
+extensions:
+  declaredNotRun:
+    issue: https://github.com/Agenticstiger/forge-cli/issues/1270
+    why: 'Rules this product declares but no Forge release can run yet: an accuracy bound or an anomaly check over
+      columns that are not numeric, and business conditions over several columns. Kept word for word; when `type:
+      condition` (forge-cli #1270) is released each is rewritten as a condition rule and moved back to exposes[0].contract.dq.rules.'
+    expose: adt_event_stream
+    rules:
+    - id: adt_event_stream_movement_locations
+      type: accuracy
+      selector: adt_event_type,from_location_id,to_location_id
+      threshold: 0.999
+      operator: '>='
+      severity: error
+      description: ADMIT and LEAVE_RETURN rows carry to_location_id; TRANSFER rows carry both locations and they
+        differ; DISCHARGE and LEAVE_START rows carry from_location_id and no to_location_id; otherwise ward stays
+        and the census lose or invent bed days.
+      notRunBecause: 'an accuracy bound over columns that are not numeric: adt_event_type (STRING), from_location_id
+        (STRING), to_location_id (STRING)'
+    - id: adt_event_stream_late_entry_surge
+      type: anomaly_detection
+      selector: organisation_id,adt_event_type,entry_delay_minutes,event_date
+      severity: warn
+      description: 'Flag a hospital whose daily share of ADMIT, TRANSFER and DISCHARGE events keyed more than 60
+        minutes late exceeds twice its 28-day median: usually downtime back-entry or moves keyed at shift end, which
+        distorts live occupancy.'
+      notRunBecause: an anomaly check over a column list (a sequence per key)

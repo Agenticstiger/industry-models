@@ -1,0 +1,344 @@
+{
+ "ref": "DP248",
+ "name": "Prevention Care Gap Register",
+ "layer": "silver",
+ "schema_name": "population",
+ "table": "prevention_care_gap_register",
+ "domain": "Population and Public Health",
+ "domain_code": "population",
+ "subdomain": "Population Health Management",
+ "capability": "overdue screening, vaccination and long-term condition care, person by person",
+ "value_stream": "Keep People Well",
+ "owner_team": "hc-population-health",
+ "grain": "One row per person per care gap, open or closed: one screening round, vaccine dose or long-term condition care process (or unmet treatment target) that has fallen due for a registered person, from the day it falls due until it is completed, declined, excluded, missed at its close-by date or the person dies or leaves the registered population.",
+ "description": "Every prevention and long-term condition care gap of the registered population in one list: a screening round past its due date (DP251), a vaccine dose due (DP243), and a care process not done or a treatment target not met for a patient on a long-term condition register (DP124, DP244), with the responsible primary care centre, dates, closure and outreach contacts (DP239). Outreach teams, practices, the prevention agent and inequality reporting read the same gaps (FHIR DetectedIssue).",
+ "business_value": "Without one gap list the screening office, the immunisation team and each practice chase the same person separately or not at all, people who declined or died are still contacted, and nobody can show which gaps outreach actually closed.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P5Y",
+ "refresh": "daily",
+ "consumers": [
+  "population-health-analysts",
+  "screening-and-immunisation-teams",
+  "clinicians",
+  "public-health-teams",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "screening-and-immunisation-teams",
+  "clinicians"
+ ],
+ "standards": [
+  "HL7 FHIR R5 DetectedIssue",
+  "HL7 FHIR R5 MeasureReport",
+  "Council Recommendation 2022/C 473/01",
+  "Regulation (EU) 2016/679 (GDPR) Article 9"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived) from the screening eligibility, immunisation schedule, long-term condition care process and register, prevention contact, consent and registered population products",
+ "taxonomy_lineage": "DP251, DP243, DP124, DP244, DP239, DP011, DP250, DP010 -> DP248 -> DP258",
+ "derived": true,
+ "build_schedule": "15 5 * * *",
+ "build_desc": "Daily dbt model, run after the eligibility, schedule and care-process builds, that opens a gap for each DP251 round that is ELIGIBLE and past its due date with no screened date, each DP243 series with a dose due, and each DP124 process OUTSTANDING or off target for a patient on an ACTIVE DP244 entry. A key map keeps one id per gap; gaps close from the source status, DP250 exits and DP010 deaths, DP239 contacts since opening are counted and DP011 outreach restrictions folded into the recall gate.",
+ "consumes": [
+  [
+   "DP251",
+   "Screening rounds that are eligible and past their due date with no screened date, and the round end, status and screened date that close them."
+  ],
+  [
+   "DP243",
+   "Antigen series DUE or OVERDUE under the schedule in force, closed by COMPLETE or a new valid dose, EXEMPT, a PATOBJ refusal or AGED_OUT."
+  ],
+  [
+   "DP124",
+   "Long-term condition care processes outstanding in the open review period, or completed with the treatment target not met, and their exceptions."
+  ],
+  [
+   "DP244",
+   "Active long-term condition register entries, so care-process gaps open only for patients on a register and close when the entry ends."
+  ],
+  [
+   "DP239",
+   "Invitations, reminders, kits and outreach messages sent since the gap opened, matched by outreach purpose and protocol rule, for attempts and the latest contact."
+  ],
+  [
+   "DP011",
+   "Active outreach restrictions (OUTREACH_RESTRICTION, DENY) that suppress contact about a gap without closing it."
+  ],
+  [
+   "DP250",
+   "Registered population on each date: the responsible primary care centre, and the end of registration that closes open gaps."
+  ]
+ ],
+ "sectors": [
+  "primary-care",
+  "public-health"
+ ],
+ "partition_by": [
+  "opened_date"
+ ],
+ "columns": [
+  {
+   "name": "care_gap_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CGP-[0-9]{10}$",
+   "desc": "Key of one care gap, minted by the build's key map from the person, gap type, subject and opening date, and kept while the gap is open and after it closes",
+   "bd": "The reference an outreach contact, a practice worklist or an audit quotes for one overdue action; a new round, dose or review period opens a new gap, never a reopened old one.",
+   "example": "CGP-0000418722",
+   "syn": "care gap id; gap number"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the registered person with the gap; gaps of a merged duplicate identity are re-pointed to its survivor",
+   "bd": "Lets the screening office, immunisation team and practice see all of one person's gaps together, so one contact can close several; analysts and agents see counts only.",
+   "example": "PT-0004823117",
+   "syn": "patient; person with the gap"
+  },
+  {
+   "name": "gap_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "SCREENING_DUE",
+    "IMMUNISATION_DUE",
+    "LTC_CARE_PROCESS_DUE",
+    "LTC_TARGET_NOT_MET"
+   ],
+   "desc": "Kind of gap: a screening round past its due date, a vaccine dose due, a long-term condition care process not yet done in its review period, or a treatment target not met",
+   "bd": "SCREENING_DUE (DP251), IMMUNISATION_DUE (DP243), LTC_CARE_PROCESS_DUE and LTC_TARGET_NOT_MET (DP124) are worked by different teams and closed by different evidence, so worklists split by it.",
+   "example": "SCREENING_DUE",
+   "syn": "gap type; care gap category"
+  },
+  {
+   "name": "gap_subject_code",
+   "type": "STRING",
+   "req": true,
+   "sens": "phi",
+   "desc": "What the gap concerns, in its source's code: the DP240 programme_code (CERVICAL), the DP240 antigen_series_code (MEASLES) or the DP124 care_process (HBA1C)",
+   "bd": "Tells the outreach team which test, vaccine or check to offer; with the person it is health information (a care process implies the condition), so agents never see it.",
+   "example": "CERVICAL",
+   "syn": "gap subject; programme, antigen or care process"
+  },
+  {
+   "name": "screening_eligibility_id",
+   "type": "STRING",
+   "fk": "DP251.screening_eligibility_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^SEL-[0-9]{10}$",
+   "desc": "Screening Eligibility Register (DP251) key of the overdue round; set on SCREENING_DUE gaps only",
+   "bd": "Ties the gap to one person's round, its protocol and due date, so closing it is checked against the screen of that round and never against an older one.",
+   "example": "SEL-0000418722",
+   "syn": "screening round; eligibility record"
+  },
+  {
+   "name": "immunisation_status_id",
+   "type": "STRING",
+   "fk": "DP243.immunisation_status_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ISS-[0-9]{10}$",
+   "desc": "Immunisation Schedule Status (DP243) key of the person's antigen series with the dose due; set on IMMUNISATION_DUE gaps only",
+   "bd": "Ties the gap to the series evaluation that found the dose due, so it closes when DP243 counts a valid dose, a contraindication or a recorded refusal.",
+   "example": "ISS-0000418722",
+   "syn": "antigen series status; schedule status"
+  },
+  {
+   "name": "condition_care_process_id",
+   "type": "STRING",
+   "fk": "DP124.condition_care_process_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CCP-[0-9]{10}$",
+   "desc": "Long-Term Condition Care Process Record (DP124) key of the process due or off target; set on LTC gaps only, joined with close_by_date as the DP124 review_period_end_date",
+   "bd": "Opens the process, its latest value and evidence for the practice; the DP124 key repeats every review period, so the period end must always be joined with it.",
+   "example": "CCP-0000418722",
+   "syn": "care process; condition care process"
+  },
+  {
+   "name": "registered_practice_organisation_id",
+   "type": "STRING",
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the primary care centre the person is registered with today, or on the day a closed gap closed (from DP250); null when on no list",
+   "bd": "The centre that owns the gap and its outreach; open gaps follow a person who changes centre, closed gaps stay with the centre that held them, and null gaps fall to the programme.",
+   "example": "ORG-000312",
+   "syn": "registered practice; primary care centre"
+  },
+  {
+   "name": "opened_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date the gap opened: the round's due date, the dose's due date, the care process's DP124 next due date, or the date an off-target value was recorded",
+   "bd": "Dates gaps into cohorts: the share of gaps opened in a quarter that were closed, and how long they stayed open, are read by it; the time dimension and the partition key.",
+   "example": "2026-09-01",
+   "syn": "gap open date; date due"
+  },
+  {
+   "name": "close_by_date",
+   "type": "DATE",
+   "req": true,
+   "sens": "internal",
+   "desc": "Last date the gap can be closed in time: the DP251 round_end_date, the age by which the dose must be given (DP240 via DP243), or the DP124 review period end",
+   "bd": "Ranks outreach by urgency: a gap still open after it counts as missed for the round, schedule or review period, which is what coverage and quality payments measure.",
+   "example": "2027-08-31",
+   "syn": "deadline; close-by date"
+  },
+  {
+   "name": "closed_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the gap closed: the screen, dose or care process was recorded, a refusal or exclusion was recorded, the close-by date passed, or the person died or left; null while open",
+   "bd": "Open gaps are the outreach worklist; days from opened to closed show how fast outreach works, and gaps closing as MISSED show where it does not.",
+   "example": "2026-10-14",
+   "syn": "close date; gap closed"
+  },
+  {
+   "name": "gap_closure_reason",
+   "type": "STRING",
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "COMPLETED",
+    "DECLINED",
+    "EXCLUDED",
+    "MISSED",
+    "DIED",
+    "LEFT_REGISTERED_POPULATION"
+   ],
+   "desc": "Why the gap closed: action done, informed refusal, a clinical exclusion, ceasing, contraindication or exception, close-by date passed, death, or registration ended; null while open",
+   "bd": "COMPLETED is outreach success; DECLINED is an informed choice, not a failure; EXCLUDED leaves denominators; MISSED counts against coverage; DIED and LEFT_REGISTERED_POPULATION leave lists.",
+   "example": "COMPLETED",
+   "syn": "closure reason; gap outcome"
+  },
+  {
+   "name": "outreach_attempt_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Outreach attempts cannot be negative",
+   "desc": "Number of DP239 invitations, reminders, kits and outreach messages sent to the person for this gap's purpose since it opened; a contact about several gaps counts on each",
+   "bd": "Finds non-responders: after the attempts the protocol sets, the programme changes channel or language or sends a self-sampling kit rather than another letter.",
+   "example": "2",
+   "syn": "contact attempts; outreach count"
+  },
+  {
+   "name": "last_outreach_at",
+   "type": "TIMESTAMP",
+   "sens": "internal",
+   "desc": "Time (UTC) the latest DP239 contact for the gap was sent, from its sent date and the sending system's timestamp; null when no contact has been sent",
+   "bd": "Stops repeat contacts inside the minimum interval and shows gaps nobody has acted on, the first list the prevention outreach agent works through.",
+   "example": "2026-10-02T07:30:00Z",
+   "syn": "last contact time; last outreach"
+  },
+  {
+   "name": "last_screening_invitation_id",
+   "type": "STRING",
+   "fk": "DP239.screening_invitation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^INV-[0-9]{11}$",
+   "desc": "Prevention Invitation and Outreach Contact (DP239) key of the latest contact for the gap; null when no contact has been sent",
+   "bd": "Opens the letter, message or kit last sent, with its channel, language and delivery outcome, so the next contact can change approach and each gap keeps an audit trail.",
+   "example": "INV-00418722305",
+   "syn": "last contact; last invitation"
+  },
+  {
+   "name": "recall_eligible_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True while the gap is open and the person may be contacted about it: alive, registered and with no active DP011 outreach restriction covering it; false on closed gaps and whenever contact is not allowed",
+   "bd": "The single gate outreach lists and the prevention agent read, as in DP243: false folds every reason not to contact, so an objection is applied without being shown; the practice can still close the gap at a visit.",
+   "example": "true",
+   "syn": "may be contacted; outreach gate; recall gate",
+   "dim": true
+  }
+ ],
+ "measures": [
+  {
+   "name": "care_gap_count",
+   "agg": "count_distinct",
+   "expr": "care_gap_id",
+   "desc": "Count of distinct care gaps; a person can have several, so never read it as people."
+  },
+  {
+   "name": "gap_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct people with a gap in the filter; a person with several gaps counts once."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "open_gap_count",
+   "type": "simple",
+   "measure": "care_gap_count",
+   "filter": "closed_date IS NULL",
+   "desc": "Gaps open today: the size of the outreach and practice worklist, by primary care centre and gap type."
+  },
+  {
+   "name": "uncontacted_open_gap_count",
+   "type": "simple",
+   "measure": "care_gap_count",
+   "filter": "closed_date IS NULL AND outreach_attempt_count = 0 AND recall_eligible_flag = true",
+   "desc": "Open gaps with no contact sent where the person may be contacted: the first work for the prevention outreach agent and the measure of reach."
+  },
+  {
+   "name": "completed_gap_count",
+   "type": "simple",
+   "measure": "care_gap_count",
+   "filter": "gap_closure_reason = 'COMPLETED'",
+   "desc": "Gaps closed by doing the screen, dose or care process (or meeting the target), the numerator of gap completion."
+  },
+  {
+   "name": "gap_completion_share",
+   "type": "ratio",
+   "numerator": "completed_gap_count",
+   "denominator": "care_gap_count",
+   "desc": "Share of gaps opened in a period (by opened_date) closed by completing the action, by centre, gap type or area; read for cohorts whose close-by dates have passed."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "prevention_care_gap_one_source_and_natural_key",
+   "type": "accuracy",
+   "selector": "gap_type,screening_eligibility_id,immunisation_status_id,condition_care_process_id,patient_id,gap_subject_code,opened_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Exactly the source key of the gap type is set (screening_eligibility_id on SCREENING_DUE, immunisation_status_id on IMMUNISATION_DUE, condition_care_process_id on LTC gaps), and patient_id, gap_type, gap_subject_code and opened_date are unique together; otherwise one overdue action is chased as two gaps."
+  },
+  {
+   "id": "prevention_care_gap_closure_consistency",
+   "type": "accuracy",
+   "selector": "closed_date,gap_closure_reason,opened_date,close_by_date,patient_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "gap_closure_reason is set exactly when closed_date is, closed_date is not before opened_date, MISSED only when closed_date is after close_by_date, and no gap stays open for a person whose DP250 registration has ended or who has died in DP010."
+  }
+ ],
+ "ai_instructions": "One row per gap, open while closed_date is null. A person may have several gaps and a contact counts on each gap it covered, so outreach_attempt_count is never contacts sent. Propose contact only where recall_eligible_flag = true and never infer why it is false. gap_subject_code and ids are health and personal data: answer with counts by centre, gap type and status, suppressing cells below small_cell_threshold (default 10).",
+ "ai_questions": "How many care gaps are open at each primary care centre today, by gap type? | How many open care gaps have had no outreach contact although the person may be contacted, by gap type? | What share of the care gaps opened in the first quarter of 2026 were closed by completing the action, by primary care centre?",
+ "ai_synonyms": "Care Gap List; Gaps in Care Register; Prevention Worklist; Overdue Care Register"
+}

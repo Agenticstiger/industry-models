@@ -1,0 +1,356 @@
+{
+ "ref": "DP243",
+ "name": "Immunisation Schedule Status",
+ "layer": "silver",
+ "schema_name": "population",
+ "table": "immunisation_schedule_status",
+ "domain": "Population and Public Health",
+ "domain_code": "population",
+ "subdomain": "Screening and Immunisation Programmes",
+ "capability": "each person's position against every vaccine series of the schedule in force",
+ "value_stream": "Keep People Well",
+ "owner_team": "hc-population-health",
+ "grain": "One row per person per antigen series under the schedule in force, as at the latest nightly evaluation: valid and invalid doses, doses required, next dose due, status and recall gate; rows are replaced each run.",
+ "description": "Nightly evaluation of each registered person's and newborn's vaccine doses (DP235) against the schedule rules in force (DP240), per antigen series: valid and invalid doses, doses required on the person's risk path, last valid dose, next dose due, days past due, exemption and whether a recall may be sent. Recall, care gaps, outbreak contact checks and coverage read it; combination vaccines count toward each disease they cover (FHIR ImmunizationEvaluation, ImmunizationRecommendation).",
+ "business_value": "Without a per-person series status the region recalls children already vaccinated elsewhere, misses overdue adults and risk groups, counts doses given too early as protection, and cannot tell an outbreak team within hours which contacts are unprotected.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "daily",
+ "consumers": [
+  "screening-and-immunisation-teams",
+  "public-health-teams",
+  "clinicians",
+  "population-health-analysts",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "screening-and-immunisation-teams",
+  "public-health-teams",
+  "clinicians"
+ ],
+ "standards": [
+  "HL7 FHIR R5 ImmunizationEvaluation",
+  "HL7 FHIR R5 ImmunizationRecommendation",
+  "Regulation (EC) No 851/2004 Article 5a (inserted by Regulation (EU) 2022/2370)",
+  "Council Recommendation of 21 June 2024 on vaccine-preventable cancers (C/2024/4259)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived): nightly evaluation of the immunisation register against the prevention protocol rules",
+ "taxonomy_lineage": "DP235, DP240, DP003, DP118, DP250, DP011, DP010 -> DP243 -> DP248, DP251, DP256, DP258",
+ "derived": true,
+ "build_schedule": "0 3 * * *",
+ "build_desc": "Nightly dbt model on Databricks, run after DP250. For every person in the registered population (DP250), newborns included from birth, it takes each antigen series the DP240 rules valid on the run date apply to by age, sex and risk path, maps current COMPLETED doses (DP235) to series through the accepted-vaccine value sets (DP003), judges each dose on minimum age, interval and maximum age, and sets doses, next due date and status, the exemption from NOT_DONE records and the recall gate from DP011 outreach restrictions.",
+ "consumes": [
+  [
+   "DP235",
+   "Current dose records of each person: COMPLETED doses judged for validity and NOT_DONE records whose reason exempts a series."
+  ],
+  [
+   "DP240",
+   "Dose and eligibility rules valid on the run date: series, dose numbers, minimum, due and maximum ages, intervals and risk paths."
+  ],
+  [
+   "DP003",
+   "Accepted-vaccine and risk-group value sets named by each DP240 rule, to map a dose's ATC code or product to the series it counts for."
+  ],
+  [
+   "DP250",
+   "Registered population: who is in scope, alive and resident, and the primary care centre each person is registered with; newborns are registered from birth (DP095 births and DP236 notified births), before a primary care list event lands."
+  ],
+  [
+   "DP118",
+   "Active confirmed conditions matched to the risk-group value sets of DP240 eligibility rules, so clinical risk groups get their extra series and doses."
+  ],
+  [
+   "DP011",
+   "Active outreach restrictions and objections, applied to the recall gate so restricted people are never contacted."
+  ]
+ ],
+ "sectors": [
+  "public-health",
+  "primary-care",
+  "pharmacy"
+ ],
+ "columns": [
+  {
+   "name": "immunisation_status_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ISS-[0-9]{10}$",
+   "desc": "Key of one person's status for one antigen series, ISS- plus 10 digits, minted by the build's key map at the series' first evaluation and kept across runs",
+   "bd": "A stable handle that care gaps, recall contacts and outbreak checks cite, so each recall or gap can be traced back to the series status that raised it.",
+   "example": "ISS-0004187225",
+   "syn": "schedule status id; series status id"
+  },
+  {
+   "name": "patient_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP010.patient_id",
+   "sens": "pii",
+   "semanticType": "identifier",
+   "regex": "^PT-[0-9]{10}$",
+   "desc": "Master Patient Index (DP010) key of the person evaluated; merged identities are evaluated once, under the surviving patient_id",
+   "bd": "Joins the status to the person's doses, practice and outreach contacts; one person has one row per series, so recall and coverage never count a merged duplicate twice.",
+   "example": "PT-0004823117",
+   "syn": "person evaluated; patient number"
+  },
+  {
+   "name": "antigen_series_code",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "phi",
+   "regex": "^[A-Z][A-Z0-9_]{1,39}$",
+   "desc": "Target disease of the series as DP240 codes it (antigen_series_code), such as MEASLES, PERTUSSIS, HPV or INFLUENZA",
+   "bd": "Health data on a person's row, since a series offered only to a risk group reveals the risk; series-level counts for agents and reports come from DP256 coverage, not from this row.",
+   "example": "MEASLES",
+   "syn": "antigen series; target disease; vaccine series"
+  },
+  {
+   "name": "prevention_protocol_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP240.prevention_protocol_id",
+   "sens": "phi",
+   "semanticType": "identifier",
+   "regex": "^PPR-[0-9]{6}$",
+   "desc": "Screening and Immunisation Protocol Reference (DP240) key of the dose rule that sets the next dose, or of the series' last dose rule when complete, exempt or aged out; its version is the one valid on evaluation_date",
+   "bd": "Pins the exact rule, with its risk path and accepted vaccines, behind each due date and recall, so a schedule change or a disputed recall is traced to the version applied.",
+   "example": "PPR-000418",
+   "syn": "schedule rule; protocol rule applied"
+  },
+  {
+   "name": "registered_practice_organisation_id",
+   "type": "STRING",
+   "fk": "DP006.organisation_id",
+   "dim": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the primary care centre the person is registered with on evaluation_date, from DP250; null for newborns and residents not yet registered",
+   "bd": "Routes each due or overdue series to the practice that recalls and vaccinates, and is the unit by which recall workload and overdue counts are reported and small cells suppressed.",
+   "example": "ORG-000312",
+   "syn": "registered GP practice; primary care centre"
+  },
+  {
+   "name": "evaluation_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Date of the nightly evaluation the row reflects (FHIR ImmunizationEvaluation.date and ImmunizationRecommendation.date); every row of one run carries the same date",
+   "bd": "Due, overdue and aged-out states move with the calendar, so a row is true only as at this date; recall lists and coverage returns state which evaluation they used.",
+   "example": "2026-11-24",
+   "syn": "evaluation date; as of date; forecast date"
+  },
+  {
+   "name": "series_status",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "COMPLETE",
+    "NOT_YET_DUE",
+    "DUE",
+    "OVERDUE",
+    "EXEMPT",
+    "AGED_OUT"
+   ],
+   "desc": "Series position at evaluation_date: COMPLETE, NOT_YET_DUE, DUE, OVERDUE (past due plus the grace period), EXEMPT (immune, contraindicated or declined) or AGED_OUT (past the maximum age, incomplete)",
+   "bd": "COMPLETE, DUE and OVERDUE match FHIR forecastStatus complete, due and overdue, EXEMPT covers immune and contraindicated; DUE and OVERDUE series form the recall list, AGED_OUT ones are lost protection.",
+   "example": "OVERDUE",
+   "syn": "forecast status; schedule status"
+  },
+  {
+   "name": "valid_doses_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "phi",
+   "range": ">= 0",
+   "range_msg": "valid doses are zero or more",
+   "desc": "Current COMPLETED DP235 doses that count toward the series: an accepted vaccine given at or after the minimum age and minimum interval of its dose rule and before the maximum age",
+   "bd": "The person's progress against doses_required_count; doses given abroad or transcribed from a card count once recorded, so a returning family is not recalled for doses already had.",
+   "example": "1",
+   "syn": "valid doses; doses counted"
+  },
+  {
+   "name": "doses_required_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "phi",
+   "range": ">= 1 AND <= 10",
+   "range_msg": "a series needs 1 to 10 doses",
+   "desc": "Valid doses that complete the series on the person's risk path under the rules valid on evaluation_date: the highest DP240 dose_number of that path",
+   "bd": "The completion target: a clinical risk group may need extra doses and a late start fewer, so completeness is judged on the person's own path, never on one fixed count per vaccine.",
+   "example": "2",
+   "syn": "doses required; doses to complete"
+  },
+  {
+   "name": "invalid_doses_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "phi",
+   "range": ">= 0",
+   "range_msg": "invalid doses are zero or more",
+   "desc": "Doses recorded for the series that do not count: given before the minimum age, too soon after the previous valid dose, after the maximum age or with a vaccine outside the accepted value set",
+   "bd": "Each invalid dose has to be repeated and points to a schedule error at the giving provider; reviewed by administering organisation, it targets training and vaccinator software fixes.",
+   "example": "0",
+   "syn": "invalid doses; doses not counted"
+  },
+  {
+   "name": "last_valid_immunisation_id",
+   "type": "STRING",
+   "fk": "DP235.immunisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^IM-[0-9]{11}$",
+   "desc": "Immunisation Event Record (DP235) key of the latest valid dose of the series; null when no valid dose is recorded",
+   "bd": "Links the status to the dose record behind it, so a batch recall, an adverse-event review or the patient summary can show which dose completed or advanced the series.",
+   "example": "IM-20261030327",
+   "syn": "last valid dose record; latest counted dose"
+  },
+  {
+   "name": "last_valid_dose_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date of the latest valid dose (DP235 occurrence_date of last_valid_immunisation_id); null when no valid dose is recorded",
+   "bd": "Starts the interval to the next dose and dates protection in outbreak contact checks, since a dose given in the last days may not yet protect.",
+   "example": "2026-02-11",
+   "syn": "last dose date; latest valid dose"
+  },
+  {
+   "name": "next_dose_due_date",
+   "type": "DATE",
+   "sens": "internal",
+   "desc": "Date the next dose is due: the later of the birth date plus its rule's recommended age and the last valid dose plus the rule's interval; null when COMPLETE, EXEMPT or AGED_OUT",
+   "bd": "Sets recall timing and care-gap due dates, and with the grace period the day the series turns OVERDUE; practices and patients see it as the date to book by.",
+   "example": "2026-09-14",
+   "syn": "next due date; dose due date"
+  },
+  {
+   "name": "days_past_due",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "days past due are zero or more",
+   "desc": "Whole days from next_dose_due_date to evaluation_date on DUE and OVERDUE series (0 on the due date); null on every other status",
+   "bd": "Ranks recall and outreach effort, since catch-up grows less likely the longer a dose is missed; read as a median or in bands, never summed across series or runs.",
+   "example": "71",
+   "syn": "days overdue; days past due date"
+  },
+  {
+   "name": "not_done_reason",
+   "type": "STRING",
+   "dim": true,
+   "sens": "phi",
+   "enum": [
+    "IMMUNE",
+    "MEDPREC",
+    "OSTOCK",
+    "PATOBJ"
+   ],
+   "desc": "Reason on the latest current NOT_DONE record (DP235) for the series' next dose, as DP235 codes it; null when none is recorded or a later valid dose supersedes it",
+   "bd": "IMMUNE (proven immunity), MEDPREC (precaution or contraindication) and PATOBJ (objection) make the series EXEMPT and stop recall; OSTOCK leaves it DUE or OVERDUE, recalled once stock returns.",
+   "example": "PATOBJ",
+   "syn": "exemption reason; reason not given"
+  },
+  {
+   "name": "recall_eligible_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the series is DUE or OVERDUE and the person may be contacted: registered or newly born, alive, resident and with no active DP011 outreach restriction or objection",
+   "bd": "The single gate recall letters and outreach agents read: false folds every reason not to contact a person into one value, so a restriction is applied without being shown.",
+   "example": "true",
+   "syn": "recall eligible; may be recalled"
+  }
+ ],
+ "measures": [
+  {
+   "name": "series_count",
+   "agg": "count_distinct",
+   "expr": "immunisation_status_id",
+   "desc": "Count of distinct person-series at one evaluation; never added across runs."
+  },
+  {
+   "name": "person_count",
+   "agg": "count_distinct",
+   "expr": "patient_id",
+   "desc": "Count of distinct people evaluated, each counted once however many series they have."
+  },
+  {
+   "name": "invalid_dose_total",
+   "agg": "sum",
+   "expr": "invalid_doses_count",
+   "non_additive": true,
+   "desc": "Invalid doses recorded across the selected series at one evaluation; a state, never summed across runs."
+  },
+  {
+   "name": "median_days_past_due",
+   "agg": "median",
+   "expr": "days_past_due",
+   "desc": "Median days past the due date over DUE and OVERDUE series, the typical delay a recall has to recover."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "overdue_series_count",
+   "type": "simple",
+   "measure": "series_count",
+   "filter": "series_status = 'OVERDUE'",
+   "desc": "Person-series past their due date and grace period at the latest evaluation, by registered practice; the catch-up workload."
+  },
+  {
+   "name": "recall_eligible_series_count",
+   "type": "simple",
+   "measure": "series_count",
+   "filter": "recall_eligible_flag = true",
+   "desc": "Due or overdue person-series that may be recalled today, after outreach restrictions; the size of the next recall run."
+  },
+  {
+   "name": "series_with_invalid_dose_count",
+   "type": "simple",
+   "measure": "series_count",
+   "filter": "invalid_doses_count > 0",
+   "desc": "Person-series with at least one dose that did not count and must be repeated; a schedule-safety signal for vaccinating providers."
+  },
+  {
+   "name": "overdue_series_share",
+   "type": "ratio",
+   "numerator": "overdue_series_count",
+   "denominator": "series_count",
+   "desc": "Share of evaluated person-series that are overdue, by registered practice; the practice-level gap that recall and outreach must close."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "immunisation_schedule_status_one_row_per_series",
+   "type": "accuracy",
+   "selector": "patient_id,antigen_series_code,evaluation_date",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "No two rows share patient_id and antigen_series_code, and every row carries the run's evaluation_date, so a person is never recalled or counted twice for one series."
+  },
+  {
+   "id": "immunisation_schedule_status_consistent",
+   "type": "accuracy",
+   "selector": "series_status,valid_doses_count,doses_required_count,next_dose_due_date,days_past_due,not_done_reason,recall_eligible_flag",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "series_status is COMPLETE exactly when valid_doses_count >= doses_required_count; next_dose_due_date is null exactly on COMPLETE, EXEMPT and AGED_OUT; days_past_due is set only on DUE and OVERDUE; EXEMPT needs not_done_reason IMMUNE, MEDPREC or PATOBJ; recall_eligible_flag is true only on DUE or OVERDUE."
+  }
+ ],
+ "ai_instructions": "One current row per person and antigen series at the latest evaluation_date: never add counts across runs. Recall only DUE or OVERDUE series with recall_eligible_flag = true; the flag already applies restrictions, so never infer why it is false. Series, doses and reasons are health data: give counts by practice and status, suppress cells under small_cell_threshold (default 10), name no person.",
+ "ai_questions": "How many antigen series are overdue at the latest evaluation, by registered primary care centre? | How many series may be recalled today, by registered primary care centre? | What is the median number of days past due of overdue series, by registered primary care centre?",
+ "ai_synonyms": "Immunisation Forecast; Vaccination Status Register; Schedule Evaluation; Immunisation Recall Status"
+}

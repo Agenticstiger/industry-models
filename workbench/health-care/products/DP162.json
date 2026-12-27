@@ -1,0 +1,306 @@
+{
+  "ref": "DP162",
+  "name": "Medicine Stock Positions",
+  "layer": "silver",
+  "schema_name": "medicines",
+  "table": "medicine_stock_positions",
+  "domain": "Medicines and Pharmacy",
+  "domain_code": "medicines",
+  "subdomain": "Formulary, Stock and Supply",
+  "capability": "daily cover and expiry position of each medicine pack at each stock location",
+  "value_stream": "Medicines Optimisation",
+  "owner_team": "hc-medicines",
+  "grain": "One row per pack per stock location per day (end-of-day position on position_date, local calendar day)",
+  "description": "The end-of-day stock position of every medicine pack at every stock location of the health system: pharmacy stores, ward stock, cabinets and quarantine stores. Each row gives packs on hand, the earliest batch expiry, packs expiring within 90 days, the 28-day average daily issue, days of cover, quarantined packs and stock value. It is the running balance of the stock ledger, taken each night, never a separate count. Medicine shortage early warning and requests for stock of critical medicines read it.",
+  "business_value": "Without a daily cover position per pack and location, a critical medicine runs out on a ward before anyone sees the fall, expiring packs are written off at year end, and the stock data a competent authority asks for take weeks to assemble.",
+  "criticality": "high",
+  "classification": "confidential",
+  "ai_tier": "controlled",
+  "retention": "P7Y",
+  "refresh": "daily",
+  "consumers": [
+    "pharmacists",
+    "supply-chain-teams",
+    "regulatory-reporting",
+    "ai-agents"
+  ],
+  "standards": [
+    "HL7 FHIR R5 InventoryReport",
+    "Regulation (EU) 2022/123"
+  ],
+  "upstream_systems": "Databricks lakehouse (derived nightly from the hospital pharmacy stock movement ledger, the pack catalogue and the location register)",
+  "taxonomy_lineage": "DP152, DP143, DP001, DP006 -> DP162 -> DP161",
+  "derived": true,
+  "build_schedule": "30 4 * * *",
+  "build_desc": "Nightly dbt model on Databricks that replays the stock movement ledger (DP152) in order for each stock location and pack, giving the running balance on each local calendar day. Quarantine stock is held apart: QUARANTINE and RELEASE_FROM_QUARANTINE lines move packs in and out of quarantine stores. Earliest expiry and packs expiring within 90 days come from the batch and expiry on each receipt. The 28-day average daily issue sums ISSUE and USE_ON_PATIENT lines, days of cover is packs on hand over that rate, and below_cover_alert_flag compares it with the cover alert parameter (default 7 days). Catalogue attributes (unit, Union critical list flag, price) are read from DP143 as at the position date.",
+  "consumes": [
+    [
+      "DP152",
+      "Stock movement ledger: every receipt, issue, transfer, use, return, write-off, count and quarantine line by location, pack and batch; the source of every balance and expiry."
+    ],
+    [
+      "DP143",
+      "Pack catalogue: the pack's unit of presentation, contract price and Union critical list flag, for stock value, cover and the critical filter."
+    ]
+  ],
+  "sectors": [
+    "pharmacy",
+    "hospitals"
+  ],
+  "partition_by": [
+    "position_date"
+  ],
+  "unique": [
+    "stock_position_id",
+    "location_id",
+    "medicine_pack_id",
+    "position_date"
+  ],
+  "columns": [
+    {
+      "name": "stock_position_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Key of one pack's end-of-day position at one stock location on one day, minted once per location, pack and day and never reused",
+      "bd": "The row a stock report, a cover alert or an expiry list points at, so each pack at each location is counted once on each day.",
+      "example": "SPO-000418722001",
+      "syn": "stock position id; stock position key",
+      "pk": true,
+      "semanticType": "identifier",
+      "regex": "^SPO-[0-9]{12}$"
+    },
+    {
+      "name": "position_date",
+      "type": "DATE",
+      "req": true,
+      "sens": "internal",
+      "desc": "Local calendar day the position is taken at the close of, the as-of date of the row and the partition key",
+      "bd": "Shows what stock stood at each day's close, so a shortage can be dated and the cover trend read day by day.",
+      "example": "2026-11-23",
+      "syn": "position date; as of date",
+      "tdim": true,
+      "granularity": "day"
+    },
+    {
+      "name": "location_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Care location holding the stock (pharmacy store, ward, cabinet or quarantine store) from the Care Location Register",
+      "bd": "Shows where the stock sits, so a cover shortfall is found at the ward or store that will run out first.",
+      "example": "LOC-0021450",
+      "syn": "stock location; store id",
+      "fk": "DP001.location_id",
+      "dim": true,
+      "regex": "^LOC-[0-9]{7}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "organisation_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Organisation that manages the stock location on the position date, as the Organisation Register holds it",
+      "bd": "Lets cover and expiry be totalled by the organisation that holds the stock, the level at which pharmacy reports to its board.",
+      "example": "ORG-000147",
+      "syn": "holding organisation; pharmacy organisation",
+      "fk": "DP006.organisation_id",
+      "dim": true,
+      "regex": "^ORG-[0-9]{6}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "medicine_pack_id",
+      "type": "STRING",
+      "req": true,
+      "sens": "internal",
+      "desc": "Pack held at the location, from the Medicine Pack Catalogue: the unit whose quantity this row counts",
+      "bd": "Counts stock in the packs the ward orders and the supplier invoices, so the cover of one product is read in one unit.",
+      "example": "PCK-00418722",
+      "syn": "pack id; medicine pack",
+      "fk": "DP143.medicine_pack_id",
+      "dim": true,
+      "regex": "^PCK-[0-9]{8}$",
+      "semanticType": "identifier"
+    },
+    {
+      "name": "union_critical_list_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "desc": "True when the pack's medicine is on the Union list of critical medicinal products, as the Medicine Pack Catalogue records it on the position date",
+      "bd": "Marks the packs whose shortage must be reported and mitigated first, so the early-warning view ranks critical stock ahead of the rest.",
+      "example": "true",
+      "syn": "critical medicine flag; Union critical list",
+      "dim": true
+    },
+    {
+      "name": "quantity_on_hand_packs",
+      "type": "DECIMAL(18,4)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Packs of the pack on hand at the location at the close of the position date: the signed running total of stock movements, excluding quarantined packs",
+      "bd": "The stock a ward or pharmacy can issue today. Zero means nothing can be issued from that location, and it is the base of days of cover.",
+      "example": "48.0000",
+      "syn": "packs on hand; stock on hand",
+      "range": ">= 0"
+    },
+    {
+      "name": "earliest_expiry_date",
+      "type": "DATE",
+      "req": false,
+      "sens": "internal",
+      "desc": "Earliest expiry date of a batch with usable packs on hand at the location on the position date, from the batch recorded on each receipt",
+      "bd": "Starts the expiry clock: a pack that expires before it is used is wasted money and a patient-safety risk.",
+      "example": "2027-06-30",
+      "syn": "earliest expiry; first expiry date"
+    },
+    {
+      "name": "packs_expiring_90d",
+      "type": "DECIMAL(18,4)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Usable packs at the location whose batch expires within 90 days of the position date, a parameter of the build",
+      "bd": "Sizes the write-off risk early enough to move stock to a ward that will use it before it expires.",
+      "example": "12.0000",
+      "syn": "packs expiring soon; packs expiring within 90 days",
+      "range": ">= 0"
+    },
+    {
+      "name": "avg_daily_issue_packs",
+      "type": "DECIMAL(18,4)",
+      "req": false,
+      "sens": "internal",
+      "desc": "Average packs issued or used on patients per day over the 28 days to the position date, from ISSUE and USE_ON_PATIENT movements with the ledger sign reversed",
+      "bd": "The demand rate that turns stock into days of cover, so each ward's use of a pack is planned from its real issues.",
+      "example": "3.2500",
+      "syn": "daily issue rate; average daily use",
+      "range": ">= 0"
+    },
+    {
+      "name": "days_of_cover",
+      "type": "DECIMAL(10,2)",
+      "req": false,
+      "sens": "internal",
+      "desc": "Packs on hand divided by avg_daily_issue_packs, in days; null when nothing was issued in the 28 days, since cover is then undefined",
+      "bd": "The number of days the location can supply the pack at its current use. Shortage action is triggered on this figure.",
+      "example": "14.77",
+      "syn": "days of cover; cover days",
+      "range": ">= 0",
+      "range_msg": "days of cover must not be negative"
+    },
+    {
+      "name": "cover_alert_days",
+      "type": "INTEGER",
+      "req": true,
+      "sens": "internal",
+      "desc": "Cover alert level in days applied to the row: the build parameter set by hc-medicines (default 7), stored per row so a changed level never rewrites past alerts",
+      "bd": "The cover below which a pack position needs action; a parameter, not a constant, so a pharmacy can set a longer level for critical medicines with long lead times.",
+      "example": "7",
+      "syn": "alert level in days; cover threshold",
+      "range": ">= 1",
+      "range_msg": "the alert level is at least one day"
+    },
+    {
+      "name": "below_cover_alert_flag",
+      "type": "BOOLEAN",
+      "req": true,
+      "sens": "internal",
+      "desc": "True when days_of_cover is below cover_alert_days on the position date; false when cover is at or above it or undefined (nothing issued in 28 days)",
+      "bd": "The position the shortage team acts on first: the pack will run out at this location before a normal resupply arrives.",
+      "example": "false",
+      "syn": "low cover; below alert level",
+      "dim": true
+    },
+    {
+      "name": "quarantined_packs",
+      "type": "DECIMAL(18,4)",
+      "req": true,
+      "sens": "internal",
+      "desc": "Packs held in quarantine at the location (recall, falsified-medicine alert or quality hold): the net of QUARANTINE and RELEASE_FROM_QUARANTINE lines",
+      "bd": "Stock that cannot be issued but still has to be recovered or destroyed. It counts against the supply plan, not against the shelf.",
+      "example": "0.0000",
+      "syn": "quarantined packs; packs on hold",
+      "range": ">= 0"
+    },
+    {
+      "name": "stock_value_eur",
+      "type": "DECIMAL(24,2)",
+      "req": true,
+      "sens": "confidential",
+      "desc": "Value in euro of the packs on hand at the location on the position date, at the pack's contract price in force, as a positive amount",
+      "bd": "The working capital tied up in stock by store, read beside the expiry write-off value to show where waste arises.",
+      "example": "617.10",
+      "syn": "stock value; stock at contract price"
+    }
+  ],
+  "measures": [
+    {
+      "name": "position_count",
+      "agg": "count_distinct",
+      "expr": "stock_position_id",
+      "desc": "Stock positions (pack, location and day rows) in the selection."
+    },
+    {
+      "name": "packs_on_hand",
+      "agg": "sum",
+      "expr": "quantity_on_hand_packs",
+      "non_additive": true,
+      "desc": "Packs on hand summed over the selected rows; meaningful only within one position_date."
+    },
+    {
+      "name": "packs_expiring_within_90d",
+      "agg": "sum",
+      "expr": "packs_expiring_90d",
+      "non_additive": true,
+      "desc": "Usable packs expiring within 90 days, summed over the selected rows of one position_date."
+    },
+    {
+      "name": "stock_value",
+      "agg": "sum",
+      "expr": "stock_value_eur",
+      "non_additive": true,
+      "desc": "Euro value of stock on hand, summed over the selected rows of one position_date."
+    },
+    {
+      "name": "pack_count",
+      "agg": "count_distinct",
+      "expr": "medicine_pack_id",
+      "desc": "Distinct medicine packs in the selection."
+    }
+  ],
+  "metrics": [
+    {
+      "name": "critical_position_count",
+      "type": "simple",
+      "measure": "position_count",
+      "filter": "union_critical_list_flag = true",
+      "desc": "Stock positions of Union-critical medicine packs on the selected day."
+    },
+    {
+      "name": "critical_zero_stock_count",
+      "type": "simple",
+      "measure": "position_count",
+      "filter": "union_critical_list_flag = true AND quantity_on_hand_packs <= 0",
+      "desc": "Critical pack positions with no usable stock at the location: the stock-out count."
+    },
+    {
+      "name": "critical_low_cover_count",
+      "type": "simple",
+      "measure": "position_count",
+      "filter": "union_critical_list_flag = true AND below_cover_alert_flag = true",
+      "desc": "Critical pack positions below the cover alert level on the selected day (cover_alert_days, default 7, set by hc-medicines)."
+    },
+    {
+      "name": "critical_low_cover_share",
+      "type": "ratio",
+      "numerator": "critical_low_cover_count",
+      "denominator": "critical_position_count",
+      "desc": "Share of critical pack positions below the cover alert level on one day, by organisation."
+    }
+  ],
+  "ai_instructions": "Read one position_date at a time: the latest date gives today's stock. Balances are not additive across dates, so never sum stock or expiring packs over days. Packs add across locations on one date. Days of cover is blank when nothing was issued; never average it; low cover is below_cover_alert_flag. No personal data.",
+  "ai_questions": "How many Union-critical medicine packs were below the cover alert level at each hospital on the latest position date? | Which organisations held critical medicine packs with no usable stock at the latest position date? | How many packs are expiring within 90 days at each organisation on the latest position date?",
+  "ai_synonyms": "Medicine Stock Levels; Pharmacy Stock Position; Days of Cover Register; Medicine Stock on Hand"
+}

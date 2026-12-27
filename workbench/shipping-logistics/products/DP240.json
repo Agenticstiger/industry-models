@@ -1,0 +1,316 @@
+{
+ "ref": "DP240",
+ "name": "Customer Credit Exposure Daily",
+ "layer": "silver",
+ "schema_name": "forwarding_commercial",
+ "table": "customer_credit_exposure_daily",
+ "domain": "Forwarding, Pricing and Commercial",
+ "domain_code": "forwarding_commercial",
+ "subdomain": "Billing and Credit",
+ "capability": "end-of-day credit exposure per customer: receivables, unbilled work, advances",
+ "value_stream": "Commercial",
+ "owner_team": "sl-commercial",
+ "grain": "One row per customer per day: the customer's end-of-day credit exposure against its limit; natural key (customer_party_id, position_date)",
+ "description": "End-of-day credit position of every customer with open items, unbilled work or advances: the credit limit and credit-insured cover, open, overdue and disputed receivables, work done but not yet invoiced, and the duties, VAT and carrier charges the group advanced and has not yet re-charged, all in EUR, with total exposure, payment terms, the oldest overdue days and the credit block. Credit control releases jobs and cargo against it, since a forwarder's advances often exceed its margin.",
+ "business_value": "Without exposure that counts unbilled work and advanced duties, credit control releases cargo to customers already over their limit, and one customer insolvency costs the group several times the margin it earned.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P7Y",
+ "refresh": "daily",
+ "consumers": [
+  "credit-controllers",
+  "finance-controllers",
+  "key-account-managers",
+  "forwarding-operators",
+  "ai-agents"
+ ],
+ "standards": [
+  "ECB euro foreign exchange reference rates",
+  "ISO 4217 (currency codes)"
+ ],
+ "derived": true,
+ "build_schedule": "30 1 * * *",
+ "build_desc": "Daily dbt model after the ERP day close. Per customer: open and overdue receivables from the ERP accounts receivable open items (landing zone, no product yet) matched to DP229 lines and their payment_due_date; the disputed part from DP241 disputes OPEN or ESCALATED; unbilled work from DP232 SELL lines that are not disbursements, not CANCELLED, not yet INVOICED or FINAL and recognised on or before the day; advances from DP232 disbursement lines whose cost is invoiced to the group and whose re-charge has no DP229 line yet; limit, insured cover, payment terms and block from the ERP credit master (landing zone). Other currencies are converted at the DP407 ECB rate of the position date.",
+ "consumes": [
+  ["DP229", "Customer invoice lines with their payment due dates, to age the ERP open items and to find disbursement re-charges already invoiced."],
+  ["DP232", "Sell charge lines not yet invoiced (unbilled work) and disbursement lines paid for the customer and not yet re-charged (advances)."],
+  ["DP241", "Disputes still OPEN or ESCALATED, whose disputed amounts are the part of receivables held back by a dispute."],
+  ["DP407", "ECB euro reference rates (rate type ECB_REFERENCE) on the position date, used to convert open items, limits and advances to EUR."]
+ ],
+ "upstream_systems": "Derived daily in dbt from the Customer Invoice Register (DP229), the Job Charge Register (DP232) and the Customer Credit and Dispute Register (DP241), with the ERP accounts receivable open items and the ERP credit master as landing-zone extracts",
+ "taxonomy_lineage": "ERP receivables and credit master, DP229, DP232, DP241, DP398, DP407 -> DP240 -> DP239, DP247",
+ "sectors": [
+  "forwarding-customs"
+ ],
+ "partition_by": [
+  "position_date"
+ ],
+ "unique": [
+  "customer_exposure_id",
+  "customer_party_id",
+  "position_date"
+ ],
+ "columns": [
+  {
+   "name": "customer_exposure_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^CEX-[0-9]{8}-[0-9]{6}$",
+   "desc": "Group surrogate of one customer's end-of-day position: CEX-, the position date (YYYYMMDD) and a 6-digit sequence; kept on rebuild by merging on the natural key",
+   "bd": "Names one customer's position on one day, so a credit decision or an insurer notification can cite the exact figures it was taken on.",
+   "example": "CEX-20261213-004127",
+   "syn": "exposure id; credit position id"
+  },
+  {
+   "name": "customer_party_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP398.party_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "desc": "Party Register (DP398) key of the customer whose exposure the row holds: the bill-to party of its invoices and jobs",
+   "bd": "Says whose credit is measured; group exposure across related customers is read through the parent party in the Party Register.",
+   "example": "PTY-000412771",
+   "syn": "customer; debtor; bill-to party"
+  },
+  {
+   "name": "position_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Business date whose end-of-day position the row holds, at the ERP day close; the as-of date and the partition key",
+   "bd": "Dates the position: exposure is read on one day, the latest for release decisions or a month end for reporting, never added across days.",
+   "example": "2026-12-13",
+   "syn": "position date; as-of date; exposure date"
+  },
+  {
+   "name": "credit_limit_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "A credit limit cannot be negative",
+   "desc": "Credit limit the group grants the customer, from the ERP credit master, in EUR at the position date's ECB rate when set in another currency; null where no credit is granted",
+   "bd": "The most the group will be owed by the customer; exposure above it stops new jobs or cargo release until credit control decides.",
+   "example": "250000.00",
+   "syn": "credit limit; credit line"
+  },
+  {
+   "name": "credit_insurance_cover_eur",
+   "type": "DECIMAL(24,2)",
+   "req": false,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Insured cover cannot be negative",
+   "desc": "Cover the group's trade credit insurer grants on the customer, from the ERP credit master, in EUR; null when the customer is not insured",
+   "bd": "The part of a loss the insurer would bear; exposure above the cover is the group's own risk and is priced and approved as such.",
+   "example": "200000.00",
+   "syn": "insured limit; credit insurance cover"
+  },
+  {
+   "name": "open_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Invoiced amounts the customer has not yet paid at the day close, from the ERP open items, in EUR; negative when the customer holds unapplied credit",
+   "bd": "The invoiced debt the customer owes today, the first part of exposure and the base that overdue and disputed amounts are shares of.",
+   "example": "182400.00",
+   "syn": "open receivables; accounts receivable; open items"
+  },
+  {
+   "name": "overdue_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Overdue receivables cannot be negative",
+   "desc": "Part of open_receivables_eur past its payment_due_date (DP229) at the day close, in EUR",
+   "bd": "Debt the customer is late on; a rising overdue amount is the earliest sign of a customer in trouble or of a dispute not yet logged.",
+   "example": "36100.00",
+   "syn": "overdue amount; past due receivables"
+  },
+  {
+   "name": "disputed_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Disputed receivables cannot be negative",
+   "desc": "Part of open_receivables_eur held back by disputes OPEN or ESCALATED in DP241, at their disputed_amount_eur",
+   "bd": "Separates debt the customer refuses to pay until a dispute is settled from debt it is simply late on, which credit control chases differently.",
+   "example": "4800.00",
+   "syn": "disputed amount; amount in dispute"
+  },
+  {
+   "name": "unbilled_wip_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Unbilled work cannot be negative",
+   "desc": "Expected sell amount in EUR of DP232 SELL lines recognised on or before the day and not yet invoiced, disbursements and cancelled lines excluded",
+   "bd": "Work already done for the customer that no invoice shows yet; it is owed as surely as an invoice and lost the same way if the customer fails.",
+   "example": "41250.00",
+   "syn": "work in progress; unbilled revenue; WIP"
+  },
+  {
+   "name": "disbursements_advanced_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0",
+   "range_msg": "Advances cannot be negative",
+   "desc": "Duties, import VAT, carrier and terminal charges the group paid or owes for the customer (DP232 disbursement lines invoiced to the group) and has not yet re-charged on DP229, in EUR",
+   "bd": "Money the forwarder lays out for the customer at cost, often more than its margin on the job; it is the exposure an invoice-only view misses.",
+   "example": "27600.00",
+   "syn": "disbursements; advances on behalf; paid on behalf"
+  },
+  {
+   "name": "total_exposure_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "open_receivables_eur plus unbilled_wip_eur plus disbursements_advanced_eur at the day close; overdue and disputed are parts of receivables and are not added again",
+   "bd": "What the group stands to lose if the customer fails today; it is tested against the limit and the insured cover before cargo is released.",
+   "example": "251250.00",
+   "syn": "total exposure; credit exposure; amount at risk"
+  },
+  {
+   "name": "customer_payment_terms_days",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Payment terms cannot be negative",
+   "desc": "Days the customer has to pay group invoices under its terms in the ERP credit master; null where invoices are due on receipt",
+   "bd": "Sets how long the group finances the customer; longer terms raise exposure and the credit cost that customer profitability charges.",
+   "example": "45",
+   "syn": "payment terms; credit days"
+  },
+  {
+   "name": "oldest_overdue_days",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Days overdue cannot be negative",
+   "desc": "Days past payment_due_date of the customer's oldest overdue open item at the day close; null when nothing is overdue",
+   "bd": "How late the customer's worst debt is; a long tail triggers a block, an insurer notification or a collection step under the group's credit policy.",
+   "example": "38",
+   "syn": "days overdue; oldest debt age"
+  },
+  {
+   "name": "credit_block_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when credit control has blocked the customer in the ERP credit master at the day close, so new jobs and cargo release need approval",
+   "bd": "The decision this product exists for: a blocked customer's cargo is held until it pays or credit control lifts the block.",
+   "example": "false",
+   "syn": "credit block; credit hold; credit stop"
+  }
+ ],
+ "measures": [
+  {
+   "name": "customer_count",
+   "agg": "count_distinct",
+   "expr": "customer_party_id",
+   "desc": "Count of distinct customers with a position in the selection."
+  },
+  {
+   "name": "total_exposure_eur_total",
+   "agg": "sum",
+   "expr": "total_exposure_eur",
+   "non_additive": true,
+   "desc": "Total exposure in EUR across customers on one position date; never added across dates."
+  },
+  {
+   "name": "credit_limit_eur_total",
+   "agg": "sum",
+   "expr": "credit_limit_eur",
+   "non_additive": true,
+   "desc": "Credit limits in EUR across customers on one position date; never added across dates."
+  },
+  {
+   "name": "open_receivables_eur_total",
+   "agg": "sum",
+   "expr": "open_receivables_eur",
+   "non_additive": true,
+   "desc": "Open receivables in EUR across customers on one position date; never added across dates."
+  },
+  {
+   "name": "overdue_receivables_eur_total",
+   "agg": "sum",
+   "expr": "overdue_receivables_eur",
+   "non_additive": true,
+   "desc": "Overdue receivables in EUR across customers on one position date; never added across dates."
+  },
+  {
+   "name": "disbursements_advanced_eur_total",
+   "agg": "sum",
+   "expr": "disbursements_advanced_eur",
+   "non_additive": true,
+   "desc": "Advances not yet re-charged in EUR across customers on one position date; never added across dates."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "over_limit_customer_count",
+   "type": "simple",
+   "measure": "customer_count",
+   "filter": "credit_limit_eur IS NOT NULL AND total_exposure_eur > credit_limit_eur",
+   "desc": "Customers whose total exposure is above their credit limit on the day: the accounts whose cargo release needs a credit decision."
+  },
+  {
+   "name": "blocked_customer_count",
+   "type": "simple",
+   "measure": "customer_count",
+   "filter": "credit_block_flag = true",
+   "desc": "Customers on credit block at the day close, whose new jobs and cargo release wait for payment or approval."
+  },
+  {
+   "name": "overdue_share_of_receivables",
+   "type": "ratio",
+   "numerator": "overdue_receivables_eur_total",
+   "denominator": "open_receivables_eur_total",
+   "desc": "Share of open receivables past due on one day, by customer, branch or portfolio; read as a ratio of totals, never an average of customer shares."
+  },
+  {
+   "name": "advances_share_of_exposure",
+   "type": "ratio",
+   "numerator": "disbursements_advanced_eur_total",
+   "denominator": "total_exposure_eur_total",
+   "desc": "Share of exposure made of duties and charges advanced and not yet re-charged: the risk an invoice-only credit view does not see."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "customer_exposure_arithmetic",
+   "type": "accuracy",
+   "selector": "total_exposure_eur,open_receivables_eur,unbilled_wip_eur,disbursements_advanced_eur",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "total_exposure_eur equals open_receivables_eur plus unbilled_wip_eur plus disbursements_advanced_eur to the cent; overdue and disputed are parts of receivables and are never added again."
+  },
+  {
+   "id": "customer_exposure_parts_within_receivables",
+   "type": "accuracy",
+   "selector": "overdue_receivables_eur,disputed_receivables_eur,open_receivables_eur",
+   "threshold": 0.99,
+   "operator": ">=",
+   "severity": "warn",
+   "description": "Where open_receivables_eur is positive, overdue_receivables_eur and disputed_receivables_eur are each at most open_receivables_eur; more means a paid or credited item was still counted."
+  }
+ ],
+ "ai_instructions": "One row per customer per day. Add EUR amounts across customers on one position_date only, never across dates: the latest day for release, a month end for reporting. Exposure is open receivables plus unbilled work plus advances; overdue and disputed are parts of receivables. Credit data is confidential: credit, finance, account and operations staff only; never tell a customer another's position.",
+ "ai_questions": "Which customers were over their credit limit at the close of 13 December 2026, and by how much? | What share of open receivables was overdue at the close of 30 November 2026? | How much had the group advanced for customer PTY-000412771 and not yet re-charged on 13 December 2026?",
+ "ai_synonyms": "Customer Credit Exposure; Credit Position Daily; Customer Exposure; Credit Limit Utilisation; Receivables and Advances"
+}

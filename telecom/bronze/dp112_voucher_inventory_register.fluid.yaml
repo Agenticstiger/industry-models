@@ -1,0 +1,759 @@
+# FLUID data product contract - Telecommunications industry accelerator (schema v0.7.6)
+# Taxonomy  : DP112 | Usage, Mediation and Charging
+# Tier      : Source -> layer: bronze
+# Source    : Redpanda Kafka topic telco.charging.voucher.v1 -> Databricks Unity Catalog tc_bronze.usage_charging.voucher_inventory_register (Delta)
+# Lineage   : Voucher management system -> DP112 -> DP109 readers, DP118; also read by DP515
+# Grain     : One row per prepaid voucher serial and version, the state the serial stood in at each change; the current version is the state today.
+# Standards : TM Forum TMF654 Prepay Balance Management; TM Forum SID Product
+# Semantics : OSI-aligned (Apache Ossie 0.2.0.dev0 compatible) - see exposes[0].semantics
+fluidVersion: 0.7.6
+kind: DataProduct
+id: bronze.tc_usage_charging.voucher_inventory_register_v1
+name: Voucher Inventory Register
+description: 'Every prepaid voucher serial the operator has generated: its batch, the dealer channel it was distributed
+  to, face value in EUR, activation and expiry dates, current state from generated through activated, redeemed or
+  expired, the top-up that redeemed it and the reason a serial was blocked. The PIN is never stored. It is the serial-level
+  record behind the prepaid liability and the stock of vouchers held by dealers, and the first place stolen or duplicate
+  batches appear.'
+domain: Usage, Mediation and Charging
+tags:
+- telecom
+- bronze
+- source-aligned
+- usage-charging
+- class-confidential
+- daily-refresh
+- databricks
+- unity-catalog
+- redpanda
+- kafka-sourced
+- event-driven
+labels:
+  taxonomy-id: dp112
+  taxonomy-domain: usage_charging
+  industry: telecom
+  layer: bronze
+  criticality: high
+  data-classification: confidential
+  jurisdiction: EU
+  retention: P10Y
+  owner-team: tc-charging
+  business-value: Without serial-level state the operator cannot say how much prepaid value is activated but unredeemed,
+    or which dealer holds a batch that was stolen, so the liability is understated and voucher fraud is found only
+    after the top-up is spent.
+  grain: One row per prepaid voucher serial and version, the state the serial stood in at each change; the current
+    version is the state today.
+  consumers: billing-operations, revenue-assurance-analysts, fraud-analysts, ai-agents
+  generated-by: industry-models
+  standards: TM Forum TMF654 Prepay Balance Management; TM Forum SID Product
+  source-platform: redpanda-kafka
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner:
+    team: tc-charging
+    email: '{{ env.FLUID_OWNER_EMAIL }}'
+    slack: '#tc-charging'
+    oncall: tc-charging-oncall
+  createdAt: '2026-12-01T00:00:00Z'
+  businessContext:
+    domain: Usage, Mediation and Charging
+    subdomain: Prepaid Top-ups and Liability
+    businessCapability: tracking each prepaid voucher serial from generation to redemption, so activated value and
+      blocked batches are known
+    valueStream: Revenue
+exposes:
+- exposeId: voucher_inventory_register
+  title: Voucher Inventory Register
+  description: 'Without serial-level state the operator cannot say how much prepaid value is activated but unredeemed,
+    or which dealer holds a batch that was stolen, so the liability is understated and voucher fraud is found only
+    after the top-up is spent. Grain: One row per prepaid voucher serial and version, the state the serial stood
+    in at each change; the current version is the state today.'
+  version: 1.0.0
+  kind: table
+  tags:
+  - telecom
+  - bronze
+  - source-aligned
+  - usage-charging
+  - class-confidential
+  - daily-refresh
+  - databricks
+  - unity-catalog
+  - redpanda
+  - kafka-sourced
+  - event-driven
+  labels:
+    sensitivity: confidential
+    retention: P10Y
+    data-category: source-aligned
+    refresh-class: daily
+  binding:
+    platform: databricks
+    format: delta_table
+    location:
+      database: tc_bronze
+      schema: usage_charging
+      table: voucher_inventory_register
+      region: eu-central-1
+      partitionBy: &id001
+      - record_date
+    labels:
+      deployment-mode: mock
+      environment: reference
+      unity-catalog: tc_bronze
+  contract:
+    schema:
+    - name: voucher_id
+      type: STRING
+      required: true
+      description: Voucher serial the operator printed or issued on the voucher; the serial is the key, the redemption
+        PIN is never held in this product
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Voucher ID
+      businessDefinition: The one handle a dealer, a customer service agent or a fraud analyst uses to point at
+        one voucher; a stolen batch is traced serial by serial through it.
+      validationRules:
+      - type: regex
+        constraint: ^VCH-[0-9]{10}$
+        message: Value must match pattern ^VCH-[0-9]{10}$
+      tags:
+      - primary-key
+      labels:
+        example: VCH-0004823117
+        synonyms: voucher serial; voucher number; top-up voucher id
+    - name: voucher_batch_code
+      type: STRING
+      required: true
+      description: Generation batch the serial was printed in, as issued by the voucher management system; every
+        serial in a batch shares it
+      sensitivity: internal
+      businessName: Voucher Batch Code
+      businessDefinition: A batch is the unit that gets blocked when it is stolen or damaged, so the batch code
+        tells the operator which serials to stop at once.
+      validationRules:
+      - type: regex
+        constraint: ^VB-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{4}$
+        message: Value must match pattern ^VB-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{4}$
+      labels:
+        example: VB-2026-11-0412
+        synonyms: batch code; print batch; voucher run
+    - name: sales_channel_id
+      type: STRING
+      required: false
+      description: Sales Channel and Dealer Register (DP055) key of the dealer or outlet the serial was distributed
+        to; null while the serial is still in stock with the operator
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Sales Channel ID
+      businessDefinition: Shows which dealer holds the value, so stock and commission are reconciled per outlet
+        and a dealer with a blocked batch is found.
+      validationRules:
+      - type: regex
+        constraint: ^CH-[A-Z0-9]{3}-[0-9]{5}$
+        message: Value must match pattern ^CH-[A-Z0-9]{3}-[0-9]{5}$
+      tags:
+      - foreign-key
+      labels:
+        example: CH-DLR-00217
+        synonyms: dealer id; distribution channel; outlet id
+        references: bronze.tc_sales_orders.sales_channel_and_dealer_register_v1.sales_channel_id
+    - name: face_value_eur
+      type: DECIMAL(24,2)
+      required: true
+      description: Value in EUR including VAT the voucher credits on redemption, set at generation for the batch
+        (the amount DP109 amount_eur records); it enters the prepaid liability on activation
+      sensitivity: confidential
+      businessName: Face Value Eur
+      businessDefinition: The money the customer can spend once the voucher is redeemed; the sum over activated,
+        unredeemed serials is the prepaid liability the finance team must hold.
+      validationRules:
+      - type: range
+        constraint: '>= 0'
+        message: a voucher's face value is zero or more euro
+      labels:
+        example: '20.00'
+        synonyms: voucher value; denomination; face amount
+    - name: voucher_status_code
+      type: STRING
+      required: true
+      description: 'Current state of the serial: generated, in stock at the operator, distributed to a dealer, activated
+        (redeemable), redeemed by a top-up, expired unredeemed or blocked'
+      sensitivity: internal
+      businessName: Voucher Status Code
+      businessDefinition: ACTIVATED and unredeemed is prepaid value the customer can still use; REDEEMED has been
+        paid into a balance; EXPIRED is forfeited; BLOCKED is held out of use for fraud or damage.
+      validationRules:
+      - type: enum
+        constraint: GENERATED,IN_STOCK,DISTRIBUTED,ACTIVATED,REDEEMED,EXPIRED,BLOCKED
+        message: 'Value must be one of: GENERATED, IN_STOCK, DISTRIBUTED, ACTIVATED, REDEEMED, EXPIRED, BLOCKED'
+      tags:
+      - dimension
+      labels:
+        example: ACTIVATED
+        synonyms: voucher state; serial status; voucher lifecycle
+    - name: blocked_reason_code
+      type: STRING
+      required: false
+      description: Reason the serial or its batch was blocked; null unless voucher_status_code is BLOCKED
+      sensitivity: internal
+      businessName: Blocked Reason Code
+      businessDefinition: Separates a stolen batch, a fraud pattern and a damaged print run, which trigger different
+        recoveries from the dealer and the printer.
+      validationRules:
+      - type: enum
+        constraint: THEFT,FRAUD,DAMAGED_BATCH
+        message: 'Value must be one of: THEFT, FRAUD, DAMAGED_BATCH'
+      tags:
+      - dimension
+      labels:
+        example: THEFT
+        synonyms: block reason; blocking cause; stop reason
+    - name: activation_date
+      type: DATE
+      required: false
+      description: Date the serial was made redeemable, from the activation event; null until activated
+      sensitivity: internal
+      businessName: Activation Date
+      businessDefinition: Starts the period in which the value must be redeemed, and marks when the value enters
+        the prepaid liability.
+      labels:
+        example: '2026-11-03'
+        synonyms: activated on; redeemable from; activation day
+    - name: expiry_date
+      type: DATE
+      required: false
+      description: Last date the serial can be redeemed, set from the tariff validity at activation; null where
+        the voucher does not expire
+      sensitivity: internal
+      businessName: Expiry Date
+      businessDefinition: After this date unredeemed value is forfeited, and the forfeiture is the revenue the operator
+        may recognise.
+      labels:
+        example: '2027-02-03'
+        synonyms: expires on; last redemption date; validity end
+    - name: redeemed_topup_id
+      type: STRING
+      required: false
+      description: Top-up and Voucher Events (DP109) key of the top-up that redeemed this serial; null until the
+        serial is redeemed
+      sensitivity: internal
+      semanticType: identifier
+      businessName: Redeemed Topup ID
+      businessDefinition: Ties each redeemed serial to the balance it credited, so the liability roll-forward shows
+        every voucher paid into a customer's balance once.
+      validationRules:
+      - type: regex
+        constraint: ^TUP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+        message: Value must match pattern ^TUP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$
+      tags:
+      - foreign-key
+      labels:
+        example: TUP-2026-11-0048211
+        synonyms: redeeming top-up; top-up that used the voucher; redemption id
+        references: bronze.tc_usage_charging.top_up_and_voucher_events_v1.topup_id
+    - name: state_change_date
+      type: DATE
+      required: true
+      description: Business date of the state change this version records, as the voucher management system dates
+        it; may precede record_date when a dealer feed arrives late
+      sensitivity: internal
+      businessName: State Change Date
+      businessDefinition: 'The business as-of date for the voucher''s state: an activation or redemption on this
+        day moves value in or out of the liability.'
+      labels:
+        example: '2026-11-03'
+        synonyms: state date; voucher change date; status date
+    - name: change_type
+      type: STRING
+      required: true
+      description: 'CDC operation that produced this version: INSERT for a new serial, UPDATE for a state change,
+        DELETE where a serial is withdrawn'
+      sensitivity: none
+      businessName: Change Type
+      businessDefinition: Shows whether a row is a new serial or a change to one; a DELETE leaves the serial out
+        of the liability.
+      validationRules:
+      - type: enum
+        constraint: INSERT,UPDATE,DELETE
+        message: 'Value must be one of: INSERT, UPDATE, DELETE'
+      tags:
+      - dimension
+      labels:
+        example: UPDATE
+        synonyms: change operation; cdc type; version operation
+    - name: changed_at
+      type: TIMESTAMP
+      required: true
+      description: Time in UTC the voucher management system recorded this version of the serial
+      sensitivity: none
+      businessName: Changed At
+      businessDefinition: Orders the versions of one serial so the state in force today is the latest version, never
+        an earlier one.
+      labels:
+        example: '2026-11-03T09:12:44Z'
+        synonyms: version time; change time; recorded at
+    - name: record_date
+      type: DATE
+      required: true
+      description: Calendar date of changed_at in the home network's local time; the time dimension and partition
+        key of the register
+      sensitivity: none
+      businessName: Record Date
+      businessDefinition: The day a version entered the register, used for daily completeness checks against the
+        printer and dealer feeds.
+      tags:
+      - time-dimension
+      labels:
+        example: '2026-11-03'
+        synonyms: register date; load date; version date
+    - name: current_version_flag
+      type: BOOLEAN
+      required: true
+      description: True on the latest version of each serial, the state in force today; false on every earlier version
+      sensitivity: none
+      businessName: Current Version Flag
+      businessDefinition: Filter on true to count the serials as they stand now; every liability and stock figure
+        uses only current versions.
+      tags:
+      - dimension
+      labels:
+        example: 'true'
+        synonyms: current flag; latest version flag; in force flag
+    - name: _ingested_at
+      type: TIMESTAMP
+      required: true
+      description: Platform ingestion timestamp (UTC), assigned when the record landed in the lakehouse layer.
+      sensitivity: internal
+      businessName: Ingested At
+      businessDefinition: When the platform received this record version; drives freshness checks and is never a
+        business event time.
+      tags:
+      - technical-metadata
+    - name: _source_system
+      type: STRING
+      required: true
+      description: Identifier of the operational system or Redpanda topic that emitted the record.
+      sensitivity: internal
+      businessName: Source System
+      businessDefinition: The system of record this row came from, so a steward can trace any value back to its
+        source.
+      tags:
+      - technical-metadata
+    guarantees:
+      compatibility: backward
+      evolution:
+      - additive_columns
+      - nullable_to_required_disallowed
+      - field_removal_with_notice
+    dq:
+      rules:
+      - id: voucher_inventory_register_key_unique
+        type: uniqueness
+        selector: voucher_id,changed_at
+        threshold: 1.0
+        operator: '>='
+        severity: critical
+        description: Business key (voucher_id, changed_at) must be unique per record.
+      - id: voucher_inventory_register_required_complete
+        type: completeness
+        selector: voucher_batch_code,face_value_eur,voucher_status_code,state_change_date,change_type,changed_at,record_date,current_version_flag
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: All mandatory attributes must be populated.
+      - id: voucher_inventory_register_freshness
+        type: freshness
+        selector: _ingested_at
+        window: PT26H
+        operator: <=
+        severity: warn
+        description: Latest record must be no older than PT26H (daily refresh class).
+      - id: voucher_inventory_register_voucher_id_valid
+        type: valid_values
+        selector: voucher_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VCH-[0-9]{10}$.
+      - id: voucher_inventory_register_voucher_batch_code_valid
+        type: valid_values
+        selector: voucher_batch_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^VB-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{4}$.
+      - id: voucher_inventory_register_sales_channel_id_valid
+        type: valid_values
+        selector: sales_channel_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^CH-[A-Z0-9]{3}-[0-9]{5}$.
+      - id: voucher_inventory_register_voucher_status_code_valid
+        type: valid_values
+        selector: voucher_status_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: GENERATED, IN_STOCK, DISTRIBUTED, ACTIVATED, REDEEMED, EXPIRED, BLOCKED.'
+      - id: voucher_inventory_register_blocked_reason_code_valid
+        type: valid_values
+        selector: blocked_reason_code
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: THEFT, FRAUD, DAMAGED_BATCH.'
+      - id: voucher_inventory_register_redeemed_topup_id_valid
+        type: valid_values
+        selector: redeemed_topup_id
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: Value must match pattern ^TUP-[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{7}$.
+      - id: voucher_inventory_register_change_type_valid
+        type: valid_values
+        selector: change_type
+        threshold: 1.0
+        operator: '>='
+        severity: error
+        description: 'Value must be one of: INSERT, UPDATE, DELETE.'
+      - id: voucher_inventory_register_schema_conformance
+        type: schema
+        selector: '*'
+        severity: error
+        description: Payloads must conform to the registered contract schema; incompatible changes are rejected
+          at ingestion.
+      - id: voucher_inventory_register_sales_channel_id_ref
+        type: valid_values
+        selector: sales_channel_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null sales_channel_id must exist in Sales Channel and Dealer Register (DP055).
+      - id: voucher_inventory_register_redeemed_topup_id_ref
+        type: valid_values
+        selector: redeemed_topup_id
+        threshold: 1.0
+        operator: '>='
+        severity: warn
+        description: Every non-null redeemed_topup_id must exist in Top-up and Voucher Events (DP109).
+      monitoring:
+        enabled: true
+        window: P1D
+        owner: tc-charging
+  qos:
+    availability: 99.5%
+    freshnessSLO: PT26H
+    dataLossSLO: RPO <= 24 hours
+    latencyP95: PT10S
+    completenessTarget: 0.995
+    errorBudget: 0.005
+  policy:
+    authn: iam
+    authz:
+      readers:
+      - group:tc-billing-operations
+      - group:tc-revenue-assurance-analysts
+      - group:tc-fraud-analysts
+      - group:tc-ai-agents
+      - group:tc-data-stewards
+      - group:tc-ai-agent-gateway
+      writers:
+      - group:tc-bronze-usage_charging-pipeline
+    classification: Confidential
+    agentPolicy:
+      maxTokensPerRequest: 8192
+      maxTokensPerDay: 1000000
+      allowedUseCases:
+      - inference
+      - reasoning
+      - analysis
+      - summarization
+      - classification
+      - qa
+      - rag
+      deniedUseCases:
+      - training
+      - fine_tuning
+      - embedding
+      canReason: true
+      canStore: false
+      retentionPolicy:
+        maxRetentionDays: 0
+        requireDeletion: true
+      auditRequired: true
+      purposeLimitation: Tracking each prepaid voucher serial from generation to redemption, so activated value
+        and blocked batches are known within the Usage, Mediation and Charging domain only; outputs must respect
+        the product's classification and sovereignty policy, and no customer-facing generation, model training or
+        fine-tuning is permitted.
+      tags:
+      - ai-governed
+      - ai-tier-controlled
+      labels:
+        ai-access-tier: controlled
+        audit-reasoning-traces: required
+        training-permitted: 'false'
+  semantics:
+    name: voucher_inventory_register_semantic_model
+    description: 'Business semantics of Voucher Inventory Register (DP112) for analysts, BI tools and AI agents.
+      Grain: One row per prepaid voucher serial and version, the state the serial stood in at each change; the current
+      version is the state today. Exports to an Open Semantic Interchange (Apache Ossie 0.2.0.dev0 compatible) model.'
+    defaultAggTimeDimension: record_date
+    entities:
+    - name: voucher_id
+      type: primary
+      expr: voucher_id
+      description: Primary key. One row per prepaid voucher serial and version, the state the serial stood in at
+        each change; the current version is the state today.
+    - name: sales_channel_id
+      type: foreign
+      expr: sales_channel_id
+      description: References Sales Channel and Dealer Register (DP055); joins to its primary entity of the same
+        name. Sales Channel and Dealer Register (DP055) key of the dealer or outlet the serial was distributed to;
+        null while the serial is still in stock with the operator
+    - name: redeemed_topup_id
+      type: foreign
+      expr: redeemed_topup_id
+      description: References Top-up and Voucher Events (DP109); joins to its primary entity of the same name. Top-up
+        and Voucher Events (DP109) key of the top-up that redeemed this serial; null until the serial is redeemed
+    dimensions:
+    - name: voucher_status_code
+      type: categorical
+      expr: voucher_status_code
+      description: 'Current state of the serial: generated, in stock at the operator, distributed to a dealer, activated
+        (redeemable), redeemed by a top-up, expired unredeemed or blocked'
+    - name: blocked_reason_code
+      type: categorical
+      expr: blocked_reason_code
+      description: Reason the serial or its batch was blocked; null unless voucher_status_code is BLOCKED
+    - name: change_type
+      type: categorical
+      expr: change_type
+      description: 'CDC operation that produced this version: INSERT for a new serial, UPDATE for a state change,
+        DELETE where a serial is withdrawn'
+    - name: record_date
+      type: time
+      expr: record_date
+      description: Calendar date of changed_at in the home network's local time; the time dimension and partition
+        key of the register
+      typeParams:
+        timeGranularity: day
+    - name: current_version_flag
+      type: categorical
+      expr: current_version_flag
+      description: True on the latest version of each serial, the state in force today; false on every earlier version
+    measures:
+    - name: voucher_count
+      description: Count of distinct voucher serials; read with current_version_flag = true for the serials as they
+        stand.
+      agg: count_distinct
+      expr: voucher_id
+      createMetric: false
+      aggTimeDimension: record_date
+    - name: face_value_eur_sum
+      description: Sum of face values in EUR including VAT across the serials selected; filter current_version_flag
+        = true so each serial counts once at its present state.
+      agg: sum
+      expr: face_value_eur
+      createMetric: false
+      aggTimeDimension: record_date
+      nonAdditiveDimension:
+        name: record_date
+        windowChoice: max
+    metrics:
+    - name: activated_voucher_count
+      description: 'Serials activated and still redeemable at the date read: the population of unredeemed prepaid
+        value.'
+      type: simple
+      measure: voucher_count
+      filter: voucher_status_code = 'ACTIVATED' AND current_version_flag = true
+      owner: tc-charging
+    - name: activated_unredeemed_value_eur
+      description: Face value in EUR including VAT of activated, unredeemed serials; the voucher part of the prepaid
+        liability the finance team holds.
+      type: simple
+      measure: face_value_eur_sum
+      filter: voucher_status_code = 'ACTIVATED' AND current_version_flag = true
+      owner: tc-charging
+    - name: blocked_voucher_count
+      description: Serials blocked for theft, fraud or a damaged batch and held out of use; the count for dealer
+        and printer recovery.
+      type: simple
+      measure: voucher_count
+      filter: voucher_status_code = 'BLOCKED' AND current_version_flag = true
+      owner: tc-charging
+    tags:
+    - semantic-model
+    - agent-consumable
+    - ossie-aligned
+    labels:
+      ossie-version: 0.2.0.dev0
+      grain: One row per prepaid voucher serial and version, the state the serial stood in at each change; the current
+        version is the state today.
+      ai-instructions: 'One row per serial per version: read only rows with current_version_flag = true to see the
+        state today, and never add rows across versions. The PIN is never held here. Face value is the amount a
+        voucher credits on redemption, so sum it only over ACTIVATED serials for the liability, never over the whole
+        stock. Voucher-level data is not per-line traffic and carries no subscriber identity.'
+      ai-example-questions: How many activated prepaid voucher serials were still unredeemed on 30 November 2026?
+        | What was the face value in EUR of activated, unredeemed vouchers on 30 November 2026? | How many voucher
+        serials were blocked for theft in November 2026, by batch code?
+      ai-synonyms: Voucher Register; Prepaid Voucher Stock; Top-up Voucher Inventory
+  lifecycle:
+    state: preview
+    retention: P10Y
+  observability:
+    defaultSLIs:
+      enabled: true
+      freshness:
+        enabled: true
+        threshold: PT26H
+        severity: warning
+      completeness:
+        enabled: true
+        threshold: 0.995
+        severity: warning
+      latency:
+        enabled: true
+        threshold: PT10S
+        percentile: 95
+        severity: warning
+    metrics:
+    - name: record_count
+      source: platform.table_stats.record_count
+    - name: max_data_age_seconds
+      source: platform.table_stats.max_data_age
+      sli: freshness
+  docs:
+    homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp112_voucher_inventory_register.fluid.yaml
+    dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+builds:
+- id: ingest-voucher-inventory-register
+  description: Continuously lands telco.charging.voucher.v1 events from the Redpanda Kafka cluster into the governed
+    Delta table tc_bronze.usage_charging.voucher_inventory_register on Databricks.
+  pattern: acquisition
+  engine: kafka-connect
+  outputs:
+  - voucher_inventory_register
+  execution:
+    trigger:
+      type: continuous
+    runtime:
+      platform: databricks
+  properties:
+    source:
+      kind: kafka
+      mode: cdc
+      connection:
+        host: ${REDPANDA_BOOTSTRAP_SERVERS}
+        secretRef: env://REDPANDA_SASL_CREDENTIALS
+      streams:
+      - telco.charging.voucher.v1
+      reader:
+        format: json
+    sink:
+      format: delta
+      catalog: unity
+      partitionBy: *id001
+    delivery:
+      guarantee: at_least_once
+      dlq:
+        enabled: true
+        sink:
+          format: ndjson
+          location: /Volumes/tc_bronze/usage_charging/dlq/voucher_inventory_register
+        alertOn:
+        - schema_violation
+  tags:
+  - redpanda
+  - kafka
+  - streaming-ingest
+  labels:
+    kafka-topic: telco.charging.voucher.v1
+    kafka-cluster: tc-redpanda-events
+    consumer-group: forge-tc-voucher-inventory-register-v1
+lineage:
+  granularity: table_level
+  downstream:
+  - consumer: silver.tc_revenue_assurance.prepaid_top_up_and_balance_reconciliation_v1
+    impact: high
+    labels:
+      source: taxonomy-lineage
+  labels:
+    upstream-systems: Voucher management system of the prepaid platform (CDC over Redpanda), state changes from
+      the dealer distribution and top-up events
+    taxonomy-lineage: Voucher management system -> DP112 -> DP109 readers, DP118; also read by DP515
+schemaEvolution:
+  strategy: semantic_versioning
+  compatibility: backward_compatible
+  changePolicy:
+    changeWindowDays: 14
+    approvalRequired: true
+    approvers:
+    - tc-charging
+    - tc-data-governance-council
+lifecycle:
+  state: preview
+  retention: P10Y
+  deprecationPolicy:
+    noticePeriod: P90D
+docs:
+  homepage: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/dp112_voucher_inventory_register.fluid.yaml
+  dictionary: https://github.com/Agenticstiger/industry-models/blob/main/telecom/bronze/README.md
+  changeLog: https://github.com/Agenticstiger/industry-models/commits/main/telecom/bronze/dp112_voucher_inventory_register.fluid.yaml
+sovereignty:
+  jurisdiction: EU
+  allowedRegions:
+  - eu-central-1
+  - eu-west-1
+  deniedRegions:
+  - us-east-1
+  - us-west-2
+  - ap-southeast-1
+  dataResidency: true
+  crossBorderTransfer: false
+  enforcementMode: strict
+  validationRequired: true
+  tags:
+  - jurisdiction-eu
+  - data-residency
+  labels:
+    residency-model: in-region-only
+    regulatory-scope: eu-electronic-communications-eprivacy-and-ai-rules,gdpr-data-residency
+accessPolicy:
+  grants:
+  - principal: group:tc-billing-operations
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-revenue-assurance-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-fraud-analysts
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agents
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-ai-agent-gateway
+    permissions:
+    - read
+    - select
+    - query
+  - principal: group:tc-data-stewards
+    permissions:
+    - read
+    - manage
+  - principal: group:tc-bronze-usage_charging-pipeline
+    permissions:
+    - write
+    - insert
+    - update

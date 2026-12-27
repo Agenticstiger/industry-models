@@ -1,0 +1,330 @@
+{
+ "ref": "DP330",
+ "name": "Retail Receivables Expected Credit Loss",
+ "layer": "gold",
+ "schema_name": "finance",
+ "table": "retail_receivables_expected_credit_loss",
+ "domain": "Finance, Regulation and Governance",
+ "domain_code": "finance",
+ "subdomain": "Credit loss",
+ "capability": "IFRS 9 expected credit loss allowance on retail customer receivables",
+ "value_stream": "Regulated Returns and Control",
+ "owner_team": "eu-finance-regulation",
+ "grain": "One row per receivables segment and reporting date: supply company, commodity, customer type, arrears band, collection stage and protection status, with gross receivables, loss rate, allowance, write-offs and recoveries.",
+ "description": "Monthly expected-credit-loss allowance on retail customer receivables, held per segment: supply company, commodity, customer type, arrears band, collection stage and protection from disconnection. Gross receivables come from the month-end balance snapshot and the lifetime loss rate from a provision matrix calibrated on write-off and recovery history; the allowance is gross receivables times that rate. Finance books the provision from it each month and the auditor tests it.",
+ "business_value": "Without segment-level allowances the group books one blended bad-debt rate across retail accounts, so protected households that repay slowly are under-provided, current debt is over-provided, and the provision cannot be explained to the auditor.",
+ "criticality": "high",
+ "classification": "confidential",
+ "ai_tier": "controlled",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "finance-analysts",
+  "credit-risk-analysts",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "standards": [
+  "IFRS 9 Financial Instruments (simplified approach, 5.5.15 and B5.5.35)",
+  "IFRS 7 Financial Instruments: Disclosures (credit risk)"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived)",
+ "taxonomy_lineage": "DP015, DP016, DP018, DP020, DP023, DP031 -> DP330 -> month-end finance close (no downstream product yet)",
+ "derived": true,
+ "build_schedule": "0 6 2 * *",
+ "build_desc": "Monthly dbt model on Databricks run after the month-end close: takes the balance snapshot on the last day of the month, splits gross receivables by supply company, commodity, customer type, arrears band, collection stage and protection flag, applies the provision-matrix loss rate to each segment, sums write-offs from the collection steps and recoveries from payments on written-off accounts, and assigns each supply company's allowance account.",
+ "consumes": [
+  [
+   "DP031",
+   "Month-end balance snapshot that gives gross receivables, arrears bands, collection stage and protection status per account."
+  ],
+  [
+   "DP018",
+   "Write-off steps and collection stages that set the write-off amounts and the collection stage of each segment."
+  ],
+  [
+   "DP023",
+   "Customer payments received on written-off accounts, which form recoveries, and the payment history that calibrates the loss rates."
+  ],
+  [
+   "DP016",
+   "Commodity of each account's supply contracts, the commodity dimension of the segment."
+  ],
+  [
+   "DP020",
+   "Open bills per supply contract, to split a dual-fuel account's balance between commodities."
+  ],
+  [
+   "DP015",
+   "Customer type of each account holder, the household or business dimension of the segment."
+  ]
+ ],
+ "sectors": [
+  "retail"
+ ],
+ "partition_by": [
+  "reporting_date"
+ ],
+ "columns": [
+  {
+   "name": "ecl_row_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "desc": "Unique identifier of one receivables segment at one month-end, built from the reporting month and a segment sequence number",
+   "bd": "Gives every segment-month provision a single key, so a restated month replaces its own rows and the auditor can trace one allowance to its inputs.",
+   "example": "ECL-2026-10-0004217",
+   "syn": "segment month id; ECL key",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "reporting_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "month",
+   "sens": "internal",
+   "desc": "Month-end date the allowance is measured at, taken from the balance snapshot of that date",
+   "bd": "Fixes the period the provision is booked in, so the allowance and the balances it rests on describe the same date.",
+   "example": "2026-10-31",
+   "syn": "reporting date; period end; allowance date"
+  },
+  {
+   "name": "legal_entity_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP004.legal_entity_id",
+   "sens": "internal",
+   "desc": "Group supply company that holds the receivables, from the Legal Entity Register (DP004)",
+   "bd": "Books each provision in the company that carries the credit risk, which keeps each supply company's bad-debt charge separate.",
+   "example": "LE-0063",
+   "syn": "supply company; holding entity",
+   "semanticType": "identifier",
+   "dim": true
+  },
+  {
+   "name": "commodity",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "ELECTRICITY",
+    "GAS",
+    "WATER",
+    "WASTEWATER",
+    "HEAT",
+    "COOLING"
+   ],
+   "sens": "none",
+   "desc": "Commodity of the supply contracts the receivables were billed for (DP016); a dual-fuel account's balance is split by the commodity of its open bills (DP020)",
+   "bd": "Separates electricity, gas, water and heat debt, which recover on different curves under different disconnection rules, so each gets its own loss rate.",
+   "example": "ELECTRICITY",
+   "syn": "service kind; energy type"
+  },
+  {
+   "name": "customer_type",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "enum": [
+    "HOUSEHOLD",
+    "MICROENTERPRISE",
+    "SMALL_ENTERPRISE",
+    "MEDIUM_ENTERPRISE",
+    "LARGE_ENTERPRISE",
+    "PUBLIC_BODY"
+   ],
+   "sens": "none",
+   "desc": "Customer type of the account holder from the Customer Register (DP015): household, micro, small, medium or large enterprise, or public body",
+   "bd": "Household and business debt behave differently and carry different protections, so a blended rate over-provides one and under-provides the other.",
+   "example": "HOUSEHOLD",
+   "syn": "customer segment; customer class"
+  },
+  {
+   "name": "ageing_bucket",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "none",
+   "enum": [
+    "CURRENT",
+    "DAYS_1_30",
+    "DAYS_31_90",
+    "OVER_90_DAYS"
+   ],
+   "desc": "Arrears band of the receivable in the segment: CURRENT is the part not yet overdue, the others are days past due",
+   "bd": "Sets the loss rate applied, since debt that has been overdue longer is far less likely to be recovered.",
+   "example": "DAYS_31_90",
+   "syn": "arrears band; overdue band; ageing"
+  },
+  {
+   "name": "collection_stage",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "enum": [
+    "CURRENT",
+    "REMINDED",
+    "FINAL_NOTICE",
+    "DISCONNECTION_WARNED",
+    "DISCONNECTION_REQUESTED",
+    "DISCONNECTED",
+    "AGENCY",
+    "WRITTEN_OFF"
+   ],
+   "desc": "Stage of the collection process the segment's accounts are at on the reporting date, on the list of the balance snapshot (DP031)",
+   "bd": "Separates debt that is being chased from debt that has moved to an agency or been written off, which carry different loss rates.",
+   "example": "FINAL_NOTICE",
+   "syn": "collection status; debt stage"
+  },
+  {
+   "name": "protected_segment_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "dim": true,
+   "sens": "internal",
+   "desc": "True when the accounts in the segment are under an active protection from disconnection on the reporting date",
+   "bd": "Protected customers recover on a slower curve and cannot be disconnected, so they need their own allowance and not the average.",
+   "example": "true",
+   "syn": "protected segment; protection flag"
+  },
+  {
+   "name": "gross_receivables_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Gross carrying amount of the segment's receivables at the reporting date, before any allowance, in EUR",
+   "bd": "The exposure the provision is measured against, so the allowance and the coverage ratio can be read against what is owed.",
+   "example": "1842310.55",
+   "syn": "gross exposure; receivables carrying amount"
+  },
+  {
+   "name": "loss_rate_pct",
+   "type": "DECIMAL(5,2)",
+   "req": true,
+   "sens": "confidential",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "loss_rate_pct must be between 0 and 100",
+   "desc": "Lifetime loss rate applied to the segment's gross receivables, in percent, from the provision matrix for its arrears band and collection stage",
+   "bd": "The judgement that turns exposure into a provision, so a small change in it moves the allowance the group books each month.",
+   "example": "12.40",
+   "syn": "lifetime loss rate; provision rate"
+  },
+  {
+   "name": "ecl_allowance_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Expected credit loss allowance held for the segment at the reporting date, in EUR: gross receivables times the loss rate",
+   "bd": "The provision that reduces reported receivables and hits the income statement, so it is the figure finance and the auditor test each month.",
+   "example": "228446.52",
+   "syn": "ECL allowance; bad-debt provision; impairment allowance"
+  },
+  {
+   "name": "write_offs_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Arrears written off in the month for accounts that were in the segment before the write-off, in EUR, from write-off steps in the collection record",
+   "bd": "The loss the group has actually realised, which the provision must cover and which tests whether the loss rates are set too low.",
+   "example": "38210.00",
+   "syn": "bad debt written off; realised loss"
+  },
+  {
+   "name": "recoveries_eur",
+   "type": "DECIMAL(24,2)",
+   "req": true,
+   "sens": "confidential",
+   "desc": "Cash received in the month on debt already written off, in EUR, from customer payments on accounts in the written-off stage",
+   "bd": "Money won back after a write-off reduces the net loss, so it shows whether the agency and collection effort pays for itself.",
+   "example": "1960.40",
+   "syn": "debt recovered; post write-off receipts"
+  },
+  {
+   "name": "gl_account_id",
+   "type": "STRING",
+   "req": true,
+   "fk": "DP308.gl_account_id",
+   "sens": "internal",
+   "desc": "General-ledger account that carries the expected credit loss allowance for the segment's supply company, from the Chart of Accounts (DP308)",
+   "bd": "Posts the provision to the right ledger line for the company, so the balance sheet and the regulatory accounts reconcile to this product.",
+   "example": "GRP1-290100",
+   "syn": "allowance account; provision account",
+   "semanticType": "identifier"
+  }
+ ],
+ "measures": [
+  {
+   "name": "gross_receivables_total_eur",
+   "agg": "sum",
+   "expr": "gross_receivables_eur",
+   "non_additive": true,
+   "desc": "Gross receivables across segments at one reporting date, in EUR; a stock, so never summed across months."
+  },
+  {
+   "name": "ecl_allowance_total_eur",
+   "agg": "sum",
+   "expr": "ecl_allowance_eur",
+   "non_additive": true,
+   "desc": "Expected credit loss allowance across segments at one reporting date, in EUR; a stock, never summed across months."
+  },
+  {
+   "name": "write_offs_total_eur",
+   "agg": "sum",
+   "expr": "write_offs_eur",
+   "desc": "Arrears written off across segments in the reporting month, in EUR; a flow."
+  },
+  {
+   "name": "recoveries_total_eur",
+   "agg": "sum",
+   "expr": "recoveries_eur",
+   "desc": "Cash recovered on written-off debt across segments in the reporting month, in EUR; a flow."
+  },
+  {
+   "name": "segment_count",
+   "agg": "count_distinct",
+   "expr": "ecl_row_id",
+   "desc": "Count of distinct receivables segments in the selected reporting month."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "ecl_allowance_eur",
+   "desc": "Total expected credit loss allowance at one month-end: the provision the accounts carry for retail receivables.",
+   "type": "simple",
+   "measure": "ecl_allowance_total_eur"
+  },
+  {
+   "name": "protected_ecl_allowance_eur",
+   "desc": "Allowance held on protected segments at one month-end, the part the protection rules slow down most.",
+   "type": "simple",
+   "measure": "ecl_allowance_total_eur",
+   "filter": "protected_segment_flag = true"
+  },
+  {
+   "name": "write_off_loss_eur",
+   "desc": "Arrears written off in the reporting month: the realised loss the provision is tested against.",
+   "type": "simple",
+   "measure": "write_offs_total_eur"
+  },
+  {
+   "name": "allowance_coverage_ratio",
+   "desc": "Allowance as a share of gross receivables at one month-end: the blended loss rate the provision implies.",
+   "type": "ratio",
+   "numerator": "ecl_allowance_total_eur",
+   "denominator": "gross_receivables_total_eur"
+  },
+  {
+   "name": "recovery_to_write_off_ratio",
+   "desc": "Cash recovered on written-off debt as a share of debt written off in the same month.",
+   "type": "ratio",
+   "numerator": "recoveries_total_eur",
+   "denominator": "write_offs_total_eur"
+  }
+ ],
+ "ai_instructions": "One row per segment per month-end: read one reporting date at a time and never sum allowances or receivables across months, because they are stocks. Write-offs and recoveries are flows, summed within one month only. Loss rates are percentages: never sum them, use the coverage ratio. Segments are not customers, so never identify an account from this product.",
+ "ai_questions": "What is the expected credit loss allowance at the latest month-end, by supply company and commodity? | How much of the allowance sits on protected household segments? | How much arrears was written off in the month, and how much of it was recovered afterwards?",
+ "ai_synonyms": "ECL Provision; Bad Debt Allowance; IFRS 9 Retail Provision; Credit Loss Matrix"
+}

@@ -1,0 +1,249 @@
+{
+ "ref": "DP191",
+ "name": "Diagnostic Waiting Times Return",
+ "layer": "gold",
+ "schema_name": "diagnostics",
+ "table": "diagnostic_waiting_times_return",
+ "domain": "Laboratory, Imaging and Pathology",
+ "domain_code": "diagnostics",
+ "subdomain": "Diagnostic Performance and Capacity",
+ "capability": "month-end diagnostic waiting counts by provider site and examination type",
+ "value_stream": "Diagnose Fast and Right",
+ "owner_team": "hc-diagnostics",
+ "grain": "One row per provider site, diagnostic test type and month-end census date (local calendar day): the examinations waiting at that date, how many had waited six weeks or more, the median wait, and the month's completed examinations.",
+ "description": "The month-end diagnostic waiting return for imaging and nuclear medicine examinations: per provider site, examination type and census date, the examinations still waiting (requested, vetted or scheduled), how many had waited six weeks or more from the order being signed, the median wait in weeks, the examinations completed in the month and the planned repeat tests excluded from the count, with the national access standard beside them. Counts under the small-cell threshold are suppressed before release.",
+ "business_value": "Without a month-end census the national six-week diagnostic standard cannot be evidenced, a backlog in one scanner type hides inside the total, and cancer and elective pathways stall on a test nobody is counting.",
+ "criticality": "high",
+ "classification": "internal",
+ "ai_tier": "open",
+ "retention": "P10Y",
+ "refresh": "monthly",
+ "consumers": [
+  "capacity-planners",
+  "radiology-teams",
+  "regulatory-reporting",
+  "ai-agents"
+ ],
+ "standards": [
+  "HL7 FHIR R5 MeasureReport",
+  "HL7 FHIR R5 ServiceRequest"
+ ],
+ "upstream_systems": "Databricks lakehouse (derived from radiology examinations, clinical orders, the diagnostic waiting list and the test catalogue)",
+ "taxonomy_lineage": "DP182, DP170, DP032, DP171, DP006 -> DP191 -> national diagnostic waiting-time return and capacity planning",
+ "derived": true,
+ "build_schedule": "0 4 1 * *",
+ "build_desc": "Monthly dbt model on Databricks that, for each census date (the last day of the month, local calendar day), takes each radiology examination's latest DP182 version on or before that date; counts those with status REQUESTED, VETTED or SCHEDULED as waiting, aged from the DP170 ordered_at of the order; counts the examinations completed in the month from examination_completed_at; counts the DP032 DIAGNOSTIC entries with a clinically_indicated_date after the census date as planned repeats; aggregates per site and test; and restates the previous three census dates.",
+ "consumes": [
+  [
+   "DP182",
+   "Radiology examinations: latest version at the census date for the waiting queue, and completion time for activity."
+  ],
+  [
+   "DP170",
+   "Orders with their signed time, the start of each waiting clock."
+  ],
+  [
+   "DP032",
+   "Diagnostic waiting-list entries with clinically_indicated_date, for the planned repeats excluded from the waiting count."
+  ],
+  [
+   "DP171",
+   "Discipline of each examination type (RADIOLOGY or NUCLEAR_MEDICINE, the scope of the return), read through diagnostic_test_id rather than copied onto the row."
+  ]
+ ],
+ "sectors": [
+  "diagnostics",
+  "hospitals"
+ ],
+ "unique": [
+  "diagnostic_waiting_return_id",
+  "performing_organisation_id",
+  "diagnostic_test_id",
+  "census_date"
+ ],
+ "partition_by": [
+  "census_date"
+ ],
+ "columns": [
+  {
+   "name": "diagnostic_waiting_return_id",
+   "type": "STRING",
+   "req": true,
+   "pk": true,
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^DWR-[0-9]{8}-ORG-[0-9]{6}-TST-[0-9]{6}$",
+   "desc": "Key of one return row, built from census_date (yyyymmdd), performing_organisation_id and diagnostic_test_id; owned by this product",
+   "bd": "One reference per site, examination type and month end, so a restated month replaces its own row and the national return and the board pack quote the same figures.",
+   "example": "DWR-20261130-ORG-000208-TST-004417",
+   "syn": "waiting return row id; DWR key"
+  },
+  {
+   "name": "census_date",
+   "type": "DATE",
+   "req": true,
+   "tdim": true,
+   "granularity": "day",
+   "sens": "internal",
+   "desc": "Month-end calendar date (local calendar day) on which the waiting counts are taken; the snapshot date of the return",
+   "bd": "Fixes the snapshot every waiting count is read at, so a month can be restated and compared with earlier months without drift.",
+   "example": "2026-11-30",
+   "syn": "month end; census day; snapshot date"
+  },
+  {
+   "name": "performing_organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the provider site that performs the examination, to which the waiting clock belongs",
+   "bd": "Names the site accountable for its waiting list, so capacity is compared site by site and not averaged across the health system.",
+   "example": "ORG-000208",
+   "syn": "provider site; performing site"
+  },
+  {
+   "name": "diagnostic_test_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP171.diagnostic_test_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^TST-[0-9]{6}$",
+   "desc": "Diagnostic Test Catalogue (DP171) key of the examination type waited for, such as a CT head or an MRI of the knee",
+   "bd": "Compares each examination type's wait with its own standard and capacity, so a backlog in MRI is not hidden by a quick ultrasound; the row holds no patient, so the key is internal.",
+   "example": "TST-004417",
+   "syn": "test type; examination type"
+  },
+  {
+   "name": "waiting_total_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Examinations with status REQUESTED, VETTED or SCHEDULED at census_date, read from the latest DP182 version on or before that date; not yet performed and not cancelled",
+   "bd": "The size of the queue at month end and the base of the six-week share; a stock that is never added across census dates.",
+   "example": "412",
+   "syn": "examinations waiting; open queue; waiting list size"
+  },
+  {
+   "name": "waiting_6w_plus_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Of waiting_total_count, the examinations whose order was signed (DP170 ordered_at) six or more weeks before census_date",
+   "bd": "The numerator of the national six-week access standard for diagnostic tests, which measures how many people wait six weeks or more; a stock.",
+   "example": "9",
+   "syn": "six week plus; long waiters; six week wait"
+  },
+  {
+   "name": "median_wait_weeks",
+   "type": "DECIMAL(5,1)",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "Weeks cannot be negative",
+   "desc": "Median weeks from order signing (DP170 ordered_at) to census_date over the waiting examinations; null when none wait",
+   "bd": "The typical wait in weeks for the queue at month end, read beside the six-week count; a median, never averaged across sites.",
+   "example": "3.4",
+   "syn": "median wait; typical wait weeks"
+  },
+  {
+   "name": "activity_in_month_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Examinations completed in the calendar month ending at census_date (DP182 examination_completed_at), counted on the latest version",
+   "bd": "The throughput the queue is worked down by, so the return shows whether a backlog is shrinking or growing; a flow that adds across months.",
+   "example": "388",
+   "syn": "tests performed in month; monthly activity"
+  },
+  {
+   "name": "planned_or_surveillance_excluded_count",
+   "type": "INTEGER",
+   "sens": "internal",
+   "range": ">= 0",
+   "range_msg": "A count cannot be negative",
+   "desc": "Planned repeat or surveillance tests on the DP032 DIAGNOSTIC list with a clinically_indicated_date after census_date, excluded from waiting_total_count; null when the site keeps no such list",
+   "bd": "Keeps clinically planned surveillance out of the waiting count, so a site is not judged on repeats it was asked to schedule later.",
+   "example": "14",
+   "syn": "planned repeats excluded; surveillance excluded"
+  },
+  {
+   "name": "target_threshold_pct",
+   "type": "DECIMAL(5,2)",
+   "sens": "internal",
+   "range": ">= 0 AND <= 100",
+   "range_msg": "A percentage must be between 0 and 100",
+   "desc": "National share standard for examinations waiting six weeks or more, as a percentage, in force at the census date; a national parameter, not a provider setting",
+   "bd": "The line the six-week share is judged against, read beside the actual share and never summed across rows.",
+   "example": "1.00",
+   "syn": "waiting time standard; target share"
+  }
+ ],
+ "measures": [
+  {
+   "name": "waiting_examinations",
+   "agg": "sum",
+   "expr": "waiting_total_count",
+   "non_additive": true,
+   "desc": "Examinations waiting at each row's census date; a stock, so sum across sites for one census date only, never across months."
+  },
+  {
+   "name": "waiting_six_weeks_plus",
+   "agg": "sum",
+   "expr": "waiting_6w_plus_count",
+   "non_additive": true,
+   "desc": "Examinations waiting six weeks or more at each row's census date; a stock, summed only within one census date."
+  },
+  {
+   "name": "completed_examinations",
+   "agg": "sum",
+   "expr": "activity_in_month_count",
+   "desc": "Examinations completed in the months and sites selected; a flow that adds across rows."
+  },
+  {
+   "name": "planned_excluded_examinations",
+   "agg": "sum",
+   "expr": "planned_or_surveillance_excluded_count",
+   "non_additive": true,
+   "desc": "Planned repeat or surveillance tests excluded from the waiting count at each census date; a stock, summed within one census date."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "waiting_total",
+   "type": "simple",
+   "measure": "waiting_examinations",
+   "desc": "Examinations waiting at the selected census date, by provider site and examination type; the queue the national return reports."
+  },
+  {
+   "name": "six_week_wait_share",
+   "type": "ratio",
+   "numerator": "waiting_six_weeks_plus",
+   "denominator": "waiting_examinations",
+   "desc": "Share of waiting examinations that had waited six weeks or more at the census date; read against target_threshold_pct, never averaged across rows."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "diagnostic_waiting_return_six_week_within_total",
+   "type": "accuracy",
+   "selector": "waiting_total_count,waiting_6w_plus_count,median_wait_weeks",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "waiting_6w_plus_count never exceeds waiting_total_count, and median_wait_weeks is null exactly when waiting_total_count is 0."
+  }
+ ],
+ "ai_instructions": "One row per provider site, examination type and census date. Waiting counts are stocks: never add them across census dates, and sum across sites only for the same date. Quote six_week_wait_share as a ratio over summed counts, and median_wait_weeks as a row value. Counts under the small-cell threshold (default 10) are suppressed before publishing; state that when answering.",
+ "ai_questions": "What share of radiology examinations waiting at the end of October 2026 had waited six weeks or more, by provider site? | How many nuclear medicine examinations were completed in November 2026, by provider site? | Which provider site had the longest median wait for radiology examinations at the latest census date?",
+ "ai_synonyms": "Diagnostic Waiting Times Return; Diagnostic Waits Return; Imaging Waiting Return; Diagnostic Access Return"
+}

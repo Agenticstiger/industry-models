@@ -1,0 +1,353 @@
+{
+ "ref": "DP061",
+ "name": "Inpatient Flow Agent View",
+ "layer": "gold",
+ "schema_name": "access",
+ "table": "inpatient_flow_agent_view",
+ "domain": "Patient Access and Flow",
+ "domain_code": "access",
+ "subdomain": "Bed Management and Discharge",
+ "capability": "a live per-bed view of open discharge actions for flow staff and agents",
+ "value_stream": "Right Care, Right Time",
+ "owner_team": "hc-patient-flow",
+ "grain": "One row per in-progress inpatient stay (DP047 with no discharged_at) at the latest refresh, with its patient reference tokenised for flow staff and agents.",
+ "description": "Live flow view of every inpatient stay still in hospital, one row per open stay. It holds the bed, days in hospital, the expected and predicted discharge dates, whether the patient is ready to leave, the first open discharge action, the delay reason and the latest early warning score, so a flow coordinator or agent can chase the next action per bed. Patient references are tokenised; restricted segments are left out with no flag.",
+ "business_value": "Without a live per-bed view, flow teams chase discharges from a list of stays and delayed days grow unseen; a ready patient held for a medicine or a referral keeps an acute bed with no one assigned to the next action.",
+ "criticality": "high",
+ "classification": "restricted",
+ "ai_tier": "restricted",
+ "retention": "P10Y",
+ "refresh": "streaming",
+ "consumers": [
+  "bed-managers",
+  "discharge-coordinators",
+  "clinicians",
+  "ai-agents"
+ ],
+ "pii_readers": [
+  "bed-managers",
+  "discharge-coordinators",
+  "clinicians"
+ ],
+ "standards": [
+  "HL7 FHIR R5 Encounter",
+  "Regulation (EU) 2025/327 (EHDS) Article 8",
+  "Regulation (EU) 2024/1689 (AI Act) Article 26"
+ ],
+ "upstream_systems": "Databricks lakehouse (streaming) from the inpatient stay table and the ADT event stream, the discharge readiness record, the early warning score record, the clinical order and prescription registers, the escalation record and the consent and segment-label registers",
+ "taxonomy_lineage": "DP001, DP006, DP010, DP011, DP022, DP033, DP038, DP047, DP114, DP120, DP133, DP144, DP170 -> DP061 -> flow coordinators and the AI agent gateway",
+ "build_sql": "APPLY CHANGES INTO hc_gold.access.inpatient_flow_agent_view\nFROM (\n  SELECT s.inpatient_stay_id,\n         sha2(concat(s.patient_id, secret('hc-flow', 'token-key')), 256) AS patient_token,\n         s.organisation_id,\n         adt.location_id AS current_location_id,\n         round((unix_timestamp(current_timestamp()) - unix_timestamp(s.admitted_at)) / 86400, 2) AS days_in_hospital,\n         rd.expected_discharge_date,\n         pr.predicted_discharge_date,\n         pr.prediction_id,\n         rd.discharge_ready_flag,\n         CASE WHEN ord.open_orders > 0 THEN 'RESULT_PENDING'\n              WHEN med.open_medicines > 0 THEN 'MEDICINES_PENDING'\n              WHEN rd.onward_open THEN 'ONWARD_CARE_PENDING'\n              ELSE 'NONE_OUTSTANDING' END AS next_discharge_action,\n         coalesce(ord.open_orders, 0) + coalesce(med.open_medicines, 0) + (CASE WHEN rd.onward_open THEN 1 ELSE 0 END) AS outstanding_action_count,\n         rd.delay_reason,\n         news.early_warning_score AS latest_news2_score,\n         (esc.open_escalations > 0) AS active_escalation_flag,\n         current_timestamp() AS refreshed_at\n  FROM STREAM(hc_silver.access.inpatient_stay) s\n  LEFT JOIN latest_adt_bed adt ON adt.inpatient_stay_id = s.inpatient_stay_id\n  LEFT JOIN latest_readiness rd ON rd.inpatient_stay_id = s.inpatient_stay_id\n  LEFT JOIN latest_prediction pr ON pr.inpatient_stay_id = s.inpatient_stay_id\n  LEFT JOIN latest_news2 news ON news.inpatient_stay_id = s.inpatient_stay_id\n  LEFT JOIN open_orders ord ON ord.inpatient_stay_id = s.inpatient_stay_id\n  LEFT JOIN open_medicines med ON med.inpatient_stay_id = s.inpatient_stay_id\n  LEFT JOIN open_escalations esc ON esc.inpatient_stay_id = s.inpatient_stay_id\n  WHERE s.discharged_at IS NULL   -- DP022 labels and DP011 WHOLE_RECORD restrictions null the fields they cover (build_desc)\n)\n",
+ "build_desc": "Continuous Spark Structured Streaming job on Databricks, APPLY CHANGES (SCD type 1): each change to an open stay in DP047, or to its latest ADT bed move, discharge readiness, prediction, early warning score, open order, open medicine or open escalation, rewrites that stay's row. The patient token is keyed on the survivor after DP010 merges. Any item whose own source record has a DP022 label in force, or a WHOLE_RECORD restriction in DP011, is null in the row, with no flag, and the stay stays in the view. A discharged stay deletes its row, and a 15-minute trigger rewrites days_in_hospital and refreshed_at on every open row so the length of stay never goes stale.",
+ "consumes": [
+  [
+   "DP033",
+   "Latest admit, transfer or move event per stay, for the current bed."
+  ],
+  [
+   "DP038",
+   "Latest discharge readiness row, for the expected date, ready flag, delay reason and any open onward referral."
+  ],
+  [
+   "DP114",
+   "Latest final early warning score of the stay, for latest_news2_score."
+  ],
+  [
+   "DP120",
+   "Escalations of the stay with no recorded outcome, for active_escalation_flag."
+  ],
+  [
+   "DP170",
+   "Clinical orders of the stay not yet resulted, for the first open action and the open action count."
+  ],
+  [
+   "DP144",
+   "Prescriptions to take home not yet supplied, for MEDICINES_PENDING and the open action count."
+  ],
+  [
+   "DP010",
+   "Identity merges, so the patient token follows the survivor."
+  ],
+  [
+   "DP011",
+   "Active WHOLE_RECORD restrictions, which leave the clinical fields null."
+  ],
+  [
+   "DP022",
+   "Segment labels in force, so labelled content never reaches the row and nothing says it was left out."
+  ]
+ ],
+ "columns": [
+  {
+   "name": "inpatient_stay_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Inpatient Stay (DP047) key of the in-progress stay; one row per stay with no discharged_at at the refresh",
+   "bd": "The key every flow action on the bed points at, so a discharge task, a result and a prediction all refer to the same stay.",
+   "example": "IPS-0001874412",
+   "syn": "stay id; spell id; flow stay",
+   "pk": true,
+   "fk": "DP047.inpatient_stay_id",
+   "semanticType": "identifier",
+   "regex": "^IPS-[0-9]{10}$"
+  },
+  {
+   "name": "patient_token",
+   "type": "STRING",
+   "req": true,
+   "sens": "pii",
+   "desc": "Keyed, non-reversible token of the patient_id (DP010) of the stay, computed in the build and following DP010 merges; the only patient reference this view holds",
+   "bd": "Lets flow staff match a bed to the right record without the view carrying a name or identifier; agents never read it.",
+   "example": "tok_9f3a7c21e4",
+   "syn": "patient token; flow patient reference",
+   "semanticType": "identifier"
+  },
+  {
+   "name": "organisation_id",
+   "type": "STRING",
+   "req": true,
+   "dim": true,
+   "fk": "DP006.organisation_id",
+   "sens": "internal",
+   "semanticType": "identifier",
+   "regex": "^ORG-[0-9]{6}$",
+   "desc": "Organisation Register (DP006) key of the hospital the stay is in, from the DP047 stay",
+   "bd": "The level at which agents and the command centre compare discharge readiness and open actions across the six hospitals; wards come from current_location_id through DP001.",
+   "example": "ORG-000147",
+   "syn": "hospital; provider; site"
+  },
+  {
+   "name": "current_location_id",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "Care Location Register (DP001) key of the bed the patient occupies now, from the latest admit, transfer or move event (DP033)",
+   "bd": "Shows flow staff where each stay sits now and the bed a discharge frees; a place, not a clinical fact: agents may count stays by ward with counts below 10 suppressed; DP022 labels govern restricted rows.",
+   "example": "LOC-0021466",
+   "syn": "current bed; occupied bed",
+   "fk": "DP001.location_id",
+   "semanticType": "identifier",
+   "regex": "^LOC-[0-9]{7}$"
+  },
+  {
+   "name": "days_in_hospital",
+   "type": "DECIMAL(6,2)",
+   "req": true,
+   "sens": "internal",
+   "desc": "Days from admitted_at (DP047) to the refresh time, to two decimals, for stays with no discharged_at",
+   "bd": "Shows how long each patient has been in hospital, the pressure to start the discharge work now.",
+   "example": "6.25",
+   "syn": "days in hospital; length of stay so far",
+   "range": ">= 0",
+   "range_msg": "days in hospital cannot be negative"
+  },
+  {
+   "name": "expected_discharge_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Latest expected discharge date on the stay, from the most recent discharge readiness row (DP038)",
+   "bd": "The date the team plans for; a date that keeps moving shows a stay with no clear discharge route.",
+   "example": "2026-11-27",
+   "syn": "expected discharge; planned discharge date"
+  },
+  {
+   "name": "predicted_discharge_date",
+   "type": "DATE",
+   "req": false,
+   "sens": "internal",
+   "desc": "Discharge date predicted for the stay by the length-of-stay model, from the Clinical Prediction Score Log (DP133)",
+   "bd": "Lets the team plan beds beyond today; a predicted date earlier than the expected date shows where the plan is optimistic.",
+   "example": "2026-11-29",
+   "syn": "predicted discharge; model discharge date"
+  },
+  {
+   "name": "prediction_id",
+   "type": "STRING",
+   "req": false,
+   "sens": "internal",
+   "desc": "Clinical Prediction Score Log (DP133) key of the length-of-stay score behind predicted_discharge_date; null when no score is in force",
+   "bd": "Traces each predicted date to its model version and input cut-off, so a bed forecast can be audited back to its score.",
+   "example": "PRD-0004418721",
+   "syn": "prediction key; score id",
+   "fk": "DP133.prediction_id",
+   "regex": "^PRD-[0-9]{10}$"
+  },
+  {
+   "name": "discharge_ready_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "internal",
+   "desc": "True when the latest discharge readiness row says the patient is ready to leave (READY_DATE_SET and not withdrawn)",
+   "bd": "Separates stays that could leave today from those held by an action or a delay; the ready share is the core flow measure.",
+   "example": "true",
+   "syn": "ready to leave; discharge ready"
+  },
+  {
+   "name": "next_discharge_action",
+   "type": "STRING",
+   "req": true,
+   "sens": "internal",
+   "desc": "First open discharge action, in this order: RESULT_PENDING (an order not yet resulted, DP170), MEDICINES_PENDING (medicines to take home not supplied, DP144), ONWARD_CARE_PENDING (DP038), else NONE_OUTSTANDING",
+   "bd": "The one thing a flow coordinator chases next on the bed; the fixed order means every bed is read the same way.",
+   "example": "ONWARD_CARE_PENDING",
+   "syn": "next discharge action; next task",
+   "dim": true,
+   "enum": [
+    "RESULT_PENDING",
+    "MEDICINES_PENDING",
+    "ONWARD_CARE_PENDING",
+    "NONE_OUTSTANDING"
+   ]
+  },
+  {
+   "name": "outstanding_action_count",
+   "type": "INTEGER",
+   "req": true,
+   "sens": "internal",
+   "desc": "Count of open discharge actions on the stay across pending clinical orders, medicines to take home and onward care referrals",
+   "bd": "Shows how much work stands between the patient and the door; a stay with ready status and no open action is a process gap.",
+   "example": "2",
+   "syn": "open discharge actions; outstanding tasks",
+   "range": ">= 0",
+   "range_msg": "an action count cannot be negative"
+  },
+  {
+   "name": "delay_reason",
+   "type": "STRING",
+   "req": false,
+   "sens": "phi",
+   "desc": "Current delay reason from the discharge readiness record (DP038), in the pack's eleven delay categories; null when the stay is not delayed",
+   "bd": "Says why a ready patient is still in hospital and feeds the responsible-body split; it reveals care needs, so only clinical and flow roles read it.",
+   "example": "AWAITING_HOME_CARE",
+   "syn": "delay reason; reason still in hospital",
+   "dim": true,
+   "enum": [
+    "AWAITING_ASSESSMENT",
+    "AWAITING_HOME_CARE",
+    "AWAITING_INTERMEDIATE_CARE",
+    "AWAITING_CARE_HOME_PLACE",
+    "AWAITING_EQUIPMENT_OR_HOUSING",
+    "PATIENT_OR_FAMILY_CHOICE",
+    "LEGAL_CAPACITY_PROCESS",
+    "AWAITING_HOSPITAL_PROCESS",
+    "AWAITING_MEDICINES",
+    "AWAITING_TRANSPORT",
+    "OTHER"
+   ]
+  },
+  {
+   "name": "latest_news2_score",
+   "type": "INTEGER",
+   "req": false,
+   "sens": "phi",
+   "desc": "Final early warning score (NEWS2 for adults) of the most recent observation set of the stay, from DP114; null before the first set",
+   "bd": "A high score on a patient who is ready to leave means the discharge waits for clinical review, which flow staff must see before they chase it.",
+   "example": "3",
+   "syn": "early warning score; NEWS2",
+   "range": ">= 0 AND <= 20",
+   "range_msg": "NEWS2 runs from 0 to 20"
+  },
+  {
+   "name": "active_escalation_flag",
+   "type": "BOOLEAN",
+   "req": true,
+   "sens": "phi",
+   "desc": "True while an escalation of the stay in the Deterioration Escalation and Response Record (DP120) has no recorded outcome",
+   "bd": "An open escalation overrides the discharge plan; the flag stops flow staff chasing a bed that clinicians are still reviewing.",
+   "example": "false",
+   "syn": "open escalation; unresolved escalation"
+  },
+  {
+   "name": "refreshed_at",
+   "type": "TIMESTAMP",
+   "req": true,
+   "sens": "internal",
+   "desc": "UTC time the streaming build last rewrote the row, on the latest change to any input of the stay",
+   "bd": "Shows how current the picture is: a coordinator confirms a bed or a result older than the call in hand against the source before acting on it.",
+   "example": "2026-11-24T06:12:41Z",
+   "syn": "refresh time; as-of time",
+   "tdim": true,
+   "granularity": "day"
+  }
+ ],
+ "measures": [
+  {
+   "name": "stay_count",
+   "agg": "count_distinct",
+   "expr": "inpatient_stay_id",
+   "desc": "Count of distinct stays in hospital at the refresh; a stock, read at one refresh."
+  },
+  {
+   "name": "stay_patient_count",
+   "agg": "count_distinct",
+   "expr": "patient_token",
+   "desc": "Count of distinct patient tokens in the selection; a patient with two open stays is counted once, so never add it across hospitals."
+  },
+  {
+   "name": "mean_days_in_hospital",
+   "agg": "avg",
+   "expr": "days_in_hospital",
+   "desc": "Mean days in hospital across the stays in the selection, at one refresh."
+  },
+  {
+   "name": "outstanding_action_total",
+   "agg": "sum",
+   "expr": "outstanding_action_count",
+   "non_additive": true,
+   "desc": "Open discharge actions across the selected stays at one refresh; a stock, never added across refreshes."
+  }
+ ],
+ "metrics": [
+  {
+   "name": "in_progress_stay_count",
+   "type": "simple",
+   "measure": "stay_count",
+   "desc": "Stays still in hospital at the refresh: the base of the discharge-ready share."
+  },
+  {
+   "name": "discharge_ready_stay_count",
+   "type": "simple",
+   "measure": "stay_count",
+   "filter": "discharge_ready_flag = true",
+   "desc": "Stays in hospital whose patient is ready to leave now, the numerator of the discharge-ready share."
+  },
+  {
+   "name": "discharge_ready_share",
+   "type": "ratio",
+   "numerator": "discharge_ready_stay_count",
+   "denominator": "in_progress_stay_count",
+   "desc": "Share of in-progress stays that are ready to leave, at one refresh, by hospital and next discharge action."
+  },
+  {
+   "name": "stays_with_open_action_count",
+   "type": "simple",
+   "measure": "stay_count",
+   "filter": "outstanding_action_count > 0",
+   "desc": "Stays in hospital with at least one open discharge action, the list a flow coordinator works from."
+  }
+ ],
+ "extra_dq": [
+  {
+   "id": "inpatient_flow_view_open_stays",
+   "type": "accuracy",
+   "selector": "inpatient_stay_id,days_in_hospital",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "Every row is a stay with no discharged_at in DP047 at the refresh, and every open DP047 stay has a row, so no discharged stay lingers on the view."
+  },
+  {
+   "id": "inpatient_flow_view_one_row_per_stay",
+   "type": "accuracy",
+   "selector": "inpatient_stay_id",
+   "threshold": 1.0,
+   "operator": ">=",
+   "severity": "error",
+   "description": "inpatient_stay_id is unique in the view: one row per in-progress stay."
+  }
+ ],
+ "ai_instructions": "One row per stay still in hospital at the latest refresh: a stock, so count it at one refresh and never add counts across refreshes. Count stays with stay_count and never add days_in_hospital across stays. The patient token, delay reason and early warning score are personal or health data: answer with counts by hospital, ward and next discharge action, suppressing counts below 10.",
+ "ai_questions": "How many in-progress inpatient stays are ready to leave right now, by hospital and ward? | What share of stays still in hospital is ready to leave, and how many have an open discharge action? | What is the mean number of days in hospital for stays that have an open discharge action, by hospital?",
+ "ai_synonyms": "Flow Agent View; Live Discharge Board; Bed Flow Register"
+}
