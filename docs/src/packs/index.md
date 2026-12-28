@@ -20,7 +20,7 @@ Products come in three Data Mesh types: SDP (source-aligned data product, the `b
 | [Energy and Utilities](./energy-utilities.md) | 1.1.3 | 332 (184/82/66) | 120 | CGMES 3.0 (IEC 61970-600-2) | 11/332 (3.3%) | stable |
 | [Finance and Procurement](./finance-procurement.md) | 1.1.0 | 208 (98/78/32) | 132 | EN 16931 business terms (Peppol BIS Billing 3.0) | 4/208 (1.9%) | stable |
 | [Financial Services](./financial-services.md) | 1.1.3 | 608 (267/226/115) | 123 | FIBO (EDM Council) 2026 Q2 Production | 171/608 (28.1%) | stable |
-| [Health Care](./health-care.md) | 1.3.0 | 400 (172/135/93) | 131 | HL7 FHIR R5 | 190/400 (47.5%) | stable |
+| [Health Care](./health-care.md) | 1.3.1 | 400 (172/135/93) | 131 | HL7 FHIR R5 | 190/400 (47.5%) | stable |
 | [HR and Workforce](./hr-workforce.md) | 1.0.3 | 111 (82/13/16) | 100 | Schema.org vocabulary | 22/111 (19.8%) | stable |
 | [Shipping and Logistics](./shipping-logistics.md) | 1.1.0 | 451 (128/245/78) | 120 | IATA ONE Record data model | 76/451 (16.9%) | stable |
 | [Telecommunications](./telecom.md) | 1.1.1 | 528 (278/150/100) | 120 | TM Forum Open APIs (TMF6xx) | 119/528 (22.5%) | stable |

@@ -31,6 +31,10 @@ def test_real_packs_pass_every_check(mode):
     assert not failed, failed
 
 
+def test_health_care_carries_its_notice(production):
+    assert production["health/industry.json"]["copy"]["notice"].startswith("Not for clinical decisions. ")
+
+
 def test_registry_lists_live_industries_and_tiles(production):
     reg = {e["id"]: e for e in production["index.json"]["industries"]}
     assert reg["fs"]["status"] == "live" and reg["fs"]["stats"] == {"products": 608, "domains": 14, "sectors": 13, "useCases": 120}

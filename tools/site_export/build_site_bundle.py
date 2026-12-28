@@ -50,7 +50,7 @@ KINDS = ("anchor", "core", "overlay")
 OVERRIDABLE = ("hidden", "teaser", "preview")  # --status-override never makes anything live
 BADGE_TO_LEGACY = {"In progress": "in-progress", "Under construction": "building", "On request": "request"}
 COPY_KEYS = {  # industry.yaml site.copy (snake case) -> industry.json copy (camel case)
-    "search_hint": "searchHint", "deep_dive_label": "deepDiveLabel", "deep_dive_short": "deepDiveShort",
+    "notice": "notice", "search_hint": "searchHint", "deep_dive_label": "deepDiveLabel", "deep_dive_short": "deepDiveShort",
     "deep_dive_feature": "deepDiveFeature", "deep_dive_stat": "deepDiveStat", "deep_dive_self": "deepDiveSelf",
     "deep_dive_icon": "deepDiveIcon", "ladder_note": "ladderNote", "reads_line": "readsLine", "dd_cta_lead": "ddCtaLead",
     "uc_cta_lead": "ucCtaLead", "reference_institution": "referenceInstitution", "residency_label": "residencyLabel",
