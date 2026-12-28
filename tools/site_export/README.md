@@ -32,7 +32,8 @@ Its `industry.yaml` (`workbench/<pack>/industry.yaml` today) carries a `site` bl
 - `industry_id` (permanent: the first part of every link, e.g. `#fs--retail-banking`), `slug`, `name`, `order`, `icon`,
   `line`, `seo` (title and description; `{products}`, `{sectors}`, `{domains}`, `{useCases}` and `{name}` are filled in).
 - `copy`: the words the explorer uses for this industry (search hint, deep-dive labels, calls to action). The keys are
-  in `COPY_KEYS` in `build_site_bundle.py`.
+  in `COPY_KEYS` in `build_site_bundle.py`. `notice` is a warning that stands above the explorer on every view of the page; its first
+  sentence is shown in bold.
 - `featured.deep_dives`: the products that get the six-facet deep dive.
 - `regulations`: ids in the website's compliance canon, with evidence templates per article, or the industry's own
   regulations (`short`, `scope`, and `asks` with `ref`, `ask`, `status`, `evidence`). Templates take facts from the deep

@@ -23,6 +23,13 @@ def test_every_pack_in_the_index_has_a_page():
     assert "docs/src/reference/release-notes.md" in pages
 
 
+def test_health_care_says_it_is_not_for_clinical_decisions():
+    assert "## Not for clinical decisions\n" in (ROOT / "health-care" / "README.md").read_text(encoding="utf-8")
+    assert "not for clinical decisions" in (ROOT / "health-care" / "pack.yaml").read_text(encoding="utf-8")
+    page = docs_site.build_pages(ROOT)["docs/src/packs/health-care.md"]
+    assert page.index("> **Not for clinical decisions.**") < page.index("## At a glance")
+
+
 def test_home_page_counts_match_the_index():
     """The home page quotes the totals by hand; they must equal pack-index.json."""
     packs = json.loads((ROOT / "pack-index.json").read_text(encoding="utf-8"))["packs"]

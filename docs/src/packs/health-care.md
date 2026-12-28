@@ -8,13 +8,15 @@ description: 'The industry model of a European public health system and the stat
 
 # Health Care
 
-The industry model of a European public health system and the statutory insurer that funds it: eleven business types (acute hospitals, emergency and urgent care, primary and community care, specialist outpatients, mental health, long-term and home care, laboratory and imaging diagnostics, pharmacy, health insurance, public health and clinical research) plus the corporate functions, fifteen data domains, 400 governed data products and 131 business use cases, ranked on evidence from fifteen research lanes. Release 2 completes the planned set: the 289 products the use cases need most, plus 111 further products; 4 more are held in the Backlog. Patient and member identities are kept apart for the two controllers and meet only in a governed crosswalk; personal and health data are hashed, tokenised or column-restricted and never served to AI agents; patient restrictions and sensitive care are protected without showing that a restriction exists, as the European Health Data Space requires. Source-aligned products accept events from a Redpanda Kafka estate and every product is a governed Delta table in Databricks Unity Catalog, held in the EU. Each use case names the products it needs by taxonomy id, the product metrics that show whether it works, and the logic by which it creates value.
+> **Not for clinical decisions.** This is a reference model for data. Do not use it to diagnose, treat or triage a patient. No clinician has reviewed it yet.
+
+The industry model of a European public health system and the statutory insurer that funds it: eleven business types (acute hospitals, emergency and urgent care, primary and community care, specialist outpatients, mental health, long-term and home care, laboratory and imaging diagnostics, pharmacy, health insurance, public health and clinical research) plus the corporate functions, fifteen data domains, 400 governed data products and 131 business use cases, ranked on evidence from fifteen research lanes. It is a reference model for data, not for clinical decisions: do not use it to diagnose, treat or triage a patient. Release 2 completes the planned set: the 289 products the use cases need most, plus 111 further products; 4 more are held in the Backlog. Patient and member identities are kept apart for the two controllers and meet only in a governed crosswalk; personal and health data are hashed, tokenised or column-restricted and never served to AI agents; patient restrictions and sensitive care are protected without showing that a restriction exists, as the European Health Data Space requires. Source-aligned products accept events from a Redpanda Kafka estate and every product is a governed Delta table in Databricks Unity Catalog, held in the EU. Each use case names the products it needs by taxonomy id, the product metrics that show whether it works, and the logic by which it creates value.
 
 ## At a glance
 
 | | |
 |---|---|
-| Pack version | 1.3.0 |
+| Pack version | 1.3.1 |
 | Tier | official |
 | Products | 400 (172 SDP, 135 ADP, 93 CDP) |
 | Use cases | 131 |
@@ -128,6 +130,18 @@ community and mental health care, long-term and home care, laboratory and imagin
 and research, and the statutory insurer that pays for them, with the two controllers kept apart. The pack is
 built in two releases (both December 2026): Release 1 holds the 289 products the top use cases need most, and Release 2
 adds 111 further products and completes the planned set; 4 more are held in the Backlog.
+
+### Not for clinical decisions
+
+**This pack is a reference model for data. Do not use it to diagnose, treat, triage or monitor a patient, or to delay or
+refuse care.**
+
+- It describes data products and use cases. It holds no patient data, no trained model and no clinical advice.
+- No clinician has reviewed it yet. Scores, thresholds, time targets and example values are illustrations for a fictional
+  health system, not clinical standards.
+- Clinicians decide, under their own protocols and national rules.
+- Software that you build from this pack can be a medical device under Regulation (EU) 2017/745 or (EU) 2017/746, and its
+  AI can be high-risk under Regulation (EU) 2024/1689, for example in emergency triage. Check both before you build.
 
 ### Synthetic example codes
 

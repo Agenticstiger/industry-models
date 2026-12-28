@@ -45,7 +45,7 @@ def doc(name: str, title: str, props: dict, required: list, **extra) -> dict:
 TIERS = obj({t: obj({"abbr": TEXT(8), "name": TEXT(60), "medal": TEXT(20), "count": INT}, ["abbr", "name", "medal", "count"]) for t in "SAC"}, list("SAC"))
 COUNT = obj({"S": INT, "A": INT, "C": INT}, list("SAC"))
 COPY = obj({
-    "searchHint": TEXT(120), "deepDiveLabel": TEXT(40), "deepDiveShort": TEXT(40), "deepDiveFeature": TEXT(80),
+    "notice": TEXT(240), "searchHint": TEXT(120), "deepDiveLabel": TEXT(40), "deepDiveShort": TEXT(40), "deepDiveFeature": TEXT(80),
     "deepDiveStat": TEXT(60), "deepDiveSelf": TEXT(40), "deepDiveIcon": ID, "ladderNote": TEXT(320), "readsLine": TEXT(160),
     "ddCtaLead": TEXT(120), "ucCtaLead": TEXT(120), "referenceInstitution": TEXT(40), "residencyLabel": TEXT(40),
     "modelPaper": SLUG, "modelPaperLabel": TEXT(80), "compliancePaper": SLUG, "compliancePaperLabel": TEXT(80), "complianceLead": TEXT(240),

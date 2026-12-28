@@ -8,6 +8,8 @@ All notable changes to this repository are recorded here. The format follows
 
 ### Changed
 
+- health-care 1.3.1: the README, the pack description and the website page now say that the pack is not for clinical
+  decisions.
 - cyber-resilience 1.1.0: 104 use cases after an integration review of the whole library (12 added, 8 merged into a
   better home, 18 value models corrected), with the Health Care links now bound and 31 more links to other packs.
 - tower-management 1.1.0: 94 use cases after an integration review of the whole library (6 merged into a better home, 24

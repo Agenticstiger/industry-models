@@ -9,6 +9,18 @@ and research, and the statutory insurer that pays for them, with the two control
 built in two releases (both December 2026): Release 1 holds the 289 products the top use cases need most, and Release 2
 adds 111 further products and completes the planned set; 4 more are held in the Backlog.
 
+## Not for clinical decisions
+
+**This pack is a reference model for data. Do not use it to diagnose, treat, triage or monitor a patient, or to delay or
+refuse care.**
+
+- It describes data products and use cases. It holds no patient data, no trained model and no clinical advice.
+- No clinician has reviewed it yet. Scores, thresholds, time targets and example values are illustrations for a fictional
+  health system, not clinical standards.
+- Clinicians decide, under their own protocols and national rules.
+- Software that you build from this pack can be a medical device under Regulation (EU) 2017/745 or (EU) 2017/746, and its
+  AI can be high-risk under Regulation (EU) 2024/1689, for example in emergency triage. Check both before you build.
+
 ## Synthetic example codes
 
 The pack names real classification systems, but its example values for three of them are not real codes: ATC examples start with `Z`, which is not an ATC anatomical group (for example

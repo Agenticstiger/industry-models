@@ -181,6 +181,13 @@ def sectors(root: Path, name: str) -> list[str]:
     return [str(s["name"]) for s in read_yaml(path).get("sectors") or [] if s.get("name")]
 
 
+def pack_notice(root: Path, name: str) -> str:
+    """The pack's warning (industry.yaml site.copy.notice), the same words the website shows; empty for most packs."""
+    path = root / "workbench" / name / "industry.yaml"
+    site = (read_yaml(path).get("site") or {}) if path.exists() else {}
+    return one_line((site.get("copy") or {}).get("notice") or "")
+
+
 def standards_table(pack_dir: Path) -> list[str]:
     cov_path = pack_dir / "alignment" / "coverage.json"
     cfg_path = pack_dir / "alignment" / "config.yaml"
@@ -228,6 +235,9 @@ def pack_page(root: Path, p: dict, pins: dict[str, str]) -> str:
     desc = one_line(spec["description"])
     page = [frontmatter(p["title"], first_sentence(desc))]
     page.append(f"# {p['title']}\n")
+    if notice := pack_notice(root, p["name"]):
+        head, _, rest = notice.partition(". ")
+        page.append(f"> **{head}.** {rest}\n")
     page.append(f"{desc}\n")
     page.append("## At a glance\n")
     page.append("| | |\n|---|---|")
