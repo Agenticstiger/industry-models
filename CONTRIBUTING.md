@@ -93,7 +93,9 @@ python tools/standards/fetch.py --only omop-cdm-54 en16931 schemaorg
 python tools/standards/build_index.py --only omop-cdm-54 en16931 schemaorg
 python tools/standards/build_index.py --check
 python tools/align/check_alignment.py
-pip install --require-hashes -r requirements/alignment.txt && sssom validate <pack>/alignment/<standard>.sssom.tsv   # each SSSOM file you changed
+# sssom-py needs its own environment on Python 3.13 or later (requirements/README.md says why)
+python3.13 -m venv .venv-sssom && .venv-sssom/bin/pip install --require-hashes -r requirements/alignment.txt
+.venv-sssom/bin/sssom validate <pack>/alignment/<standard>.sssom.tsv   # each SSSOM file you changed
 ```
 
 `FLUID_VALIDATE_STRICT=1` is what CI sets for every pack: a warning fails the contract. Validating a whole pack can take
