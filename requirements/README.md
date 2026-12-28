@@ -11,6 +11,9 @@ Install with `pip install --require-hashes -r requirements/<name>.txt`.
 `alignment.in` needs `--prerelease=allow`: sssom-py 0.4.23 reads SSSOM 1.1 through `sssom-schema` 1.1.0a6, a
 pre-release, and the mapping files use SSSOM 1.1 terms. It is the only pre-release in the set.
 
+`alignment.in` is also compiled with `--python-version 3.13` and installs on Python 3.13 or later. sssom-py brings in
+Sphinx through linkml, and only the Sphinx releases for Python 3.13 accept docutils 0.23.1, which fixes two known faults.
+
 | File | Used by |
 |---|---|
 | `ci.txt` | the pack checks (PyYAML, jsonschema, sqlglot, pytest) |

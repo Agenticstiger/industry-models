@@ -25,8 +25,9 @@ Open an issue with the **Standards-mapping correction** template. Name:
 3. Check the file and the pack:
 
    ```bash
-   pip install --require-hashes -r requirements/alignment.txt
-   sssom validate <pack>/alignment/<standard>.sssom.tsv
+   python3.13 -m venv .venv-sssom   # sssom-py needs Python 3.13 or later here
+   .venv-sssom/bin/pip install --require-hashes -r requirements/alignment.txt
+   .venv-sssom/bin/sssom validate <pack>/alignment/<standard>.sssom.tsv
    python tools/align/check_alignment.py --pack <pack> --write
    python tools/align/check_alignment.py
    ```
